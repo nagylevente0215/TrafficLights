@@ -58,7 +58,7 @@ const HorizontalDivider = styled.div`
 
 const IconContainer = styled.div`
   &:hover {
-    filter: brightness(1.2) contrast(1.2);
+    background: rgba(255, 255, 255, 0.1);
   }
 `;
 

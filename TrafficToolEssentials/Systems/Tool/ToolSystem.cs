@@ -138,7 +138,8 @@ public partial class ToolSystem : NetToolSystem
     {
         Mod.LogDebug($"Searching for traffic light prefab asset entities");
         m_PrefabEntity = Entity.Null;
-        
+        m_RaycastResult = Entity.Null;  // V418.88: Reset to prevent stale Entity reference
+
         // V231: Use cached query to prevent memory leak
         if (m_PlaceableNetDataQuery == default)
         {
@@ -279,8 +280,33 @@ public partial class ToolSystem : NetToolSystem
         }
     }
 
+    // V396 H1: Proper OnDestroy to unsubscribe from events (prevents delegate leak)
+    protected override void OnDestroy()
+    {
+        base.OnDestroy();
+        if (m_ToolSystem != null)
+        {
+            m_ToolSystem.EventToolChanged -= ToolChanged;
+        }
+    }
+
     private void ToolChanged(ToolBaseSystem system)
     {
+        // V343: MobilityHubToolSystem soll das MainPanel NICHT schließen!
+        // Prüfe ob das neue Tool ein TTE-internes Tool ist (toolID beginnt mit "C2VM.")
+        if (system != null && system.toolID != null && system.toolID.StartsWith("C2VM."))
+        {
+            // TTE-internes Tool - Panel offen lassen
+            return;
+        }
+
+        // V400.76: DepotZonesPanel soll NICHT geschlossen werden wenn offen!
+        // Das Panel ist unabhängig vom Tool-Status und soll offen bleiben.
+        if (m_UISystem.IsDepotZonesPanelOpen)
+        {
+            return;
+        }
+
         if (system != this && m_UISystem.m_MainPanelState != UI.UISystem.MainPanelState.Hidden)
         {
             m_UISystem.SetMainPanelState(UI.UISystem.MainPanelState.Hidden);

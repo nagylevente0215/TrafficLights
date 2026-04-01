@@ -21,6 +21,8 @@ using Unity.Jobs;
 using Unity.Mathematics;
 using UnityEngine.Scripting;
 
+using Colossal.Serialization.Entities;
+using Game;
 using C2VM.TrafficToolEssentials.Components;
 using C2VM.TrafficToolEssentials.Utils;
 
@@ -909,6 +911,9 @@ public partial class PatchedTrafficLightInitializationSystem : Game.GameSystemBa
 
     private ModificationBarrier4B m_ModificationBarrier;
 
+    // V420.90: Post-Load Entity Recovery
+    private bool m_HasRecoveredAfterLoad = false;
+
     [Preserve]
     protected override void OnCreate()
     {
@@ -923,9 +928,28 @@ public partial class PatchedTrafficLightInitializationSystem : Game.GameSystemBa
         RequireForUpdate(m_TrafficLightsQuery);
     }
 
+    // V420.90: Trigger ValidateBuffer for all traffic lights after game load
+    protected override void OnGameLoadingComplete(Purpose purpose, GameMode mode)
+    {
+        base.OnGameLoadingComplete(purpose, mode);
+
+        if (purpose == Purpose.LoadGame || purpose == Purpose.NewGame)
+        {
+            m_HasRecoveredAfterLoad = false;
+            Mod.LogInfo($"[V420.90] OnGameLoadingComplete: Scheduling entity recovery (Purpose={purpose})");
+        }
+    }
+
     [Preserve]
     protected override void OnUpdate()
     {
+        // V420.90: Post-Load Entity Recovery - add Updated component to trigger ValidateBuffer
+        if (!m_HasRecoveredAfterLoad)
+        {
+            m_HasRecoveredAfterLoad = true;
+            RecoverEntityReferencesAfterLoad();
+        }
+
         m_ExtraTypeHandle.Update(ref base.CheckedStateRef);
         JobHandle dependency = JobChunkExtensions.ScheduleParallel(new InitializeTrafficLightsJob
         {
@@ -991,6 +1015,39 @@ public partial class PatchedTrafficLightInitializationSystem : Game.GameSystemBa
     private void __AssignQueries(ref SystemState state)
     {
         new EntityQueryBuilder(Allocator.Temp).Dispose();
+    }
+
+    /// <summary>
+    /// V420.90: Adds 'Updated' component to all traffic light entities that have
+    /// EdgeGroupMask or SubLaneGroupMask buffers. This triggers ValidateBuffer
+    /// which resolves Entity references based on stored positions.
+    /// </summary>
+    private void RecoverEntityReferencesAfterLoad()
+    {
+        var query = GetEntityQuery(
+            ComponentType.ReadOnly<TrafficLights>(),
+            ComponentType.ReadOnly<EdgeGroupMask>()
+        );
+
+        var entities = query.ToEntityArray(Unity.Collections.Allocator.Temp);
+        int recoveredCount = 0;
+
+        for (int i = 0; i < entities.Length; i++)
+        {
+            var entity = entities[i];
+            if (!EntityManager.HasComponent<Updated>(entity))
+            {
+                EntityManager.AddComponent<Updated>(entity);
+                recoveredCount++;
+            }
+        }
+
+        entities.Dispose();
+
+        if (recoveredCount > 0)
+        {
+            Mod.LogInfo($"[V420.90] Entity recovery: Added 'Updated' to {recoveredCount} traffic lights for ValidateBuffer");
+        }
     }
 
     protected override void OnCreateForCompiler()

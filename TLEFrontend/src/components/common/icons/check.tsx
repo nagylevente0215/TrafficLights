@@ -21,7 +21,7 @@ export default function Check(props: SVGProps<SVGSVGElement>) {
   return (
     <>
       <svg xmlns="http://www.w3.org/2000/svg" width="100%" height="100%" viewBox="0 0 24 24" {...props}>
-        <path fill="currentColor" d="M21,7L9,19L3.5,13.5L4.91,12.09L9,16.17L19.59,5.59L21,7Z" />
+        <path fill="rgba(255, 255, 255, 0.9)" d="M21,7L9,19L3.5,13.5L4.91,12.09L9,16.17L19.59,5.59L21,7Z" />
       </svg>
     </>
   );

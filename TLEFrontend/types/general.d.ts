@@ -258,5 +258,26 @@ interface MainPanelItemTrafficSummary {
   currentVPH: number,  // V148: Current real-time VPH for live graph point
   currentGameTime?: number,  // V172: Current game time (0.0-1.0 normalized) for chart time labels
   waitingVehicles?: number,  // V179: Current waiting vehicles at intersection
-  historyData?: number[]  // V141: Historical traffic data for chart (48 points, 30-min intervals)
+  historyData?: number[],  // V141: Historical traffic data for chart (48 points, 30-min intervals)
+  // V420.15: Current phase stats
+  currentPhaseIndex?: number,
+  phaseCount?: number,
+  phaseTimer?: number,
+  phaseTargetDuration?: number,
+  phaseMinDuration?: number,
+  phaseMaxDuration?: number,
+  phasePriority?: number,
+  phaseTurnsSinceLastRun?: number,
+  phaseCarLaneOccupied?: number,
+  phasePublicCarLaneOccupied?: number,
+  phaseTrackLaneOccupied?: number,
+  phasePedestrianLaneOccupied?: number,
+  phaseCarFlow?: number,
+  phaseWeightedWaiting?: number,
+  // V420.19: All phases for editor tab
+  customPhases?: MainPanelItemCustomPhase[],
+  // V420.29: Phase Mode Toggle
+  useSequentialPhases?: boolean,
+  useSyncedCycle?: boolean,
+  syncGroupId?: number,
 }

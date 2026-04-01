@@ -1,11 +1,11 @@
 /**
- * Function Selection Component - V233 Simplified
- * 
- * Redesigned to match the intersection menu style:
- * - Uses CS2 native CSS variables
- * - Compact, clean layout
- * - Simple button design
- * - No separate header (uses standard Header component)
+ * Function Selection Component - V419.23
+ *
+ * Redesigned with Depot Zones style:
+ * - Werder Green as warm primary color
+ * - Header with TTE icon box and close button
+ * - Modern button cards
+ * - Cohtml compatible (no gap, no border-radius)
  */
 
 import { useContext } from 'react';
@@ -16,184 +16,346 @@ import { LocaleContext } from '@/context';
 import { getString } from '@/localisations';
 import { MainPanelState } from '@/constants';
 
-// ===== STYLED COMPONENTS =====
+// =============================================================================
+// COLORS — Werder Green Edition
+// =============================================================================
 
-// Main container - matches intersection menu width
-const Container = styled.div`
-  width: 18em;
+const WERDER_GREEN_LIGHT = 'rgba(50, 180, 110, 1)';
+const AMBER = 'rgba(245, 158, 11, 1)';
+const AMBER_BG = 'rgba(245, 158, 11, 0.15)';
+const TEXT_PRIMARY = 'rgba(255, 255, 255, 0.9)';
+const TEXT_SECONDARY = 'rgba(255, 255, 255, 0.5)';
+const TEXT_DIM = 'rgba(255, 255, 255, 0.35)';
+const BORDER = 'rgba(255, 255, 255, 0.08)';
+const BG_DARK = 'rgba(0, 0, 0, 0.15)';
+const CLOSE_HOVER = 'rgba(239, 68, 68, 0.25)';
+
+// =============================================================================
+// STYLED COMPONENTS
+// =============================================================================
+
+const Panel = styled.div`
+  width: 340rem;
   background-color: var(--panelColorNormal);
   backdrop-filter: var(--panelBlur);
-  color: var(--textColor);
-  padding: 12rem;
-  display: flex;
-  flex-direction: column;
-  gap: 12rem;
+  border-radius: 0;
+  border: 1rem solid ${BORDER};
+  color: ${TEXT_PRIMARY};
+  font-size: 12rem;
+  overflow: hidden;
 `;
 
-// Section title
-const SectionTitle = styled.div`
-  color: var(--textColorDim);
-  font-size: 11rem;
-  text-transform: uppercase;
-  letter-spacing: 0.5rem;
-  padding-bottom: 8rem;
-  border-bottom: 1rem solid rgba(255, 255, 255, 0.1);
-  margin-bottom: 4rem;
-`;
-
-// Button container
-const ButtonList = styled.div`
-  display: flex;
-  flex-direction: column;
-  gap: 8rem;
-`;
-
-// Function button - primary style (active)
-const FunctionButton = styled.button`
+const Header = styled.div`
   display: flex;
   align-items: center;
-  gap: 10rem;
-  padding: 10rem 14rem;
-  border-radius: 6rem;
-  border: 1rem solid rgba(255, 255, 255, 0.15);
-  background: rgba(40, 50, 60, 0.8);
-  color: var(--textColor);
-  font-size: 12rem;
-  font-weight: 500;
-  cursor: pointer;
-  transition: all 0.15s ease;
-  text-align: left;
-  
-  &:hover {
-    background: rgba(50, 65, 80, 0.9);
-    border-color: rgba(255, 255, 255, 0.25);
-    transform: translateX(2rem);
-  }
-  
-  &:active {
-    background: rgba(35, 45, 55, 0.9);
-    transform: translateX(0);
-  }
+  justify-content: space-between;
+  padding: 12rem 16rem;
+  border-bottom: 1rem solid ${BORDER};
+  background: ${BG_DARK};
 `;
 
-// Function button - accent style (Werder Green for main action)
-const FunctionButtonPrimary = styled(FunctionButton)`
-  background: linear-gradient(135deg, rgba(30, 144, 83, 0.4) 0%, rgba(20, 120, 70, 0.35) 100%);
-  border-color: rgba(30, 180, 100, 0.5);
-  
-  &:hover {
-    background: linear-gradient(135deg, rgba(30, 144, 83, 0.55) 0%, rgba(20, 120, 70, 0.5) 100%);
-    border-color: rgba(60, 200, 120, 0.7);
-    box-shadow: 0 2rem 8rem rgba(30, 180, 100, 0.3);
-  }
-  
-  &:active {
-    background: linear-gradient(135deg, rgba(20, 120, 70, 0.5) 0%, rgba(15, 100, 60, 0.45) 100%);
-  }
+const HeaderLeft = styled.div`
+  display: flex;
+  align-items: center;
+  min-width: 0;
+  flex: 1 1 0%;
 `;
 
-// Function button - disabled style
-const FunctionButtonDisabled = styled(FunctionButton)`
-  opacity: 0.5;
-  cursor: not-allowed;
-  pointer-events: none;
-  
-  &:hover {
-    background: rgba(40, 50, 60, 0.8);
-    border-color: rgba(255, 255, 255, 0.15);
-    transform: none;
-  }
-`;
-
-// Icon container
-const IconWrapper = styled.div`
+const HeaderIconBox = styled.div`
+  width: 36rem;
+  height: 36rem;
   display: flex;
   align-items: center;
   justify-content: center;
-  width: 20rem;
-  height: 20rem;
+  background: rgba(0, 0, 0, 0.25);
+  border-radius: 0;
+  margin-right: 12rem;
   flex-shrink: 0;
-  opacity: 0.9;
 `;
 
-// Button text
-const ButtonText = styled.span`
-  flex: 1;
+const HeaderTitle = styled.div`
+  font-size: 13rem;
+  font-weight: 700;
+  color: ${WERDER_GREEN_LIGHT};
+  letter-spacing: 0.5rem;
+  text-transform: uppercase;
 `;
 
-// Badge for "Coming Soon"
+const CloseButton = styled.div`
+  width: 28rem;
+  height: 28rem;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  color: ${TEXT_SECONDARY};
+  background: transparent;
+  border: 1rem solid ${BORDER};
+  border-radius: 0;
+  transition: background 0.15s, color 0.15s, border-color 0.15s;
+  &:hover {
+    color: white;
+    background: ${CLOSE_HOVER};
+    border: 1rem solid rgba(239, 68, 68, 0.4);
+  }
+`;
+
+const Content = styled.div`
+  padding: 16rem;
+  display: flex;
+  flex-direction: column;
+`;
+
+const Description = styled.div`
+  color: ${TEXT_SECONDARY};
+  font-size: 11rem;
+  line-height: 1.5;
+  margin-bottom: 16rem;
+`;
+
+const ButtonList = styled.div`
+  display: flex;
+  flex-direction: column;
+`;
+
+// V419.24: font-size 12->14rem
+const FunctionButtonPrimary = styled.div`
+  display: flex;
+  align-items: center;
+  padding: 14rem 16rem;
+  border-radius: 0;
+  border: 1rem solid rgba(30, 144, 83, 0.5);
+  background: linear-gradient(135deg, rgba(30, 144, 83, 0.25) 0%, rgba(20, 120, 70, 0.2) 100%);
+  color: ${TEXT_PRIMARY};
+  font-size: 14rem;
+  font-weight: 600;
+  cursor: pointer;
+  margin-bottom: 8rem;
+  transition: background 0.15s, border-color 0.15s, box-shadow 0.15s;
+  &:hover {
+    background: linear-gradient(135deg, rgba(30, 144, 83, 0.4) 0%, rgba(20, 120, 70, 0.35) 100%);
+    border-color: rgba(50, 180, 110, 0.7);
+    box-shadow: 0 2rem 12rem rgba(30, 144, 83, 0.25);
+  }
+  &:active {
+    background: linear-gradient(135deg, rgba(20, 120, 70, 0.35) 0%, rgba(15, 100, 60, 0.3) 100%);
+  }
+`;
+
+// V419.24: Teal-Akzent (matt) + font-size 12->14rem
+const FunctionButton = styled.div`
+  display: flex;
+  align-items: center;
+  padding: 14rem 16rem;
+  border-radius: 0;
+  border: 1rem solid rgba(0, 180, 180, 0.3);
+  background: rgba(0, 180, 180, 0.08);
+  color: ${TEXT_PRIMARY};
+  font-size: 14rem;
+  font-weight: 500;
+  cursor: pointer;
+  margin-bottom: 8rem;
+  transition: background 0.15s, border-color 0.15s;
+  &:hover {
+    background: rgba(0, 180, 180, 0.15);
+    border-color: rgba(0, 180, 180, 0.5);
+  }
+  &:active {
+    background: rgba(0, 180, 180, 0.12);
+  }
+`;
+
+// V419.24: font-size 12->14rem
+const FunctionButtonDisabled = styled.div`
+  display: flex;
+  align-items: center;
+  padding: 14rem 16rem;
+  border-radius: 0;
+  border: 1rem solid ${BORDER};
+  background: rgba(0, 0, 0, 0.08);
+  color: ${TEXT_DIM};
+  font-size: 14rem;
+  font-weight: 500;
+  cursor: not-allowed;
+  opacity: 0.6;
+  margin-bottom: 0rem;
+`;
+
+// V419.24: IconBox 32->36rem (+12%)
+const IconBox = styled.div`
+  width: 36rem;
+  height: 36rem;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: rgba(255, 255, 255, 0.06);
+  border-radius: 0;
+  margin-right: 14rem;
+  flex-shrink: 0;
+`;
+
+const ButtonText = styled.div`
+  flex: 1 1 0%;
+  min-width: 0;
+`;
+
+// Amber Badge for "Coming Soon"
 const Badge = styled.span`
   font-size: 9rem;
-  padding: 3rem 6rem;
-  border-radius: 4rem;
-  background: rgba(255, 255, 255, 0.1);
-  color: var(--textColorDim);
+  font-weight: 600;
+  padding: 4rem 8rem;
+  border-radius: 0;
+  background: ${AMBER_BG};
+  color: ${AMBER};
   text-transform: uppercase;
   letter-spacing: 0.3rem;
+  margin-left: 8rem;
+  flex-shrink: 0;
 `;
 
-// Description text
-const Description = styled.div`
-  color: var(--textColorDim);
-  font-size: 10rem;
-  line-height: 1.4;
-  padding: 8rem 0;
-`;
+// =============================================================================
+// ICONS
+// =============================================================================
 
-// ===== ICONS (inline SVG) =====
+// TTE Logo — C6a Radar Design (V419.27)
+const TTEIcon = () => (
+  <svg width="24" height="24" viewBox="0 0 100 100" fill="none">
+    {/* Radar-Ring */}
+    <circle cx="50" cy="50" r="44" fill="none" stroke="rgba(255,255,255,0.3)" strokeWidth="1.5"/>
+    {/* Tick-Marks */}
+    <line x1="50" y1="6" x2="50" y2="12" stroke="rgba(255,255,255,0.5)" strokeWidth="2"/>
+    <line x1="94" y1="50" x2="88" y2="50" stroke="rgba(255,255,255,0.5)" strokeWidth="2"/>
+    <line x1="50" y1="94" x2="50" y2="88" stroke="rgba(255,255,255,0.5)" strokeWidth="2"/>
+    <line x1="6" y1="50" x2="12" y2="50" stroke="rgba(255,255,255,0.5)" strokeWidth="2"/>
+    {/* Netzwerk-Linien */}
+    <line x1="50" y1="45" x2="22" y2="22" stroke="rgba(255,255,255,0.9)" strokeWidth="4" strokeLinecap="round"/>
+    <line x1="50" y1="45" x2="78" y2="22" stroke="rgba(255,255,255,0.9)" strokeWidth="4" strokeLinecap="round"/>
+    <line x1="50" y1="55" x2="22" y2="78" stroke="rgba(255,255,255,0.9)" strokeWidth="4" strokeLinecap="round"/>
+    <line x1="50" y1="55" x2="78" y2="78" stroke="rgba(255,255,255,0.9)" strokeWidth="4" strokeLinecap="round"/>
+    {/* Netzwerk-Nodes */}
+    <circle cx="22" cy="22" r="7" fill="rgba(255,255,255,1)"/>
+    <circle cx="78" cy="22" r="7" fill="rgba(255,255,255,1)"/>
+    <circle cx="22" cy="78" r="7" fill="rgba(255,255,255,1)"/>
+    <circle cx="78" cy="78" r="7" fill="rgba(255,255,255,1)"/>
+    {/* Zentrale Ampel */}
+    <rect x="38" y="30" width="24" height="40" rx="6" fill="rgba(255,255,255,1)"/>
+    <circle cx="50" cy="40" r="5" fill="#EF4444"/>
+    <circle cx="50" cy="50" r="5" fill="#F59E0B"/>
+    <circle cx="50" cy="60" r="5" fill="#22C55E"/>
+  </svg>
+);
 
+// V419.24: Fester Farbwert (currentColor funktioniert nicht in Cohtml)
+const CloseIcon = () => (
+  <svg width="10" height="10" viewBox="0 0 10 10" fill="none" stroke="rgba(255, 255, 255, 0.7)" strokeWidth="1.5">
+    <path d="M1 1l8 8M9 1l-8 8" />
+  </svg>
+);
+
+// V419.24: Icon 18->20 (passend zu IconBox 36rem)
 const EditIcon = () => (
-  <svg viewBox="0 0 24 24" fill="currentColor" width="100%" height="100%">
-    <path d="M3 17.25V21h3.75L17.81 9.94l-3.75-3.75L3 17.25zM20.71 7.04c.39-.39.39-1.02 0-1.41l-2.34-2.34c-.39-.39-1.02-.39-1.41 0l-1.83 1.83 3.75 3.75 1.83-1.83z"/>
+  <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="rgba(255,255,255,0.85)" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+    <path d="M4 20h4l10.5 -10.5a2.828 2.828 0 1 0 -4 -4l-10.5 10.5v4" />
+    <path d="M13.5 6.5l4 4" />
   </svg>
 );
 
-const MonitorIcon = () => (
-  <svg viewBox="0 0 24 24" fill="currentColor" width="100%" height="100%">
-    <path d="M21 3H3c-1.1 0-2 .9-2 2v12c0 1.1.9 2 2 2h7v2H8v2h8v-2h-2v-2h7c1.1 0 2-.9 2-2V5c0-1.1-.9-2-2-2zm0 14H3V5h18v12z"/>
+// V419.24: Icon 18->20 (passend zu IconBox 36rem)
+const DashboardIcon = () => (
+  <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="rgba(255,255,255,0.85)" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+    <path d="M4 4h6v8h-6z" />
+    <path d="M4 16h6v4h-6z" />
+    <path d="M14 12h6v8h-6z" />
+    <path d="M14 4h6v4h-6z" />
   </svg>
 );
 
-// ===== COMPONENT =====
+// V419.24: Icon 18->20 (passend zu IconBox 36rem)
+const ZoneIcon = () => (
+  <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="rgba(255,255,255,0.85)" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+    <path d="M3 7l6 -3l6 3l6 -3v13l-6 3l-6 -3l-6 3v-13" />
+    <path d="M9 4v13" />
+    <path d="M15 7v13" />
+  </svg>
+);
 
-export default function FunctionSelection() {
+// =============================================================================
+// COMPONENT
+// =============================================================================
+
+interface FunctionSelectionProps {
+  onOpenMobilityHub?: () => void;  // Fuer zukuenftige Verwendung
+  onOpenTransitOps?: () => void;
+  onClose?: () => void;
+}
+
+export default function FunctionSelection({ onOpenTransitOps, onClose }: FunctionSelectionProps) {
   const locale = useContext(LocaleContext);
-  
+
+  // Helper fuer lokalisierte Strings
+  const t = (key: string, fallback?: string) => getString(locale, key) || fallback || key;
+
   const handleEditClick = () => {
     engine.call('C2VM.TLE.CallSetMainPanelState', JSON.stringify({ value: `${MainPanelState.Empty}` }));
   };
-  
-  const handleMonitorClick = () => {
-    // Currently disabled
-    // engine.call('C2VM.TLE.CallSetMainPanelState', JSON.stringify({ value: `${MainPanelState.IntersectionMonitor}` }));
+
+  const handleClose = () => {
+    if (onClose) {
+      onClose();
+    } else {
+      // Fallback: Panel schliessen via Backend
+      engine.call('C2VM.TLE.CallSetMainPanelState', JSON.stringify({ value: `${MainPanelState.Hidden}` }));
+    }
   };
-  
+
   return (
-    <Container>
-      <SectionTitle>{getString(locale, 'SelectFunction')}</SectionTitle>
-      
-      <Description>
-        {getString(locale, 'SelectFunctionDescription')}
-      </Description>
-      
-      <ButtonList>
-        {/* Button 1: Edit Intersection Phases - Primary Action */}
-        <FunctionButtonPrimary onClick={handleEditClick}>
-          <IconWrapper>
-            <EditIcon />
-          </IconWrapper>
-          <ButtonText>{getString(locale, 'EditIntersectionPhases')}</ButtonText>
-        </FunctionButtonPrimary>
-        
-        {/* Button 2: Intersection Monitor - Coming Soon */}
-        <FunctionButtonDisabled onClick={handleMonitorClick}>
-          <IconWrapper>
-            <MonitorIcon />
-          </IconWrapper>
-          <ButtonText>{getString(locale, 'IntersectionMonitor')}</ButtonText>
-          <Badge>{getString(locale, 'DashboardComingSoon')}</Badge>
-        </FunctionButtonDisabled>
-      </ButtonList>
-    </Container>
+    <Panel>
+      {/* ---- HEADER ---- */}
+      <Header>
+        <HeaderLeft>
+          <HeaderIconBox>
+            <TTEIcon />
+          </HeaderIconBox>
+          <HeaderTitle>{t('TTE_Title', 'Traffic Tool Essentials')}</HeaderTitle>
+        </HeaderLeft>
+        <CloseButton onClick={handleClose}>
+          <CloseIcon />
+        </CloseButton>
+      </Header>
+
+      {/* ---- CONTENT ---- */}
+      <Content>
+        <Description>
+          {t('SelectFunctionDescription', 'Waehle eine Funktion, um dein Verkehrsnetzwerk zu konfigurieren.')}
+        </Description>
+
+        <ButtonList>
+          {/* Button 1: Edit Intersection Phases — Primary Action */}
+          <FunctionButtonPrimary onClick={handleEditClick}>
+            <IconBox>
+              <EditIcon />
+            </IconBox>
+            <ButtonText>{t('EditIntersectionPhases', 'Kreuzungsphasen bearbeiten')}</ButtonText>
+          </FunctionButtonPrimary>
+
+          {/* Button 2: Traffic Operations Center */}
+          <FunctionButton onClick={onOpenTransitOps ?? (() => {})}>
+            <IconBox>
+              <DashboardIcon />
+            </IconBox>
+            <ButtonText>{t('TRANSIT_MenuButton', 'Verkehrsleitzentrale')}</ButtonText>
+          </FunctionButton>
+
+          {/* Button 3: Traffic Control Zones — Coming Soon */}
+          <FunctionButtonDisabled>
+            <IconBox>
+              <ZoneIcon />
+            </IconBox>
+            <ButtonText>{t('TCZ_MenuButton', 'Verkehrskontrollzonen')}</ButtonText>
+            <Badge>{t('MH_ComingSoon', 'Coming Soon')}</Badge>
+          </FunctionButtonDisabled>
+        </ButtonList>
+      </Content>
+    </Panel>
   );
 }

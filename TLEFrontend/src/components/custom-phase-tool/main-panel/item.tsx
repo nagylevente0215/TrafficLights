@@ -28,8 +28,7 @@ const SelectableRow = styled.div<{ $isSelected?: boolean }>`
   border-left: ${props => props.$isSelected 
     ? "2px solid rgba(80, 160, 220, 0.6)" 
     : "2px solid transparent"};
-  transition: background 0.1s ease;
-  
+
   &:hover {
     background: ${props => props.$isSelected 
       ? "rgba(80, 160, 220, 0.2)" 
@@ -101,7 +100,7 @@ const Label = styled.div<{$dim?: boolean}>`
   flex-shrink: 1;
   flex-basis: auto;
   display: inline;
-  filter: ${props => props.$dim ? "brightness(0.8)" : "none"};
+  opacity: ${props => props.$dim ? 0.8 : 1};
 `;
 
 const IconBarContainer = styled.div`
@@ -119,8 +118,7 @@ const IconContainer = styled.div<{$disabled?: boolean}>`
   border-radius: 0.2em;
   cursor: ${props => props.$disabled ? "default" : "pointer"};
   &:hover {
-    filter: ${props => props.$disabled ? "none" : "brightness(1.2) contrast(1.2)"};
-    background: ${props => props.$disabled ? "transparent" : "rgba(0, 0, 0, 0.1)"};
+    background: ${props => props.$disabled ? "transparent" : "rgba(255, 255, 255, 0.12)"};
   }
 `;
 
@@ -205,7 +203,7 @@ const Item = memo(function Item(props: ItemProps) {
             onClick={handleCheckboxClick}
           >
             {props.isSelected && (
-              <svg viewBox="0 0 24 24" fill="currentColor" style={{ width: "0.8em", height: "0.8em", color: "rgba(80, 170, 220, 1)" }}>
+              <svg viewBox="0 0 24 24" fill="rgba(80, 170, 220, 1)" style={{ width: "0.8em", height: "0.8em" }}>
                 <path d="M9 16.17L4.83 12l-1.42 1.41L9 19 21 7l-1.41-1.41L9 16.17z"/>
               </svg>
             )}

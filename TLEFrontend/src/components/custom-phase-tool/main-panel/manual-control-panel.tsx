@@ -25,7 +25,7 @@ const Row = styled.div<{hoverEffect?: boolean}>`
   display: flex;
   align-items: center;
   &:hover {
-    filter: ${props => props.hoverEffect ? "brightness(1.2) contrast(1.2)" : "none"};
+    background: ${props => props.hoverEffect ? "rgba(255, 255, 255, 0.08)" : "transparent"};
   }
 `;
 

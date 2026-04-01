@@ -389,6 +389,31 @@ public static class UITypes
         
         /// <summary>V141: Historical traffic data for sparkline visualization (48 data points, 30-min intervals)</summary>
         public float[] historyData;
+
+        // ===== V420.15: Current Phase Statistics =====
+        public int currentPhaseIndex;
+        public int phaseCount;
+        public uint phaseTimer;
+        public float phaseTargetDuration;
+        public ushort phaseMinDuration;
+        public ushort phaseMaxDuration;
+        public int phasePriority;
+        public ushort phaseTurnsSinceLastRun;
+        public ushort phaseCarLaneOccupied;
+        public ushort phasePublicCarLaneOccupied;
+        public ushort phaseTrackLaneOccupied;
+        public ushort phasePedestrianLaneOccupied;
+        public float phaseCarFlow;
+        public float phaseWeightedWaiting;
+
+        // ===== V420.19: All phases for editor tab =====
+        /// <summary>All custom phases with full data for the phase editor tab. Null if !isCustomPhase or no phases.</summary>
+        public ItemCustomPhase[] customPhases;
+
+        // ===== V420.29: Phase Mode Toggle =====
+        public bool useSequentialPhases;
+        public bool useSyncedCycle;
+        public uint syncGroupId;
     }
 
     public static ItemRadio MainPanelItemPattern(string label, uint pattern, uint selectedPattern)

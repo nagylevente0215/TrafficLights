@@ -4,6 +4,7 @@ using C2VM.TrafficToolEssentials.Components;
 using C2VM.TrafficToolEssentials.Systems.Overlay;
 using C2VM.TrafficToolEssentials.Systems.Update;
 using C2VM.TrafficToolEssentials.Utils;
+using Colossal.UI.Binding;
 using Game;
 using Game.Common;
 using Game.Rendering;
@@ -51,6 +52,19 @@ public partial class UISystem : UISystemBase
 
     // Green Wave Sync System
     internal TrafficLightSystems.Simulation.SyncGroupSystem m_SyncGroupSystem;
+#if TCZ_ENABLED
+    // V372: TrafficControlZoneSystem (replaces ParkAndRideZoneSystem)
+    internal MobilityHub.TrafficControlZoneSystem m_TrafficControlZoneSystem;
+    // V369: Mobility Hub Selection System (Observer Pattern statt Tool)
+    internal MobilityHub.MobilityHubSelectionSystem m_MobilityHubSelectionSystem;
+    // V369-FIX: Zone Overlay System (für Enabled-Steuerung bei Panel open/close)
+    internal MobilityHub.ZoneOverlaySystem m_ZoneOverlaySystem;
+#endif
+
+    // V400.43: Depot Zone Systems (EIGENSTAENDIG — kein TCZ-Bezug!)
+    internal DepotZone.DepotZoneSystem m_DepotZoneSystem;
+    internal DepotZone.DepotZoneToolSystem m_DepotZoneToolSystem;  // V400.70
+    internal DepotZone.DepotZoneOverlaySystem m_DepotZoneOverlaySystem;
 
     private Camera m_Camera;
 
@@ -69,10 +83,19 @@ public partial class UISystem : UISystemBase
     // Delayed redraw after paste (500ms)
     private float m_PendingRedrawTime = -1f;
     
-    // Live dashboard update counter
+    // V421.00: Stats-Update alle 2 Sekunden (schneller für Live-Dashboard)
     private int m_DashboardUpdateCounter = 0;
-    private const int DASHBOARD_UPDATE_INTERVAL = 15; // Update every 15 frames (~4x per second at 60fps)
+    private const int DASHBOARD_UPDATE_INTERVAL = 120; // Update every 120 frames (~0.5x per second at 60fps)
+
+    // V420.33: Timer-Update jede Sekunde (schnell für Sekunden-Anzeige)
+    private int m_TimerUpdateCounter = 0;
+    private const int TIMER_UPDATE_INTERVAL = 60; // Update every 60 frames (~1x per second at 60fps)
     public bool m_GreenWaveDashboardActive { get; set; } = false;
+
+    // V401.76: Counter der bei jedem Game Load inkrementiert wird
+    // Frontend reagiert auf Aenderungen und resettet UI-State
+    private int m_GameLoadedCounter = 0;
+    private GetterValueBinding<int> m_GameLoadedCounterBinding;
 
     private UITypes.ScreenPoint m_MainPanelPosition;
 
@@ -140,11 +163,34 @@ public partial class UISystem : UISystemBase
         m_ModificationUpdateSystem = World.GetOrCreateSystemManaged<Update.ModificationUpdateSystem>();
         m_SimulationUpdateSystem = World.GetOrCreateSystemManaged<SimulationUpdateSystem>();
         m_SyncGroupSystem = World.GetOrCreateSystemManaged<TrafficLightSystems.Simulation.SyncGroupSystem>();
+#if TCZ_ENABLED
+        // V372: TrafficControlZoneSystem (replaces ParkAndRideZoneSystem + MobilityHubSystem)
+        m_TrafficControlZoneSystem = World.GetOrCreateSystemManaged<MobilityHub.TrafficControlZoneSystem>();
+        // V369: Mobility Hub Selection System (Observer Pattern)
+        m_MobilityHubSelectionSystem = World.GetOrCreateSystemManaged<MobilityHub.MobilityHubSelectionSystem>();
+        // V369-FIX: Zone Overlay System (für Enabled-Steuerung)
+        m_ZoneOverlaySystem = World.GetOrCreateSystemManaged<MobilityHub.ZoneOverlaySystem>();
+#endif
+
+        // V400.43: Depot Zone Systems (EIGENSTAENDIG)
+        m_DepotZoneSystem = World.GetOrCreateSystemManaged<DepotZone.DepotZoneSystem>();
+        m_DepotZoneToolSystem = World.GetOrCreateSystemManaged<DepotZone.DepotZoneToolSystem>();  // V400.70
+        m_DepotZoneOverlaySystem = World.GetOrCreateSystemManaged<DepotZone.DepotZoneOverlaySystem>();
+
+        // V382: Initialize transit bindings
+        InitializeTransitBindings();
 
         m_ModificationUpdateSystem.Enabled = false;
         m_SimulationUpdateSystem.Enabled = false;
 
         AddUIBindings();
+        // V382: Transit Operations bindings
+        AddTransitBindings();
+#if TCZ_ENABLED
+        AddMobilityHubBindings();
+#endif
+        // V400.43: Depot Zone Bindings (EIGENSTAENDIG)
+        AddDepotZoneBindings();
         SetupKeyBindings();
         UpdateLocale();
 
@@ -175,7 +221,7 @@ public partial class UISystem : UISystemBase
         }
         
         // V145: Live update for Main Panel (Traffic Summary, Flow Status, etc.)
-        // Update every ~2 seconds when panel is visible
+        // V420.33: Stats every ~4 seconds
         if (m_MainPanelState != MainPanelState.Hidden && m_MainPanelBinding != null)
         {
             m_DashboardUpdateCounter++;
@@ -185,6 +231,31 @@ public partial class UISystem : UISystemBase
                 m_MainPanelBinding.Update();
             }
         }
+
+        // V420.33: Timer-Binding jede Sekunde (unabhängig von Stats)
+        if (m_MainPanelState != MainPanelState.Hidden && m_PhaseTimerBinding != null)
+        {
+            m_TimerUpdateCounter++;
+            if (m_TimerUpdateCounter >= TIMER_UPDATE_INTERVAL)
+            {
+                m_TimerUpdateCounter = 0;
+                m_PhaseTimerBinding.Update();
+            }
+        }
+
+        // V382: Update transit bindings (GetterValueBindings auto-update)
+        UpdateTransitBindings();
+
+#if TCZ_ENABLED
+        // V340: Update MobilityHub Panel Binding (für Selection-Updates)
+        if (m_MobilityHubPanelBinding != null)
+        {
+            m_MobilityHubPanelBinding.Update();
+        }
+#endif
+
+        // V400.43: Update Depot Zone Bindings (Drawing State + Zone Count)
+        UpdateDepotZoneBindings();
     }
     
     public void ScheduleDelayedRedraw(float delaySeconds = 0.5f)
@@ -194,6 +265,22 @@ public partial class UISystem : UISystemBase
 
     protected override void OnDestroy()
     {
+        // V396 H2: Unsubscribe from all events (prevents delegate leaks)
+        if (GameManager.instance?.localizationManager != null)
+        {
+            GameManager.instance.localizationManager.onActiveDictionaryChanged -= UpdateLocale;
+        }
+
+        // Unsubscribe keybindings
+        if (m_MainPanelToggleKeyboardBinding != null)
+        {
+            m_MainPanelToggleKeyboardBinding.onInteraction -= MainPanelToggle;
+        }
+        if (m_IntersectionToolKeyboardBinding != null)
+        {
+            m_IntersectionToolKeyboardBinding.onInteraction -= IntersectionToolToggle;
+        }
+
         ClearEdgeInfo();
     }
 
@@ -202,6 +289,25 @@ public partial class UISystem : UISystemBase
     
     protected override void OnGameLoadingComplete(Colossal.Serialization.Entities.Purpose purpose, GameMode mode)
     {
+        // V400.78: Reset Main Panel State — "selbstheilend" bei jedem Load
+        // WICHTIG: Nur im Game-Mode! Bei MainMenu (Purpose=Cleanup) NICHT resetten.
+        if (mode == GameMode.Game)
+        {
+            SetMainPanelState(MainPanelState.Hidden);
+            Mod.LogDebug("[UISystem] V400.78: Main panel reset for game load");
+        }
+
+        // V400.77: Reset UI states to match freshly loaded frontend
+        // Diese States müssen IMMER resettet werden (auch bei MainMenu)
+        m_IsDepotZonesPanelOpen = false;
+        m_IsZonesTabActive = false;
+        m_ShowNotificationUnsaved = false;
+
+        // V402.3.1 MOD-H1: Reset selected entity — alte Entity existiert nicht mehr nach Load
+        m_SelectedEntity = Entity.Null;
+
+        Mod.LogDebug($"[UISystem] V400.77: UI states reset (Mode={mode})");
+
         // Reset sync groups for new savegame - this will reload groups for the current city
         if (m_SyncGroupSystem != null)
         {
@@ -213,6 +319,16 @@ public partial class UISystem : UISystemBase
         
         m_MainPanelBinding.Update();
         m_CityConfigurationBinding.Update();
+
+        // V418.60: Reset Transit caches — alte Farben/Daten invalidieren
+        ResetTransitCaches();
+
+        // V401.76: Notify frontend about game load
+        // Frontend reagiert auf Counter-Aenderung und schliesst alle Panels
+        m_GameLoadedCounter++;
+        m_GameLoadedCounterBinding?.Update();
+        Mod.LogDebug($"[UISystem] V401.76: Game loaded, counter={m_GameLoadedCounter}");
+
         // Start counter to refresh bindings after SyncGroupSystem has loaded
         m_PostLoadRefreshCounter = POST_LOAD_REFRESH_FRAMES;
         Mod.LogDebug("[UISystem] Game loading complete, starting post-load refresh counter");
@@ -254,6 +370,27 @@ public partial class UISystem : UISystemBase
         {
             SaveSelectedEntity();
             m_ToolSystem.Disable();
+
+            // V400.81: Depot Zone Cleanup mit korrekter Reihenfolge und Exception Safety
+            // 1. Erst CancelZoneDrawing (setzt intern Enabled=true)
+            // 2. Dann Enabled=false (überschreibt das true)
+            // 3. Try-Finally garantiert Enabled=false auch bei Exception
+            try
+            {
+                // V402.2.2: Auch Pending-State abbrechen wenn Panel geschlossen wird
+                if (m_DepotZoneToolSystem != null && m_DepotZoneToolSystem.IsDrawingZone)
+                {
+                    m_DepotZoneToolSystem.CancelZoneDrawing();
+                }
+            }
+            finally
+            {
+                // IMMER ausführen, auch bei Exception
+                if (m_DepotZoneOverlaySystem != null)
+                {
+                    m_DepotZoneOverlaySystem.Enabled = false;
+                }
+            }
         }
         else if (m_MainPanelState == MainPanelState.FunctionSelection)
         {
@@ -269,11 +406,20 @@ public partial class UISystem : UISystemBase
         }
         else
         {
-            m_ToolSystem.Suspend();
+            // V403.5: Nicht suspenden wenn Zone Editing aktiv!
+            if (m_DepotZoneToolSystem == null || !m_DepotZoneToolSystem.IsEditingZone)
+            {
+                m_ToolSystem.Suspend();
+            }
         }
         m_ModificationUpdateSystem.Enabled = m_MainPanelState != MainPanelState.Hidden;
         m_SimulationUpdateSystem.Enabled = m_MainPanelState != MainPanelState.Hidden;
-        m_RenderSystem.ClearLineMesh();
+        // V403.5: Nicht löschen wenn Zone Drawing ODER Editing aktiv!
+        if (m_DepotZoneToolSystem == null ||
+            (!m_DepotZoneToolSystem.IsDrawingZone && !m_DepotZoneToolSystem.IsEditingZone))
+        {
+            m_RenderSystem.ClearLineMesh();
+        }
     }
 
     public static string GetLocaleCode()
@@ -333,6 +479,13 @@ public partial class UISystem : UISystemBase
     {
         if (m_SelectedEntity != Entity.Null)
         {
+            // V402.3.1 RS-C1: Guard gegen geloeschte Entity
+            if (!EntityManager.Exists(m_SelectedEntity))
+            {
+                m_SelectedEntity = Entity.Null;
+                return;
+            }
+
             if (!EntityManager.HasComponent<CustomTrafficLights>(m_SelectedEntity))
             {
                 EntityManager.AddComponentData(m_SelectedEntity, m_CustomTrafficLights);
@@ -377,7 +530,12 @@ public partial class UISystem : UISystemBase
         if (entity != m_SelectedEntity)
         {
             m_ShowNotificationUnsaved = false;
-            m_RenderSystem.ClearLineMesh();
+            // V403.5: Nicht löschen wenn Zone Drawing ODER Editing aktiv!
+            if (m_DepotZoneToolSystem == null ||
+                (!m_DepotZoneToolSystem.IsDrawingZone && !m_DepotZoneToolSystem.IsEditingZone))
+            {
+                m_RenderSystem.ClearLineMesh();
+            }
             ClearEdgeInfo();
 
             if (!entity.Equals(Entity.Null))

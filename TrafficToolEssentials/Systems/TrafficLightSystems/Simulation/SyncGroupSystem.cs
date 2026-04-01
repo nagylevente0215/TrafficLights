@@ -117,16 +117,83 @@ public partial class SyncGroupSystem : GameSystemBase
     private Dictionary<Entity, uint> m_LastCycleDurations = new Dictionary<Entity, uint>();
     private Dictionary<uint, Entity> m_GroupReferences = new Dictionary<uint, Entity>(); // GroupId -> Reference Entity
     private HashSet<uint> m_PhaseWarningsIssued = new HashSet<uint>(); // V112: Track groups that have been warned about phase count differences
+    private HashSet<Entity> m_OffsetWarningsIssued = new HashSet<Entity>(); // V419.19: Track entities warned about offset clamping
+    private HashSet<Entity> m_CycleDiffWarningsIssued = new HashSet<Entity>(); // V420.92: Track entities warned about cycle differences
+
+    // V420.92: Group warnings for UI display
+    private Dictionary<uint, HashSet<string>> m_GroupWarnings = new Dictionary<uint, HashSet<string>>();
     
     // V266: Safety timeout tracking - prevents intersections from being stuck forever
     private Dictionary<Entity, uint> m_BlockedSinceTimer = new Dictionary<Entity, uint>(); // Entity -> Timer when blocking started
-    private const uint SAFETY_TIMEOUT_MULTIPLIER = 3; // Unblock after 3x cycle duration
+    private Dictionary<Entity, uint> m_ForceReleaseGraceUntil = new Dictionary<Entity, uint>(); // V420.96: Grace period after FORCE RELEASE
+    private const uint SAFETY_TIMEOUT_MULTIPLIER = 5; // V420.92: Erhöht von 3 auf 5, toleriert bis ~5:1 Zyklusverhältnis
+
+    // V420.89: Timer-Einheiten Konvertierungsfaktor
+    // GroupTimer läuft mit 60 FPS (Frames), aber Phasen-Dauern sind in TL-Ticks (15/Sek)
+    // Bei Vergleichen müssen TL-Ticks mit diesem Faktor multipliziert werden
+    private const uint TL_TICKS_TO_FRAMES = 4;
 
     // V283: IsDebugLoggingEnabled moved to Mod.cs - use Mod.IsDebugLoggingEnabled or Mod.LogDebug()
+
+    // V396 M2: Cached collections for CleanupOrphanedDictionaryEntries (avoids allocations per call)
+    private HashSet<Entity> m_ValidEntitiesCache = new HashSet<Entity>();
+    private List<Entity> m_ToRemoveStatesCache = new List<Entity>();
+    private List<Entity> m_ToRemoveCyclesCache = new List<Entity>();
+    private List<uint> m_ToRemoveRefsCache = new List<uint>();
+    private HashSet<uint> m_ActiveGroupIdsCache = new HashSet<uint>();
+    private List<uint> m_ToRemoveWarningsCache = new List<uint>();
+    private List<Entity> m_ToRemoveBlockedCache = new List<Entity>();
+
+    // V420.95: Cached lists for ValidateGroupPhaseCountsAndWarn (reused, no per-call allocation)
+    private List<(Entity entity, int phases)> m_ValidateMembersCache = new List<(Entity, int)>();
+    private List<Entity> m_ValidateSinglePhaseCache = new List<Entity>();
+
+    // === V420.93 PERFORMANCE: ComponentLookup statt EntityManager ===
+    private ComponentLookup<CustomTrafficLights> m_CustomTrafficLightsLookup;
+    private ComponentLookup<Game.Net.TrafficLights> m_TrafficLightsLookup;
+    private ComponentLookup<SyncGroupManager> m_SyncGroupManagerLookup;
+    private BufferLookup<CustomPhaseData> m_CustomPhaseDataLookup;
+    private BufferLookup<SyncGroup> m_SyncGroupLookup;
+
+    // === V420.94 PERFORMANCE: Pre-computed group states ===
+    /// <summary>
+    /// Cached group state to avoid O(n²) iterations.
+    /// Computed once per frame in PreComputeGroupStates().
+    /// </summary>
+    private struct GroupStateCache
+    {
+        /// <summary>True if all non-reference entities are "ready" (for AreAllOthersReady)</summary>
+        public bool AllNonRefReady;
+
+        /// <summary>
+        /// Smallest offset whose entity is NOT in syncPhase.
+        /// If all are in P1, this is ushort.MaxValue.
+        /// Used for AreAllSmallerOffsetsInSyncPhase: return (myOffset >= minOffsetNotInP1)
+        /// </summary>
+        public ushort MinOffsetNotInP1;
+
+        /// <summary>Number of active members in this group (for debugging)</summary>
+        public int MemberCount;
+    }
+
+    // V420.94: Group state cache - reused each frame, no allocations
+    private Dictionary<uint, GroupStateCache> m_GroupStateCache;
+
+    // V420.94: Cached group data (refP1Duration, maxCycleDuration, refOffset) - reused each frame
+    private Dictionary<uint, (uint refP1Duration, uint maxCycleDuration, ushort refOffset)> m_GroupDataCache;
 
     protected override void OnCreate()
     {
         base.OnCreate();
+        // V420.93: Lookup-Initialisierung
+        m_CustomTrafficLightsLookup = GetComponentLookup<CustomTrafficLights>(false); // RW
+        m_TrafficLightsLookup = GetComponentLookup<Game.Net.TrafficLights>(true);      // RO
+        m_SyncGroupManagerLookup = GetComponentLookup<SyncGroupManager>(false);        // RW
+        m_CustomPhaseDataLookup = GetBufferLookup<CustomPhaseData>(true);              // RO
+        m_SyncGroupLookup = GetBufferLookup<SyncGroup>(true);                          // RO
+        // V420.94: Initialize group state caches (reused each frame)
+        m_GroupStateCache = new Dictionary<uint, GroupStateCache>();
+        m_GroupDataCache = new Dictionary<uint, (uint, uint, ushort)>();
         m_SimulationSystem = World.GetOrCreateSystemManaged<SimulationSystem>();
         m_TimeSystem = World.GetOrCreateSystemManaged<TimeSystem>();
         m_ManagerEntity = Entity.Null;
@@ -204,120 +271,145 @@ public partial class SyncGroupSystem : GameSystemBase
         m_LastCycleDurations.Clear();
         m_GroupReferences.Clear();
         m_PhaseWarningsIssued.Clear(); // V112: Reset warnings for new game
+        m_OffsetWarningsIssued.Clear(); // V419.19: Reset offset warnings
         m_BlockedSinceTimer.Clear(); // V266: Reset safety timeout tracking
+        m_ForceReleaseGraceUntil.Clear(); // V420.96: Reset grace period tracking
+        m_CycleDiffWarningsIssued.Clear(); // V420.92: Reset cycle diff warnings
+        m_GroupWarnings.Clear(); // V420.92: Reset group warnings
+
+        // V396 M2: Clear cached cleanup collections
+        m_ValidEntitiesCache.Clear();
+        m_ToRemoveStatesCache.Clear();
+        m_ToRemoveCyclesCache.Clear();
+        m_ToRemoveRefsCache.Clear();
+        m_ActiveGroupIdsCache.Clear();
+        m_ToRemoveWarningsCache.Clear();
+        m_ToRemoveBlockedCache.Clear();
+
         Mod.LogDebug("[SyncGroupSystem] V91 sync tracking cleared");
     }
     
     /// <summary>
-    /// V118: Removes entries from dictionaries for entities that no longer exist
+    /// V118/V396 M2: Removes entries from dictionaries for entities that no longer exist
     /// or are no longer part of any sync group.
     /// Called periodically to prevent memory leaks and stale data.
+    /// V396: Uses cached collections to avoid allocations per call.
     /// </summary>
     private void CleanupOrphanedDictionaryEntries(NativeArray<Entity> currentEntities)
     {
+        // V396 M2: Clear and reuse cached collections instead of allocating new ones
+        m_ValidEntitiesCache.Clear();
+        m_ToRemoveStatesCache.Clear();
+        m_ToRemoveCyclesCache.Clear();
+        m_ToRemoveRefsCache.Clear();
+        m_ActiveGroupIdsCache.Clear();
+        m_ToRemoveWarningsCache.Clear();
+        m_ToRemoveBlockedCache.Clear();
+
         // Build HashSet of valid entities for fast lookup
-        HashSet<Entity> validEntities = new HashSet<Entity>();
         for (int i = 0; i < currentEntities.Length; i++)
         {
             var entity = currentEntities[i];
-            if (EntityManager.HasComponent<CustomTrafficLights>(entity))
+            if (m_CustomTrafficLightsLookup.HasComponent(entity))
             {
-                var ctl = EntityManager.GetComponentData<CustomTrafficLights>(entity);
+                var ctl = m_CustomTrafficLightsLookup[entity];
                 if (ctl.m_UseSyncedCycle && ctl.m_SyncGroupId != 0)
                 {
-                    validEntities.Add(entity);
+                    m_ValidEntitiesCache.Add(entity);
                 }
             }
         }
-        
+
         // Clean m_SyncStates
-        List<Entity> toRemoveStates = new List<Entity>();
         foreach (var kvp in m_SyncStates)
         {
-            if (!validEntities.Contains(kvp.Key))
-            {
-                toRemoveStates.Add(kvp.Key);
-            }
+            if (!m_ValidEntitiesCache.Contains(kvp.Key))
+                m_ToRemoveStatesCache.Add(kvp.Key);
         }
-        foreach (var entity in toRemoveStates)
-        {
+        foreach (var entity in m_ToRemoveStatesCache)
             m_SyncStates.Remove(entity);
-        }
-        
+
         // Clean m_LastCycleDurations
-        List<Entity> toRemoveCycles = new List<Entity>();
         foreach (var kvp in m_LastCycleDurations)
         {
-            if (!validEntities.Contains(kvp.Key))
-            {
-                toRemoveCycles.Add(kvp.Key);
-            }
+            if (!m_ValidEntitiesCache.Contains(kvp.Key))
+                m_ToRemoveCyclesCache.Add(kvp.Key);
         }
-        foreach (var entity in toRemoveCycles)
-        {
+        foreach (var entity in m_ToRemoveCyclesCache)
             m_LastCycleDurations.Remove(entity);
-        }
-        
+
         // Clean m_GroupReferences - remove refs to entities that don't exist anymore
-        List<uint> toRemoveRefs = new List<uint>();
         foreach (var kvp in m_GroupReferences)
         {
-            if (!validEntities.Contains(kvp.Value))
-            {
-                toRemoveRefs.Add(kvp.Key);
-            }
+            if (!m_ValidEntitiesCache.Contains(kvp.Value))
+                m_ToRemoveRefsCache.Add(kvp.Key);
         }
-        foreach (var groupId in toRemoveRefs)
-        {
+        foreach (var groupId in m_ToRemoveRefsCache)
             m_GroupReferences.Remove(groupId);
-        }
-        
+
         // V119.7: Clean m_PhaseWarningsIssued for groups that no longer exist
-        // First find all active group IDs
-        HashSet<uint> activeGroupIds = new HashSet<uint>();
-        foreach (var entity in validEntities)
+        foreach (var entity in m_ValidEntitiesCache)
         {
-            if (EntityManager.HasComponent<CustomTrafficLights>(entity))
+            if (m_CustomTrafficLightsLookup.HasComponent(entity))
             {
-                var ctl = EntityManager.GetComponentData<CustomTrafficLights>(entity);
+                var ctl = m_CustomTrafficLightsLookup[entity];
                 if (ctl.m_UseSyncedCycle && ctl.m_SyncGroupId != 0)
                 {
-                    activeGroupIds.Add(ctl.m_SyncGroupId);
+                    m_ActiveGroupIdsCache.Add(ctl.m_SyncGroupId);
                 }
             }
         }
-        
-        // Remove warnings for groups that no longer have members
-        List<uint> toRemoveWarnings = new List<uint>();
+
         foreach (var groupId in m_PhaseWarningsIssued)
         {
-            if (!activeGroupIds.Contains(groupId))
-            {
-                toRemoveWarnings.Add(groupId);
-            }
+            if (!m_ActiveGroupIdsCache.Contains(groupId))
+                m_ToRemoveWarningsCache.Add(groupId);
         }
-        foreach (var groupId in toRemoveWarnings)
-        {
+        foreach (var groupId in m_ToRemoveWarningsCache)
             m_PhaseWarningsIssued.Remove(groupId);
-        }
-        
+
         // V266: Clean m_BlockedSinceTimer for entities no longer in sync groups
-        List<Entity> toRemoveBlocked = new List<Entity>();
         foreach (var kvp in m_BlockedSinceTimer)
         {
-            if (!validEntities.Contains(kvp.Key))
-            {
-                toRemoveBlocked.Add(kvp.Key);
-            }
+            if (!m_ValidEntitiesCache.Contains(kvp.Key))
+                m_ToRemoveBlockedCache.Add(kvp.Key);
         }
-        foreach (var entity in toRemoveBlocked)
-        {
+        foreach (var entity in m_ToRemoveBlockedCache)
             m_BlockedSinceTimer.Remove(entity);
-        }
-        
-        if (toRemoveStates.Count > 0 || toRemoveCycles.Count > 0 || toRemoveRefs.Count > 0 || toRemoveWarnings.Count > 0 || toRemoveBlocked.Count > 0)
+
+        // V420.96: Clean m_ForceReleaseGraceUntil for entities no longer in sync groups
+        m_ToRemoveBlockedCache.Clear();
+        foreach (var kvp in m_ForceReleaseGraceUntil)
         {
-            Mod.LogDebug($"[GW-DEBUG] V118/V119/V266: Cleanup removed {toRemoveStates.Count} states, {toRemoveCycles.Count} cycles, {toRemoveRefs.Count} refs, {toRemoveWarnings.Count} warnings, {toRemoveBlocked.Count} blocked");
+            if (!m_ValidEntitiesCache.Contains(kvp.Key))
+                m_ToRemoveBlockedCache.Add(kvp.Key);
+        }
+        foreach (var entity in m_ToRemoveBlockedCache)
+            m_ForceReleaseGraceUntil.Remove(entity);
+
+        // V419.19: Clean m_OffsetWarningsIssued for entities that no longer exist
+        m_ToRemoveBlockedCache.Clear(); // Reuse cache for entities
+        foreach (var entity in m_OffsetWarningsIssued)
+        {
+            if (!m_ValidEntitiesCache.Contains(entity))
+                m_ToRemoveBlockedCache.Add(entity);
+        }
+        foreach (var entity in m_ToRemoveBlockedCache)
+            m_OffsetWarningsIssued.Remove(entity);
+
+        // V420.92: Clean m_CycleDiffWarningsIssued
+        m_ToRemoveBlockedCache.Clear(); // Reuse cache
+        foreach (var entity in m_CycleDiffWarningsIssued)
+        {
+            if (!m_ValidEntitiesCache.Contains(entity))
+                m_ToRemoveBlockedCache.Add(entity);
+        }
+        foreach (var entity in m_ToRemoveBlockedCache)
+            m_CycleDiffWarningsIssued.Remove(entity);
+
+        if (m_ToRemoveStatesCache.Count > 0 || m_ToRemoveCyclesCache.Count > 0 || m_ToRemoveRefsCache.Count > 0 || m_ToRemoveWarningsCache.Count > 0 || m_ToRemoveBlockedCache.Count > 0)
+        {
+            Mod.LogDebug($"[GW-DEBUG] V118/V119/V266: Cleanup removed {m_ToRemoveStatesCache.Count} states, {m_ToRemoveCyclesCache.Count} cycles, {m_ToRemoveRefsCache.Count} refs, {m_ToRemoveWarningsCache.Count} warnings, {m_ToRemoveBlockedCache.Count} blocked");
         }
     }
     
@@ -340,7 +432,14 @@ public partial class SyncGroupSystem : GameSystemBase
     public void UpdateSync()
     {
         m_FrameCounter++;
-        
+
+        // V420.93: Lookups aktualisieren (muss bei jedem Aufruf passieren!)
+        m_CustomTrafficLightsLookup.Update(this);
+        m_TrafficLightsLookup.Update(this);
+        m_SyncGroupManagerLookup.Update(this);
+        m_CustomPhaseDataLookup.Update(this);
+        m_SyncGroupLookup.Update(this);
+
         try
         {
             // Initialize if needed
@@ -356,9 +455,9 @@ public partial class SyncGroupSystem : GameSystemBase
             }
 
             // Update all group timers and apply sync
-            if (m_ManagerEntity != Entity.Null && EntityManager.HasBuffer<SyncGroup>(m_ManagerEntity))
+            if (m_ManagerEntity != Entity.Null && m_SyncGroupLookup.HasBuffer(m_ManagerEntity))
             {
-                var buffer = EntityManager.GetBuffer<SyncGroup>(m_ManagerEntity);
+                var buffer = m_SyncGroupLookup[m_ManagerEntity];
                 
                 // Debug log every 300 frames (~5 seconds)
                 if (m_FrameCounter % 300 == 1 && buffer.Length > 0)
@@ -367,6 +466,7 @@ public partial class SyncGroupSystem : GameSystemBase
                 }
                 
                 // Update timers
+                bool timerWasReset = false; // V420.97: Track if any timer was reset
                 for (int i = 0; i < buffer.Length; i++)
                 {
                     var group = buffer[i];
@@ -374,16 +474,27 @@ public partial class SyncGroupSystem : GameSystemBase
                     if (group.m_GroupTimer > 1000000)
                     {
                         group.m_GroupTimer = 0;
-                        
+
                         // V121: Reset GoTimestamp for this group to prevent underflow
                         // Problem: timeSinceRefP1 = Timer - GoTimestamp würde bei Timer-Reset
                         // zu uint Underflow führen (z.B. 10 - 999990 = ~4 Milliarden!)
                         group.m_GoTimestamp = 0;
+                        timerWasReset = true; // V420.97: Mark that reset occurred
                         Mod.LogDebug($"[GW-DEBUG] V121: Timer reset for Group[{group.m_GroupId}] - GoTimestamp also reset to prevent underflow");
                     }
                     buffer[i] = group;
                 }
-                
+
+                // V420.97: Clear timer-based dictionaries after wrap-around
+                // Problem: m_BlockedSinceTimer würde uint underflow verursachen (0 - 999900 = ~4 Mrd)
+                // Problem: m_ForceReleaseGraceUntil würde "ewig" aktiv bleiben (0 < 1000190 = true)
+                if (timerWasReset)
+                {
+                    m_BlockedSinceTimer.Clear();
+                    m_ForceReleaseGraceUntil.Clear();
+                    Mod.LogDebug("[GW-V420.97] Timer wrap-around: Cleared BlockedSinceTimer and ForceReleaseGraceUntil to prevent underflow/overflow issues");
+                }
+
                 // Apply synchronization
                 ApplySyncToIntersections(buffer);
             }
@@ -414,7 +525,7 @@ public partial class SyncGroupSystem : GameSystemBase
                 // This is how we restore groups from savegames
                 ReconstructGroupsFromIntersections();
                 
-                var buffer = EntityManager.GetBuffer<SyncGroup>(m_ManagerEntity, true);
+                var buffer = m_SyncGroupLookup[m_ManagerEntity];
                 Mod.LogDebug($"[SyncGroupSystem] EnsureGroupsLoaded: Reconstructed {buffer.Length} groups from intersections");
             }
         }
@@ -428,11 +539,11 @@ public partial class SyncGroupSystem : GameSystemBase
     {
         if (m_ManagerEntity == Entity.Null) return;
         
-        var buffer = EntityManager.GetBuffer<SyncGroup>(m_ManagerEntity);
+        var buffer = m_SyncGroupLookup[m_ManagerEntity];
         buffer.Clear();
         
         // Reset next ID - will be updated based on found groups
-        var manager = EntityManager.GetComponentData<SyncGroupManager>(m_ManagerEntity);
+        var manager = m_SyncGroupManagerLookup[m_ManagerEntity];
         uint maxGroupId = 0;
         
         // Track which group IDs we've already added
@@ -449,7 +560,7 @@ public partial class SyncGroupSystem : GameSystemBase
         
         foreach (var entity in entities)
         {
-            var ctl = EntityManager.GetComponentData<CustomTrafficLights>(entity);
+            var ctl = m_CustomTrafficLightsLookup[entity];
             
             // Skip if not in a group
             if (ctl.m_SyncGroupId == 0) continue;
@@ -494,7 +605,7 @@ public partial class SyncGroupSystem : GameSystemBase
         
         // Update NextGroupId to be higher than any existing group
         manager.m_NextGroupId = maxGroupId + 1;
-        EntityManager.SetComponentData(m_ManagerEntity, manager);
+        m_SyncGroupManagerLookup[m_ManagerEntity] = manager;
         
         Mod.LogDebug($"[SyncGroupSystem] Reconstruction complete: {buffer.Length} groups, NextGroupId={manager.m_NextGroupId}");
     }
@@ -508,7 +619,7 @@ public partial class SyncGroupSystem : GameSystemBase
         if (m_ManagerEntity == Entity.Null || !EntityManager.Exists(m_ManagerEntity))
             return;
         
-        var buffer = EntityManager.GetBuffer<SyncGroup>(m_ManagerEntity, true);
+        var buffer = m_SyncGroupLookup[m_ManagerEntity];
         for (int i = 0; i < buffer.Length; i++)
         {
             UpdateGroupBaseCycle(buffer[i].m_GroupId);
@@ -572,7 +683,8 @@ public partial class SyncGroupSystem : GameSystemBase
         // TODO: Remove before release!
         uint frameForLog = groups.Length > 0 ? groups[0].m_GroupTimer : 0;
         bool shouldLogDetailed = Mod.IsDebugLoggingEnabled;  // V261: Use setting instead of hardcoded true
-        bool shouldLogSummary = frameForLog % 300 == 0;
+        // V420.95: Only log summary if debug logging is enabled
+        bool shouldLogSummary = Mod.IsDebugLoggingEnabled && (frameForLog % 300 == 0);
         
         int syncedCount = 0;
         int skippedNoGroup = 0;  // Misconfigurations: sync enabled but no group, or orphaned
@@ -606,20 +718,23 @@ public partial class SyncGroupSystem : GameSystemBase
         // This ensures the entity with offset=0 (or lowest offset) is always the reference
         // Previously, reference was "first entity encountered" which was arbitrary
         UpdateGroupReferencesBasedOnOffset(groups, entities);
-        
+
+        // V420.94: Pre-compute group states for O(1) lookups
+        PreComputeGroupStates(entities, groups);
+
         for (int i = 0; i < entities.Length; i++)
         {
             var entity = entities[i];
-            
+
             // V119.5: Wrap entire entity processing in try-catch
             // A single bad entity should not crash the entire sync system
             try
             {
             
-            if (!EntityManager.HasComponent<CustomTrafficLights>(entity))
+            if (!m_CustomTrafficLightsLookup.HasComponent(entity))
                 continue;
             
-            var ctl = EntityManager.GetComponentData<CustomTrafficLights>(entity);
+            var ctl = m_CustomTrafficLightsLookup[entity];
             
             // Skip if not using synced cycle or no group assigned
             // These are NOT errors - they're intersections that were edited but not added to sync groups
@@ -632,7 +747,7 @@ public partial class SyncGroupSystem : GameSystemBase
                 {
                     ctl.m_AvoidSignalGroup = 0;
                     ctl.SetManualSignalGroup(0);
-                    EntityManager.SetComponentData(entity, ctl);
+                    m_CustomTrafficLightsLookup[entity] = ctl;
                     if (shouldLogDetailed)
                     {
                         Mod.LogDebug($"[GW-DEBUG] V118: Cleared leftover overrides for Entity[{entity.Index}] (not in sync group)");
@@ -671,7 +786,7 @@ public partial class SyncGroupSystem : GameSystemBase
                 {
                     ctl.m_AvoidSignalGroup = 0;
                     ctl.SetManualSignalGroup(0);
-                    EntityManager.SetComponentData(entity, ctl);
+                    m_CustomTrafficLightsLookup[entity] = ctl;
                     Mod.LogDebug($"[GW-DEBUG] V118: Cleared overrides for ORPHAN Entity[{entity.Index}] (group {ctl.m_SyncGroupId} not found)");
                 }
                 skippedNoGroup++;
@@ -687,7 +802,7 @@ public partial class SyncGroupSystem : GameSystemBase
                 {
                     ctl.SetManualSignalGroup(0);
                     ctl.m_AvoidSignalGroup = 0;
-                    EntityManager.SetComponentData(entity, ctl);
+                    m_CustomTrafficLightsLookup[entity] = ctl;
                     if (shouldLogDetailed)
                     {
                         Mod.LogDebug($"[GW-DEBUG] Entity[{entity.Index}]: Cleared overrides (group inactive at hour {currentGameHour})");
@@ -698,13 +813,13 @@ public partial class SyncGroupSystem : GameSystemBase
             }
             
             // Get phase buffer
-            if (!EntityManager.HasBuffer<CustomPhaseData>(entity))
+            if (!m_CustomPhaseDataLookup.HasBuffer(entity))
             {
                 skippedNoPhases++;
                 continue;
             }
             
-            var phaseBuffer = EntityManager.GetBuffer<CustomPhaseData>(entity, true);
+            var phaseBuffer = m_CustomPhaseDataLookup[entity];
             
             if (phaseBuffer.Length == 0)
             {
@@ -774,16 +889,24 @@ public partial class SyncGroupSystem : GameSystemBase
                 continue;
             
             // === CYCLE LENGTH DRIFT WARNING ===
-            // Warn if cycle lengths differ significantly (>10%)
-            // Continuous sync can handle small differences, but large ones may cause issues
-            if (shouldLogDetailed && maxCycleDuration > 0)
+            // V420.92: Warn ALWAYS, not just in debug mode!
+            // Users need to see this warning to fix their configuration.
+            if (maxCycleDuration > 0)
             {
                 float cycleDiff = (float)System.Math.Abs((int)ownCycleDuration - (int)maxCycleDuration) / maxCycleDuration;
                 if (cycleDiff > 0.10f) // More than 10% difference
                 {
-                    Mod.LogDebug($"[GW-WARNING] Entity[{entity.Index}] Group[{group.m_GroupId}]: " +
-                        $"Cycle length {ownCycleDuration} differs from max {maxCycleDuration} by {cycleDiff:P0}! " +
-                        $"Consider matching cycle lengths for better sync.");
+                    // V420.92: Use LogWarn instead of LogDebug, and only warn once per entity
+                    if (!m_CycleDiffWarningsIssued.Contains(entity))
+                    {
+                        m_CycleDiffWarningsIssued.Add(entity);
+                        Mod.LogWarn($"[GW-V420.92] Entity[{entity.Index}] Group[{group.m_GroupId}]: " +
+                            $"Cycle length {ownCycleDuration} differs from group max {maxCycleDuration} by {cycleDiff:P0}! " +
+                            $"For optimal sync, match cycle lengths within 10%.");
+                    }
+
+                    // V420.92: Track warning for UI display
+                    AddGroupWarning(group.m_GroupId, $"Cycle mismatch: {ownCycleDuration} vs {maxCycleDuration} ({cycleDiff:P0})");
                 }
             }
             
@@ -792,9 +915,9 @@ public partial class SyncGroupSystem : GameSystemBase
             
             // Get current phase
             byte currentPhase = 1;
-            if (EntityManager.HasComponent<Game.Net.TrafficLights>(entity))
+            if (m_TrafficLightsLookup.HasComponent(entity))
             {
-                var trafficLights = EntityManager.GetComponentData<Game.Net.TrafficLights>(entity);
+                var trafficLights = m_TrafficLightsLookup[entity];
                 currentPhase = trafficLights.m_CurrentSignalGroup;
             }
             
@@ -861,7 +984,7 @@ public partial class SyncGroupSystem : GameSystemBase
                     isReference = true;
                 }
                 else if (!EntityManager.Exists(storedRef) || 
-                         !EntityManager.HasComponent<CustomTrafficLights>(storedRef))
+                         !m_CustomTrafficLightsLookup.HasComponent(storedRef))
                 {
                     // V119.4: Stored reference no longer valid - fallback to this entity
                     // (Shouldn't happen often since Pre-Pass updates references each frame)
@@ -910,10 +1033,43 @@ public partial class SyncGroupSystem : GameSystemBase
             {
                 // === BARRIER: Block P1 until all are aligned ===
                 // This is the "Einnorden" phase - get everyone out of P1 first!
-                
-                avoidPhase = syncPhase; // Block P1 for everyone!
-                
-                if (isInSyncPhase)
+
+                // V420.96: Check grace period after FORCE RELEASE
+                bool inGracePeriod = false;
+                if (m_ForceReleaseGraceUntil.TryGetValue(entity, out uint graceUntil))
+                {
+                    if (group.m_GroupTimer < graceUntil)
+                    {
+                        // Still in grace period - don't block!
+                        inGracePeriod = true;
+                        avoidPhase = 0;
+                        decisionReason = "BARRIER_GRACE_PERIOD";
+                    }
+                    else
+                    {
+                        // Grace period expired - remove tracking
+                        m_ForceReleaseGraceUntil.Remove(entity);
+                    }
+                }
+
+                if (!inGracePeriod)
+                {
+                    avoidPhase = syncPhase; // Block P1 for everyone!
+                }
+
+                if (inGracePeriod)
+                {
+                    // V420.96: In grace period after FORCE RELEASE - let entity move freely
+                    // decisionReason already set to "BARRIER_GRACE_PERIOD"
+                    phasesReleased++;
+
+                    // Clear grace when entering P1 (mission accomplished!)
+                    if (isInSyncPhase)
+                    {
+                        m_ForceReleaseGraceUntil.Remove(entity);
+                    }
+                }
+                else if (isInSyncPhase)
                 {
                     // Still in P1 - let it finish, then we'll be blocked from re-entering
                     decisionReason = "BARRIER_EXITING_P1";
@@ -923,13 +1079,13 @@ public partial class SyncGroupSystem : GameSystemBase
                 {
                     // Not in P1 - check if ALL in group are out of P1
                     bool allOutOfP1 = AreAllOutOfSyncPhase(group.m_GroupId, syncPhase, entities);
-                    
+
                     if (allOutOfP1)
                     {
                         // Everyone is out of P1! Transition to UNSYNCED to begin real sync
                         m_SyncStates[entity] = SyncState.UNSYNCED;
                         decisionReason = "BARRIER_COMPLETE";
-                        
+
                         if (shouldLogDetailed)
                         {
                             Mod.LogDebug($"[GW-DEBUG] >>> BARRIER COMPLETE: Entity[{entity.Index}] Group[{group.m_GroupId}] - all aligned, starting sync!");
@@ -968,18 +1124,51 @@ public partial class SyncGroupSystem : GameSystemBase
                         }
                         else
                         {
-                            // V242 FIX: REF is NOT in P1 while we ARE in P1!
-                            // This means either:
-                            // a) REF left P1 before us (rare, should be coordinated)
-                            // b) We entered P1 BEFORE REF (BUG - we're out of sync!)
+                            // V420.92 FIX: REF left P1 before us - but that's NORMAL
+                            // if we have a longer P1 duration than REF!
                             //
-                            // Either way, we need to re-sync! Go back to BARRIER state!
-                            m_SyncStates[entity] = SyncState.BARRIER;
-                            avoidPhase = syncPhase; // Block P1 re-entry after we exit
-                            decisionReason = "SYNCED_IN_P1_NO_REF_RESYNC";
-                            phasesReleased++;
-                            
-                            Mod.LogDebug($"[GW-V242] Entity[{entity.Index}] in P1 but REF not in P1 - triggering RESYNC!");
+                            // OLD BUG (V242): Assumed "REF left before us" = out of sync
+                            // NEW FIX: Check if we're within our normal P1 duration
+                            //
+                            // Only RESYNC if we've been in P1 for way too long (stuck)
+
+                            // Get our P1 MaxDuration (in TL-Ticks, same unit as m_Timer)
+                            int syncPhaseIndex = syncPhase - 1;
+                            uint ourP1MaxDuration = 0;
+                            if (syncPhaseIndex >= 0 && syncPhaseIndex < phaseBuffer.Length)
+                            {
+                                ourP1MaxDuration = (uint)phaseBuffer[syncPhaseIndex].m_MaximumDuration;
+                            }
+
+                            // V420.92: How long have we been in this phase?
+                            // Note: ctl.m_Timer is in TL-Ticks (15/sec), same as m_MaximumDuration
+                            uint timeInPhase = ctl.m_Timer;
+
+                            // Allow 150% of MaxDuration before considering it "stuck"
+                            // This tolerates REF having shorter P1 than us
+                            uint stuckThreshold = ourP1MaxDuration + (ourP1MaxDuration / 2);
+                            if (stuckThreshold < 30) stuckThreshold = 30; // Minimum 30 TL-Ticks = 2 seconds
+
+                            if (timeInPhase <= stuckThreshold)
+                            {
+                                // V420.92: Normal case - REF left early, we're still in our P1
+                                // This is expected when REF has shorter P1 than us!
+                                avoidPhase = 0; // Allow normal exit when our P1 ends
+                                decisionReason = "SYNCED_IN_P1_REF_LEFT_OK";
+                                phasesReleased++;
+                            }
+                            else
+                            {
+                                // V420.92: Abnormal - we've been in P1 WAY too long!
+                                // This indicates a real sync problem, trigger RESYNC
+                                m_SyncStates[entity] = SyncState.BARRIER;
+                                avoidPhase = syncPhase; // Block P1 re-entry after we exit
+                                decisionReason = "SYNCED_IN_P1_STUCK_RESYNC";
+                                phasesReleased++;
+
+                                Mod.LogWarn($"[GW-V420.92] Entity[{entity.Index}] stuck in P1 for {timeInPhase} TL-ticks " +
+                                    $"(threshold: {stuckThreshold}, P1 max: {ourP1MaxDuration}) - triggering RESYNC!");
+                            }
                         }
                     }
                     else
@@ -1087,14 +1276,19 @@ public partial class SyncGroupSystem : GameSystemBase
                             if (myOffsetSeconds > 0)
                             {
                                 uint refP1Duration = GetReferenceP1Duration(group.m_GroupId);
-                                // Use 80% of P1 duration as safe limit (leave some buffer)
-                                uint safeMaxOffset = (refP1Duration * 80) / 100;
-                                if (safeMaxOffset < 5) safeMaxOffset = 5; // Minimum 5 ticks
-                                
+                                // V420.89: refP1Duration ist in TL-Ticks, myOffsetSeconds in Frames
+                                // Multiplikation mit TL_TICKS_TO_FRAMES für korrekte Einheiten
+                                uint safeMaxOffset = (refP1Duration * 80 / 100) * TL_TICKS_TO_FRAMES;
+                                if (safeMaxOffset < 5 * TL_TICKS_TO_FRAMES) safeMaxOffset = 5 * TL_TICKS_TO_FRAMES; // Minimum 5 TL-Ticks = 20 Frames
+
                                 if (myOffsetSeconds > safeMaxOffset)
                                 {
                                     ushort clampedOffset = (ushort)safeMaxOffset;
-                                    Mod.LogWarn($"[GW-V268] Entity[{entity.Index}] Offset {myOffsetSeconds} > REF P1 duration {refP1Duration} (safe max: {safeMaxOffset}) - clamping to {clampedOffset}");
+                                    if (!m_OffsetWarningsIssued.Contains(entity))
+                                    {
+                                        m_OffsetWarningsIssued.Add(entity);
+                                        Mod.LogWarn($"[GW-V268] Entity[{entity.Index}] Offset {myOffsetSeconds} > REF P1 duration {refP1Duration}*{TL_TICKS_TO_FRAMES} (safe max: {safeMaxOffset}) - clamping to {clampedOffset}");
+                                    }
                                     myOffsetSeconds = clampedOffset;
                                 }
                             }
@@ -1394,14 +1588,41 @@ public partial class SyncGroupSystem : GameSystemBase
                         }
                         else
                         {
-                            // V242: REF is NOT in P1 - we're out of sync!
-                            // Go back to BARRIER state to force proper re-synchronization
-                            m_SyncStates[entity] = SyncState.BARRIER;
-                            avoidPhase = syncPhase; // Block P1 re-entry after we exit
-                            decisionReason = "OTHER_IN_P1_NO_REF_RESYNC";
-                            phasesReleased++;
-                            
-                            Mod.LogDebug($"[GW-V242] Entity[{entity.Index}] (UNSYNCED) in P1 but REF not in P1 - triggering RESYNC!");
+                            // V420.92 FIX: Same fix as SYNCED state above
+                            // REF left P1 before us - check if we're within normal P1 duration
+
+                            // Note: Both m_Timer and m_MaximumDuration are in TL-Ticks (15/sec)
+                            int syncPhaseIndex = syncPhase - 1;
+                            uint ourP1MaxDuration = 0;
+                            if (syncPhaseIndex >= 0 && syncPhaseIndex < phaseBuffer.Length)
+                            {
+                                ourP1MaxDuration = (uint)phaseBuffer[syncPhaseIndex].m_MaximumDuration;
+                            }
+
+                            uint timeInPhase = ctl.m_Timer;
+                            uint stuckThreshold = ourP1MaxDuration + (ourP1MaxDuration / 2);
+                            if (stuckThreshold < 30) stuckThreshold = 30; // Minimum 30 TL-Ticks = 2 seconds
+
+                            if (timeInPhase <= stuckThreshold)
+                            {
+                                // V420.92: Normal - REF has shorter P1, we're still in ours
+                                // Transition to READY_FOR_SYNC since we're properly in P1
+                                m_SyncStates[entity] = SyncState.READY_FOR_SYNC;
+                                avoidPhase = 0;
+                                decisionReason = "OTHER_IN_P1_REF_LEFT_OK";
+                                phasesReleased++;
+                            }
+                            else
+                            {
+                                // V420.92: Stuck too long - RESYNC
+                                m_SyncStates[entity] = SyncState.BARRIER;
+                                avoidPhase = syncPhase;
+                                decisionReason = "OTHER_IN_P1_STUCK_RESYNC";
+                                phasesReleased++;
+
+                                Mod.LogWarn($"[GW-V420.92] Entity[{entity.Index}] (UNSYNCED) stuck in P1 for {timeInPhase} TL-ticks " +
+                                    $"(threshold: {stuckThreshold}) - triggering RESYNC!");
+                            }
                         }
                     }
                     else if (isAtPhaseBeforeSync)
@@ -1433,16 +1654,21 @@ public partial class SyncGroupSystem : GameSystemBase
                             }
                             
                             // V268: IDIOT-PROOF - Clamp offset to REF's P1 duration (same as SYNCED state)
+                            // V420.89: TL-Ticks zu Frames konvertieren
                             if (myOffsetSeconds > 0)
                             {
                                 uint refP1Duration = GetReferenceP1Duration(group.m_GroupId);
-                                uint safeMaxOffset = (refP1Duration * 80) / 100;
-                                if (safeMaxOffset < 5) safeMaxOffset = 5;
-                                
+                                uint safeMaxOffset = (refP1Duration * 80 / 100) * TL_TICKS_TO_FRAMES;
+                                if (safeMaxOffset < 5 * TL_TICKS_TO_FRAMES) safeMaxOffset = 5 * TL_TICKS_TO_FRAMES;
+
                                 if (myOffsetSeconds > safeMaxOffset)
                                 {
                                     ushort clampedOffset = (ushort)safeMaxOffset;
-                                    Mod.LogWarn($"[GW-V268] Entity[{entity.Index}] (UNSYNCED-READY) Offset {myOffsetSeconds} > safe max {safeMaxOffset} - clamping");
+                                    if (!m_OffsetWarningsIssued.Contains(entity))
+                                    {
+                                        m_OffsetWarningsIssued.Add(entity);
+                                        Mod.LogWarn($"[GW-V268] Entity[{entity.Index}] (UNSYNCED-READY) Offset {myOffsetSeconds} > safe max {safeMaxOffset} - clamping");
+                                    }
                                     myOffsetSeconds = clampedOffset;
                                 }
                             }
@@ -1544,16 +1770,21 @@ public partial class SyncGroupSystem : GameSystemBase
                                 }
                                 
                                 // V268: IDIOT-PROOF - Clamp offset to REF's P1 duration (same as other locations)
+                                // V420.89: TL-Ticks zu Frames konvertieren
                                 if (myOffsetSeconds > 0)
                                 {
                                     uint refP1Duration = GetReferenceP1Duration(group.m_GroupId);
-                                    uint safeMaxOffset = (refP1Duration * 80) / 100;
-                                    if (safeMaxOffset < 5) safeMaxOffset = 5;
-                                    
+                                    uint safeMaxOffset = (refP1Duration * 80 / 100) * TL_TICKS_TO_FRAMES;
+                                    if (safeMaxOffset < 5 * TL_TICKS_TO_FRAMES) safeMaxOffset = 5 * TL_TICKS_TO_FRAMES;
+
                                     if (myOffsetSeconds > safeMaxOffset)
                                     {
                                         ushort clampedOffset = (ushort)safeMaxOffset;
-                                        Mod.LogWarn($"[GW-V268] Entity[{entity.Index}] (UNSYNCED-P1NEXT) Offset {myOffsetSeconds} > safe max {safeMaxOffset} - clamping");
+                                        if (!m_OffsetWarningsIssued.Contains(entity))
+                                        {
+                                            m_OffsetWarningsIssued.Add(entity);
+                                            Mod.LogWarn($"[GW-V268] Entity[{entity.Index}] (UNSYNCED-P1NEXT) Offset {myOffsetSeconds} > safe max {safeMaxOffset} - clamping");
+                                        }
                                         myOffsetSeconds = clampedOffset;
                                     }
                                 }
@@ -1683,8 +1914,10 @@ public partial class SyncGroupSystem : GameSystemBase
                 {
                     uint blockedSince = m_BlockedSinceTimer[entity];
                     uint blockedDuration = group.m_GroupTimer - blockedSince;
-                    uint safetyTimeout = ownCycleDuration * SAFETY_TIMEOUT_MULTIPLIER;
-                    
+                    // V420.89: ownCycleDuration ist in TL-Ticks, blockedDuration in Frames
+                    // Multiplikation mit TL_TICKS_TO_FRAMES für korrekte Einheiten
+                    uint safetyTimeout = ownCycleDuration * SAFETY_TIMEOUT_MULTIPLIER * TL_TICKS_TO_FRAMES;
+
                     if (blockedDuration > safetyTimeout)
                     {
                         // SAFETY RELEASE! Intersection has been blocked too long!
@@ -1695,7 +1928,13 @@ public partial class SyncGroupSystem : GameSystemBase
                         avoidPhase = 0; // Force release!
                         decisionReason = "SAFETY_TIMEOUT_RELEASE";
                         m_BlockedSinceTimer.Remove(entity);
-                        
+
+                        // V420.96: Set grace period = 1 full cycle
+                        // This gives the traffic light time to cycle through all phases back to P1
+                        // Using ownCycleDuration * TL_TICKS_TO_FRAMES (same unit conversion as timeout)
+                        uint graceDuration = ownCycleDuration * TL_TICKS_TO_FRAMES;
+                        m_ForceReleaseGraceUntil[entity] = group.m_GroupTimer + graceDuration;
+
                         // Also reset to BARRIER state to trigger fresh sync
                         m_SyncStates[entity] = SyncState.BARRIER;
                     }
@@ -1728,7 +1967,7 @@ public partial class SyncGroupSystem : GameSystemBase
                 }
             }
             
-            EntityManager.SetComponentData(entity, ctl);
+            m_CustomTrafficLightsLookup[entity] = ctl;
             syncedCount++;
             
             } // end try
@@ -1758,7 +1997,171 @@ public partial class SyncGroupSystem : GameSystemBase
     }
     
     /// <summary>
+    // V420.92: Helper to add warnings for UI display
+    private void AddGroupWarning(uint groupId, string warning)
+    {
+        if (!m_GroupWarnings.ContainsKey(groupId))
+        {
+            m_GroupWarnings[groupId] = new HashSet<string>();
+        }
+        m_GroupWarnings[groupId].Add(warning);
+    }
+
+    /// <summary>
+    /// V420.92: Get all warnings for a group (for UI display)
+    /// </summary>
+    // V420.95: Return read-only view instead of allocating new list
+    public IReadOnlyCollection<string> GetGroupWarnings(uint groupId)
+    {
+        if (m_GroupWarnings.TryGetValue(groupId, out var warnings))
+        {
+            return warnings; // No allocation - return existing collection
+        }
+        return System.Array.Empty<string>(); // Cached empty array, no allocation
+    }
+
+    /// <summary>
+    /// V420.92: Check if a group has any warnings
+    /// </summary>
+    public bool HasGroupWarnings(uint groupId)
+    {
+        return m_GroupWarnings.ContainsKey(groupId) && m_GroupWarnings[groupId].Count > 0;
+    }
+
+    /// <summary>
+    /// V420.92: Clear warnings for a group (call when user acknowledges or fixes issues)
+    /// </summary>
+    public void ClearGroupWarnings(uint groupId)
+    {
+        if (m_GroupWarnings.ContainsKey(groupId))
+        {
+            m_GroupWarnings[groupId].Clear();
+        }
+    }
+
+    /// <summary>
     /// Gets the maximum cycle duration among all intersections in a group.
+    /// <summary>
+    /// V420.94: Pre-compute group states to avoid O(n²) iterations.
+    /// Called once at the start of ApplySyncToIntersections() - results valid for entire frame.
+    ///
+    /// CRITICAL: Offset clamping must match original AreAllSmallerOffsetsInSyncPhase exactly!
+    /// - V268/V420.89: Clamp to 80% of REF P1 duration (converted to frames)
+    /// - NO modulo clamping here - the CALLER applies modulo before calling, both sides then
+    ///   only need V268 clamping for consistent comparison.
+    /// </summary>
+    private void PreComputeGroupStates(NativeArray<Entity> allEntities, DynamicBuffer<SyncGroup> groups)
+    {
+        // Clear caches (reuse dictionaries, no new allocations)
+        m_GroupStateCache.Clear();
+        m_GroupDataCache.Clear();
+
+        // === PASS 1: Cache per-group data (refP1Duration, maxCycleDuration, refOffset) ===
+        for (int g = 0; g < groups.Length; g++)
+        {
+            uint groupId = groups[g].m_GroupId;
+
+            uint refP1Duration = GetReferenceP1Duration(groupId);
+            uint maxCycleDuration = GetMaxCycleDurationInGroup(groups, groupId, allEntities);
+            ushort refOffset = GetReferenceOffset(groupId);
+
+            m_GroupDataCache[groupId] = (refP1Duration, maxCycleDuration, refOffset);
+
+            m_GroupStateCache[groupId] = new GroupStateCache
+            {
+                AllNonRefReady = true,        // Assume true, set false if any not ready
+                MinOffsetNotInP1 = ushort.MaxValue, // Assume all in P1
+                MemberCount = 0
+            };
+        }
+
+        // === PASS 2: Single pass over all entities ===
+        for (int i = 0; i < allEntities.Length; i++)
+        {
+            Entity entity = allEntities[i];
+
+            if (!m_CustomTrafficLightsLookup.HasComponent(entity))
+                continue;
+
+            var ctl = m_CustomTrafficLightsLookup[entity];
+
+            if (ctl.m_SyncGroupId == 0 || !ctl.m_UseSyncedCycle)
+                continue;
+
+            uint groupId = ctl.m_SyncGroupId;
+
+            if (!m_GroupStateCache.TryGetValue(groupId, out var cache))
+                continue;
+
+            cache.MemberCount++;
+
+            bool isReference = m_GroupReferences.ContainsKey(groupId) &&
+                               m_GroupReferences[groupId] == entity;
+
+            if (!m_TrafficLightsLookup.HasComponent(entity) ||
+                !m_CustomPhaseDataLookup.HasBuffer(entity))
+            {
+                m_GroupStateCache[groupId] = cache;
+                continue;
+            }
+
+            if (!m_SyncStates.TryGetValue(entity, out SyncState state))
+            {
+                m_GroupStateCache[groupId] = cache;
+                continue;
+            }
+
+            var phaseBuffer = m_CustomPhaseDataLookup[entity];
+            byte syncPhase = (byte)(ctl.m_SyncPhaseIndex + 1);
+            int phaseCount = phaseBuffer.Length;
+            byte currentPhase = GetSafeCurrentPhase(entity, phaseCount);
+            byte phaseBeforeSync = (byte)(syncPhase == 1 ? phaseCount : syncPhase - 1);
+
+            // === AllNonRefReady check (for AreAllOthersReady) ===
+            // V273: Only wait for SYNCED or READY_FOR_SYNC entities
+            if (!isReference && (state == SyncState.SYNCED || state == SyncState.READY_FOR_SYNC))
+            {
+                bool isReady = (currentPhase == phaseBeforeSync || currentPhase == syncPhase);
+                if (!isReady)
+                {
+                    cache.AllNonRefReady = false;
+                }
+            }
+
+            // === MinOffsetNotInP1 check (for AreAllSmallerOffsetsInSyncPhase) ===
+            // V420.91: Check SYNCED, READY_FOR_SYNC, and RUSHING_TO_P1
+            if (!isReference &&
+                (state == SyncState.SYNCED || state == SyncState.READY_FOR_SYNC || state == SyncState.RUSHING_TO_P1))
+            {
+                if (currentPhase != syncPhase)
+                {
+                    var groupData = m_GroupDataCache[groupId];
+
+                    ushort entityAbsOffset = ctl.m_CycleOffsetSeconds;
+                    ushort entityRelOffset = (entityAbsOffset > groupData.refOffset)
+                        ? (ushort)(entityAbsOffset - groupData.refOffset)
+                        : (ushort)0;
+
+                    // V268/V420.89: Clamp to 80% of REF P1 duration (in frames!)
+                    if (entityRelOffset > 0 && groupData.refP1Duration > 0)
+                    {
+                        uint safeMaxOffset = (groupData.refP1Duration * 80 / 100) * TL_TICKS_TO_FRAMES;
+                        if (safeMaxOffset < 5 * TL_TICKS_TO_FRAMES)
+                            safeMaxOffset = 5 * TL_TICKS_TO_FRAMES;
+
+                        if (entityRelOffset > safeMaxOffset)
+                            entityRelOffset = (ushort)safeMaxOffset;
+                    }
+
+                    if (entityRelOffset < cache.MinOffsetNotInP1)
+                        cache.MinOffsetNotInP1 = entityRelOffset;
+                }
+            }
+
+            m_GroupStateCache[groupId] = cache;
+        }
+    }
+
     /// This is used as the sync period - all intersections sync to this.
     /// </summary>
     private uint GetMaxCycleDurationInGroup(DynamicBuffer<SyncGroup> groups, uint groupId, NativeArray<Entity> allEntities)
@@ -1769,18 +2172,18 @@ public partial class SyncGroupSystem : GameSystemBase
         {
             var entity = allEntities[i];
             
-            if (!EntityManager.HasComponent<CustomTrafficLights>(entity))
+            if (!m_CustomTrafficLightsLookup.HasComponent(entity))
                 continue;
             
-            var ctl = EntityManager.GetComponentData<CustomTrafficLights>(entity);
+            var ctl = m_CustomTrafficLightsLookup[entity];
             
             if (ctl.m_SyncGroupId != groupId || !ctl.m_UseSyncedCycle)
                 continue;
             
-            if (!EntityManager.HasBuffer<CustomPhaseData>(entity))
+            if (!m_CustomPhaseDataLookup.HasBuffer(entity))
                 continue;
             
-            var phaseBuffer = EntityManager.GetBuffer<CustomPhaseData>(entity, true);
+            var phaseBuffer = m_CustomPhaseDataLookup[entity];
             
             uint cycleDuration = 0;
             for (int p = 0; p < phaseBuffer.Length; p++)
@@ -1808,10 +2211,10 @@ public partial class SyncGroupSystem : GameSystemBase
         {
             var entity = allEntities[i];
             
-            if (!EntityManager.HasComponent<CustomTrafficLights>(entity))
+            if (!m_CustomTrafficLightsLookup.HasComponent(entity))
                 continue;
             
-            var ctl = EntityManager.GetComponentData<CustomTrafficLights>(entity);
+            var ctl = m_CustomTrafficLightsLookup[entity];
             
             if (ctl.m_SyncGroupId != groupId || !ctl.m_UseSyncedCycle)
                 continue;
@@ -1832,18 +2235,18 @@ public partial class SyncGroupSystem : GameSystemBase
         {
             var entity = allEntities[i];
             
-            if (!EntityManager.HasComponent<CustomTrafficLights>(entity))
+            if (!m_CustomTrafficLightsLookup.HasComponent(entity))
                 continue;
             
-            var ctl = EntityManager.GetComponentData<CustomTrafficLights>(entity);
+            var ctl = m_CustomTrafficLightsLookup[entity];
             
             if (ctl.m_SyncGroupId != groupId || !ctl.m_UseSyncedCycle)
                 continue;
             
             // Check current phase
-            if (EntityManager.HasComponent<Game.Net.TrafficLights>(entity))
+            if (m_TrafficLightsLookup.HasComponent(entity))
             {
-                var trafficLights = EntityManager.GetComponentData<Game.Net.TrafficLights>(entity);
+                var trafficLights = m_TrafficLightsLookup[entity];
                 
                 if (trafficLights.m_CurrentSignalGroup == syncPhase)
                 {
@@ -1863,10 +2266,10 @@ public partial class SyncGroupSystem : GameSystemBase
     /// </summary>
     private byte GetSafeCurrentPhase(Entity entity, int phaseCount)
     {
-        if (!EntityManager.HasComponent<Game.Net.TrafficLights>(entity))
+        if (!m_TrafficLightsLookup.HasComponent(entity))
             return 1;
         
-        var trafficLights = EntityManager.GetComponentData<Game.Net.TrafficLights>(entity);
+        var trafficLights = m_TrafficLightsLookup[entity];
         byte phase = trafficLights.m_CurrentSignalGroup;
         
         // Validate bounds
@@ -1885,86 +2288,14 @@ public partial class SyncGroupSystem : GameSystemBase
     /// </summary>
     private bool AreAllOthersReady(uint groupId, Entity referenceEntity, NativeArray<Entity> allEntities)
     {
-        for (int i = 0; i < allEntities.Length; i++)
+        // V420.94: Use pre-computed cache instead of iterating all entities
+        if (m_GroupStateCache.TryGetValue(groupId, out var cache))
         {
-            var entity = allEntities[i];
-            
-            if (entity == referenceEntity)
-                continue; // Skip reference
-            
-            if (!EntityManager.HasComponent<CustomTrafficLights>(entity))
-                continue;
-            
-            var ctl = EntityManager.GetComponentData<CustomTrafficLights>(entity);
-            
-            if (ctl.m_SyncGroupId != groupId || !ctl.m_UseSyncedCycle)
-                continue;
-            
-            // V273 FIX: Only wait for SYNCED intersections!
-            // BARRIER, UNSYNCED, RUSHING_TO_P1 intersections are IGNORED!
-            // They're not yet part of the synchronized rhythm.
-            //
-            // This prevents the deadlock where:
-            // - REF waits for others to be READY_FOR_SYNC
-            // - Others are RUSHING/BARRIER and can't become READY
-            // - REF never goes → Deadlock → Safety Timeout → Repeat!
-            //
-            // The self-healing still works:
-            // - REF waits for SYNCED intersections (they're part of the rhythm)
-            // - Non-SYNCED intersections will catch up and become SYNCED
-            // - Once SYNCED, REF will wait for them too!
-            if (!m_SyncStates.ContainsKey(entity))
-                continue; // Not tracked yet - ignore, don't block REF
-            
-            SyncState state = m_SyncStates[entity];
-            
-            // V273: Only wait for SYNCED or READY_FOR_SYNC intersections!
-            if (state != SyncState.READY_FOR_SYNC && state != SyncState.SYNCED)
-            {
-                // Not SYNCED yet - skip, don't wait for them
-                Mod.LogDebug($"[GW-V273] AreAllOthersReady: Skipping Entity[{entity.Index}] - state {state} is not SYNCED/READY");
-                continue; // ← V273 FIX: continue instead of return false!
-            }
-            
-            // CRITICAL: Also check ACTUAL PHASE
-            if (!EntityManager.HasComponent<Game.Net.TrafficLights>(entity) ||
-                !EntityManager.HasBuffer<CustomPhaseData>(entity))
-                continue; // V273: continue instead of return false
-            
-            var phaseBuffer = EntityManager.GetBuffer<CustomPhaseData>(entity, true);
-            
-            byte syncPhase = (byte)(ctl.m_SyncPhaseIndex + 1);
-            int phaseCount = phaseBuffer.Length;
-            byte phaseBeforeSync = (byte)(syncPhase == 1 ? phaseCount : syncPhase - 1);
-            byte currentPhase = GetSafeCurrentPhase(entity, phaseCount); // V119.3b: Safe access
-            
-            // V276 FIX: Ready means ONLY:
-            // 1. At phaseBeforeSync (waiting at the sync point)
-            // 2. In syncPhase/P1 (already in the green wave)
-            //
-            // REMOVED: "Past P1" no longer counts as ready!
-            // The old logic allowed REF to go when others were at P2, P3, etc.
-            // But that's WRONG - they haven't reached their waiting point yet!
-            //
-            // Example that was broken:
-            // - K1 (REF) at phaseBeforeSync, checking if K2 is ready
-            // - K2 at Phase 3, syncPhase=1, phaseBeforeSync=4
-            // - Old: Phase 3 is "past P1" → ready ❌
-            // - New: Phase 3 is NOT phaseBeforeSync(4) or syncPhase(1) → NOT ready ✅
-            //
-            // REF will wait until K2 reaches Phase 4 (phaseBeforeSync)!
-            
-            if (currentPhase == phaseBeforeSync || currentPhase == syncPhase)
-            {
-                continue; // Ready - at waiting point or in P1!
-            }
-            
-            // V276: NOT at waiting point or P1 - this intersection is NOT ready!
-            Mod.LogDebug($"[GW-V276] AreAllOthersReady: Entity[{entity.Index}] NOT ready - at phase {currentPhase}, need phaseBeforeSync={phaseBeforeSync} or syncPhase={syncPhase}");
-            return false;
+            return cache.AllNonRefReady;
         }
-        
-        return true; // All SYNCED intersections are ready!
+
+        // Fallback: Group not in cache (shouldn't happen)
+        return true;
     }
     
     /// <summary>
@@ -1980,20 +2311,20 @@ public partial class SyncGroupSystem : GameSystemBase
             if (entity == referenceEntity)
                 continue; // Skip reference
             
-            if (!EntityManager.HasComponent<CustomTrafficLights>(entity))
+            if (!m_CustomTrafficLightsLookup.HasComponent(entity))
                 continue;
             
-            var ctl = EntityManager.GetComponentData<CustomTrafficLights>(entity);
+            var ctl = m_CustomTrafficLightsLookup[entity];
             
             if (ctl.m_SyncGroupId != groupId || !ctl.m_UseSyncedCycle)
                 continue;
             
             // Check ACTUAL PHASE - must be IN sync phase (P1)!
-            if (!EntityManager.HasComponent<Game.Net.TrafficLights>(entity) ||
-                !EntityManager.HasBuffer<CustomPhaseData>(entity))
+            if (!m_TrafficLightsLookup.HasComponent(entity) ||
+                !m_CustomPhaseDataLookup.HasBuffer(entity))
                 return false;
             
-            var phaseBuffer = EntityManager.GetBuffer<CustomPhaseData>(entity, true);
+            var phaseBuffer = m_CustomPhaseDataLookup[entity];
             int phaseCount = phaseBuffer.Length;
             byte syncPhase = (byte)(ctl.m_SyncPhaseIndex + 1);
             byte currentPhase = GetSafeCurrentPhase(entity, phaseCount); // V119.3b: Safe access
@@ -2019,10 +2350,10 @@ public partial class SyncGroupSystem : GameSystemBase
             if (entity == referenceEntity)
                 continue; // Skip reference
             
-            if (!EntityManager.HasComponent<CustomTrafficLights>(entity))
+            if (!m_CustomTrafficLightsLookup.HasComponent(entity))
                 continue;
             
-            var ctl = EntityManager.GetComponentData<CustomTrafficLights>(entity);
+            var ctl = m_CustomTrafficLightsLookup[entity];
             
             if (ctl.m_SyncGroupId != groupId || !ctl.m_UseSyncedCycle)
                 continue;
@@ -2037,11 +2368,11 @@ public partial class SyncGroupSystem : GameSystemBase
             if (state == SyncState.READY_FOR_SYNC)
             {
                 // Double-check they're actually at phaseBeforeSync
-                if (!EntityManager.HasComponent<Game.Net.TrafficLights>(entity) ||
-                    !EntityManager.HasBuffer<CustomPhaseData>(entity))
+                if (!m_TrafficLightsLookup.HasComponent(entity) ||
+                    !m_CustomPhaseDataLookup.HasBuffer(entity))
                     continue;
                 
-                var phaseBuffer = EntityManager.GetBuffer<CustomPhaseData>(entity, true);
+                var phaseBuffer = m_CustomPhaseDataLookup[entity];
                 
                 byte syncPhase = (byte)(ctl.m_SyncPhaseIndex + 1);
                 int phaseCount = phaseBuffer.Length;
@@ -2072,20 +2403,20 @@ public partial class SyncGroupSystem : GameSystemBase
             if (entity == referenceEntity)
                 continue; // Skip reference (that's us!)
             
-            if (!EntityManager.HasComponent<CustomTrafficLights>(entity))
+            if (!m_CustomTrafficLightsLookup.HasComponent(entity))
                 continue;
             
-            var ctl = EntityManager.GetComponentData<CustomTrafficLights>(entity);
+            var ctl = m_CustomTrafficLightsLookup[entity];
             
             if (ctl.m_SyncGroupId != groupId || !ctl.m_UseSyncedCycle)
                 continue;
             
             // Check ACTUAL PHASE - regardless of state!
-            if (!EntityManager.HasComponent<Game.Net.TrafficLights>(entity) ||
-                !EntityManager.HasBuffer<CustomPhaseData>(entity))
+            if (!m_TrafficLightsLookup.HasComponent(entity) ||
+                !m_CustomPhaseDataLookup.HasBuffer(entity))
                 continue;
             
-            var phaseBuffer = EntityManager.GetBuffer<CustomPhaseData>(entity, true);
+            var phaseBuffer = m_CustomPhaseDataLookup[entity];
             
             byte syncPhase = (byte)(ctl.m_SyncPhaseIndex + 1);
             int phaseCount = phaseBuffer.Length;
@@ -2110,72 +2441,6 @@ public partial class SyncGroupSystem : GameSystemBase
     /// Checks if all OTHER non-reference entities in a group are ready.
     /// This is called by a non-reference entity to check if its siblings are ready.
     /// </summary>
-    private bool AreAllOthersReadyForEntity(uint groupId, Entity callingEntity, NativeArray<Entity> allEntities)
-    {
-        for (int i = 0; i < allEntities.Length; i++)
-        {
-            var entity = allEntities[i];
-            
-            if (entity == callingEntity)
-                continue; // Skip self
-            
-            if (!EntityManager.HasComponent<CustomTrafficLights>(entity))
-                continue;
-            
-            var ctl = EntityManager.GetComponentData<CustomTrafficLights>(entity);
-            
-            if (ctl.m_SyncGroupId != groupId || !ctl.m_UseSyncedCycle)
-                continue;
-            
-            // Skip reference - we check that separately with IsReferenceReady
-            if (m_GroupReferences.ContainsKey(groupId) && m_GroupReferences[groupId] == entity)
-                continue;
-            
-            // Check state - must be READY_FOR_SYNC or SYNCED
-            if (!m_SyncStates.ContainsKey(entity))
-                return false;
-            
-            SyncState state = m_SyncStates[entity];
-            if (state != SyncState.READY_FOR_SYNC && state != SyncState.SYNCED)
-                return false;
-            
-            // Check actual phase
-            if (!EntityManager.HasComponent<Game.Net.TrafficLights>(entity) ||
-                !EntityManager.HasBuffer<CustomPhaseData>(entity))
-                return false;
-            
-            var phaseBuffer = EntityManager.GetBuffer<CustomPhaseData>(entity, true);
-            
-            byte syncPhase = (byte)(ctl.m_SyncPhaseIndex + 1);
-            int phaseCount = phaseBuffer.Length;
-            byte phaseBeforeSync = (byte)(syncPhase == 1 ? phaseCount : syncPhase - 1);
-            byte currentPhase = GetSafeCurrentPhase(entity, phaseCount); // V119.3b: Safe access
-            
-            // V110: Ready means:
-            // 1. At phaseBeforeSync (waiting to enter P1)
-            // 2. In syncPhase/P1 (currently in sync phase)
-            // 3. Already PAST P1 (P2, P3, etc. - they've completed this cycle's sync!)
-            //
-            // NOT ready means: between P2 and phaseBeforeSync (still catching up)
-            //
-            // For syncPhase=1 (P1):
-            //   Ready: P1 (sync), phaseBeforeSync, or any phase > P1 but before phaseBeforeSync
-            // V276 FIX: Simplified logic - only phaseBeforeSync and syncPhase count as ready!
-            // Removed "past P1" logic that caused coordination problems.
-            
-            // Simplified: if at phaseBeforeSync or syncPhase, definitely ready
-            if (currentPhase == phaseBeforeSync || currentPhase == syncPhase)
-            {
-                continue; // This sibling is ready!
-            }
-            
-            // V276: Not at waiting point or P1 - NOT ready!
-            return false;
-        }
-        
-        return true; // All siblings are ready!
-    }
-    
     /// <summary>
     /// Checks if the reference entity for a group is ready (waiting for others).
     /// </summary>
@@ -2199,11 +2464,11 @@ public partial class SyncGroupSystem : GameSystemBase
         if (state == SyncState.SYNCED)
         {
             // In SYNCED mode, check if reference is at phase before P1
-            if (EntityManager.HasComponent<Game.Net.TrafficLights>(refEntity) &&
-                EntityManager.HasBuffer<CustomPhaseData>(refEntity))
+            if (m_TrafficLightsLookup.HasComponent(refEntity) &&
+                m_CustomPhaseDataLookup.HasBuffer(refEntity))
             {
-                var ctl = EntityManager.GetComponentData<CustomTrafficLights>(refEntity);
-                var phaseBuffer = EntityManager.GetBuffer<CustomPhaseData>(refEntity, true);
+                var ctl = m_CustomTrafficLightsLookup[refEntity];
+                var phaseBuffer = m_CustomPhaseDataLookup[refEntity];
                 
                 byte syncPhase = (byte)(ctl.m_SyncPhaseIndex + 1);
                 int phaseCount = phaseBuffer.Length;
@@ -2254,13 +2519,13 @@ public partial class SyncGroupSystem : GameSystemBase
         
         Entity refEntity = m_GroupReferences[groupId];
         
-        if (!EntityManager.HasComponent<Game.Net.TrafficLights>(refEntity) ||
-            !EntityManager.HasBuffer<CustomPhaseData>(refEntity) ||
-            !EntityManager.HasComponent<CustomTrafficLights>(refEntity))
+        if (!m_TrafficLightsLookup.HasComponent(refEntity) ||
+            !m_CustomPhaseDataLookup.HasBuffer(refEntity) ||
+            !m_CustomTrafficLightsLookup.HasComponent(refEntity))
             return false;
         
-        var ctl = EntityManager.GetComponentData<CustomTrafficLights>(refEntity);
-        var phaseBuffer = EntityManager.GetBuffer<CustomPhaseData>(refEntity, true);
+        var ctl = m_CustomTrafficLightsLookup[refEntity];
+        var phaseBuffer = m_CustomPhaseDataLookup[refEntity];
         
         byte syncPhase = (byte)(ctl.m_SyncPhaseIndex + 1);
         int phaseCount = phaseBuffer.Length;
@@ -2282,13 +2547,13 @@ public partial class SyncGroupSystem : GameSystemBase
         
         Entity refEntity = m_GroupReferences[groupId];
         
-        if (!EntityManager.HasComponent<Game.Net.TrafficLights>(refEntity) ||
-            !EntityManager.HasComponent<CustomTrafficLights>(refEntity) ||
-            !EntityManager.HasBuffer<CustomPhaseData>(refEntity))
+        if (!m_TrafficLightsLookup.HasComponent(refEntity) ||
+            !m_CustomTrafficLightsLookup.HasComponent(refEntity) ||
+            !m_CustomPhaseDataLookup.HasBuffer(refEntity))
             return false;
         
-        var ctl = EntityManager.GetComponentData<CustomTrafficLights>(refEntity);
-        var phaseBuffer = EntityManager.GetBuffer<CustomPhaseData>(refEntity, true);
+        var ctl = m_CustomTrafficLightsLookup[refEntity];
+        var phaseBuffer = m_CustomPhaseDataLookup[refEntity];
         
         byte syncPhase = (byte)(ctl.m_SyncPhaseIndex + 1);
         int phaseCount = phaseBuffer.Length;
@@ -2323,10 +2588,10 @@ public partial class SyncGroupSystem : GameSystemBase
             {
                 var entity = allEntities[i];
                 
-                if (!EntityManager.HasComponent<CustomTrafficLights>(entity))
+                if (!m_CustomTrafficLightsLookup.HasComponent(entity))
                     continue;
                 
-                var ctl = EntityManager.GetComponentData<CustomTrafficLights>(entity);
+                var ctl = m_CustomTrafficLightsLookup[entity];
                 
                 // Must be in this group and have sync enabled
                 if (ctl.m_SyncGroupId != groupId || !ctl.m_UseSyncedCycle)
@@ -2356,10 +2621,10 @@ public partial class SyncGroupSystem : GameSystemBase
                     for (int i = 0; i < allEntities.Length; i++)
                     {
                         var entity = allEntities[i];
-                        if (!EntityManager.HasComponent<CustomTrafficLights>(entity))
+                        if (!m_CustomTrafficLightsLookup.HasComponent(entity))
                             continue;
                         
-                        var ctl = EntityManager.GetComponentData<CustomTrafficLights>(entity);
+                        var ctl = m_CustomTrafficLightsLookup[entity];
                         if (ctl.m_SyncGroupId != groupId || !ctl.m_UseSyncedCycle)
                             continue;
                         
@@ -2390,10 +2655,10 @@ public partial class SyncGroupSystem : GameSystemBase
         
         Entity refEntity = m_GroupReferences[groupId];
         
-        if (!EntityManager.HasComponent<CustomTrafficLights>(refEntity))
+        if (!m_CustomTrafficLightsLookup.HasComponent(refEntity))
             return 0;
         
-        var refCtl = EntityManager.GetComponentData<CustomTrafficLights>(refEntity);
+        var refCtl = m_CustomTrafficLightsLookup[refEntity];
         return refCtl.m_CycleOffsetSeconds;
     }
     
@@ -2408,12 +2673,12 @@ public partial class SyncGroupSystem : GameSystemBase
         
         Entity refEntity = m_GroupReferences[groupId];
         
-        if (!EntityManager.HasComponent<CustomTrafficLights>(refEntity) ||
-            !EntityManager.HasBuffer<CustomPhaseData>(refEntity))
+        if (!m_CustomTrafficLightsLookup.HasComponent(refEntity) ||
+            !m_CustomPhaseDataLookup.HasBuffer(refEntity))
             return 0;
         
-        var refCtl = EntityManager.GetComponentData<CustomTrafficLights>(refEntity);
-        var phaseBuffer = EntityManager.GetBuffer<CustomPhaseData>(refEntity, true);
+        var refCtl = m_CustomTrafficLightsLookup[refEntity];
+        var phaseBuffer = m_CustomPhaseDataLookup[refEntity];
         
         // Get the sync phase (P1)
         byte syncPhaseIndex = refCtl.m_SyncPhaseIndex; // 0-indexed
@@ -2447,92 +2712,25 @@ public partial class SyncGroupSystem : GameSystemBase
     /// </summary>
     private bool AreAllSmallerOffsetsInSyncPhase(uint groupId, ushort myRelativeOffset, Entity callingEntity, NativeArray<Entity> allEntities)
     {
-        // If we have no offset or are the reference, no need to wait for anyone
+        // V420.94: Use pre-computed cache instead of iterating all entities
+        //
+        // Logic: minOffsetNotInP1 is the smallest offset whose entity is NOT in P1.
+        // If myRelativeOffset >= minOffsetNotInP1, then there exists an entity with
+        // smaller offset that is not in P1 → return false.
+        // If myRelativeOffset < minOffsetNotInP1, all smaller offsets are in P1 → return true.
+        // If minOffsetNotInP1 == ushort.MaxValue, all entities are in P1 → return true.
+
         if (myRelativeOffset == 0)
             return true;
-        
-        ushort refOffset = GetReferenceOffset(groupId);
-        
-        for (int i = 0; i < allEntities.Length; i++)
+
+        if (m_GroupStateCache.TryGetValue(groupId, out var cache))
         {
-            var entity = allEntities[i];
-            
-            // Skip self
-            if (entity == callingEntity)
-                continue;
-            
-            if (!EntityManager.HasComponent<CustomTrafficLights>(entity) ||
-                !EntityManager.HasComponent<Game.Net.TrafficLights>(entity) ||
-                !EntityManager.HasBuffer<CustomPhaseData>(entity))
-                continue;
-            
-            var ctl = EntityManager.GetComponentData<CustomTrafficLights>(entity);
-            
-            // Only check same group
-            if (ctl.m_SyncGroupId != groupId || !ctl.m_UseSyncedCycle)
-                continue;
-            
-            // Skip reference - it's already in P1 if GoTimestamp is set
-            if (m_GroupReferences.ContainsKey(groupId) && m_GroupReferences[groupId] == entity)
-                continue;
-            
-            // V272/V280 KEY FIX: Check SYNCED and READY_FOR_SYNC intersections!
-            // V272 original: Only checked SYNCED
-            // V280 FIX: Also check READY_FOR_SYNC!
-            //
-            // The bug was:
-            // - K2 at phaseBeforeSync with state READY_FOR_SYNC ("Wechselbereit")
-            // - K3 (larger offset) checks AreAllSmallerOffsetsInSyncPhase()
-            // - K2 has state READY_FOR_SYNC, not SYNCED → SKIPPED!
-            // - K3 thinks "all smaller offsets in P1" → enters P1 BEFORE K2!
-            //
-            // BARRIER, UNSYNCED, RUSHING, WAITING_FOR_OTHERS are still ignored.
-            if (!m_SyncStates.ContainsKey(entity))
-                continue;
-            
-            var entityState = m_SyncStates[entity];
-            if (entityState != SyncState.SYNCED && entityState != SyncState.READY_FOR_SYNC)
-            {
-                // Not SYNCED or READY_FOR_SYNC - skip this entity, don't wait for it
-                Mod.LogDebug($"[GW-V280] Entity[{callingEntity.Index}] skipping Entity[{entity.Index}] - state {entityState} is not SYNCED/READY");
-                continue;
-            }
-            
-            // Calculate this entity's relative offset
-            ushort entityAbsoluteOffset = ctl.m_CycleOffsetSeconds;
-            ushort entityRelativeOffset = (entityAbsoluteOffset > refOffset) 
-                ? (ushort)(entityAbsoluteOffset - refOffset) 
-                : (ushort)0;
-            
-            // V268: Apply same clamping as main logic for consistent comparison!
-            if (entityRelativeOffset > 0)
-            {
-                uint refP1Duration = GetReferenceP1Duration(groupId);
-                uint safeMaxOffset = (refP1Duration * 80) / 100;
-                if (safeMaxOffset < 5) safeMaxOffset = 5;
-                if (entityRelativeOffset > safeMaxOffset)
-                    entityRelativeOffset = (ushort)safeMaxOffset;
-            }
-            
-            // Only check entities with SMALLER offset than us
-            if (entityRelativeOffset >= myRelativeOffset)
-                continue;
-            
-            // This entity is SYNCED and has smaller offset - check if it's in P1
-            var phaseBuffer = EntityManager.GetBuffer<CustomPhaseData>(entity, true);
-            byte syncPhase = (byte)(ctl.m_SyncPhaseIndex + 1);
-            int phaseCount = phaseBuffer.Length;
-            byte currentPhase = GetSafeCurrentPhase(entity, phaseCount);
-            
-            if (currentPhase != syncPhase)
-            {
-                // Found a SYNCED entity with smaller offset that's NOT in P1 yet!
-                Mod.LogDebug($"[GW-V272] Entity[{callingEntity.Index}] waiting for SYNCED Entity[{entity.Index}] (offset {entityRelativeOffset} < {myRelativeOffset}) to enter P1 first");
-                return false;
-            }
+            // All smaller offsets in P1 if: no entity with smaller offset is outside P1
+            // This is true when: minOffsetNotInP1 >= myRelativeOffset
+            return cache.MinOffsetNotInP1 >= myRelativeOffset;
         }
-        
-        // All SYNCED entities with smaller offset are in P1 (or there are none)
+
+        // Fallback: Group not in cache (shouldn't happen)
         return true;
     }
     
@@ -2546,12 +2744,12 @@ public partial class SyncGroupSystem : GameSystemBase
         {
             var entity = allEntities[i];
             
-            if (!EntityManager.HasComponent<CustomTrafficLights>(entity) ||
-                !EntityManager.HasComponent<Game.Net.TrafficLights>(entity) ||
-                !EntityManager.HasBuffer<CustomPhaseData>(entity))
+            if (!m_CustomTrafficLightsLookup.HasComponent(entity) ||
+                !m_TrafficLightsLookup.HasComponent(entity) ||
+                !m_CustomPhaseDataLookup.HasBuffer(entity))
                 continue;
             
-            var ctl = EntityManager.GetComponentData<CustomTrafficLights>(entity);
+            var ctl = m_CustomTrafficLightsLookup[entity];
             
             if (ctl.m_SyncGroupId != groupId || !ctl.m_UseSyncedCycle)
                 continue;
@@ -2572,7 +2770,7 @@ public partial class SyncGroupSystem : GameSystemBase
                 continue; // No relative offset - goes with reference, doesn't need tracking
             
             // Entity HAS relative offset - check if they've entered P1 or are past P1
-            var phaseBuffer = EntityManager.GetBuffer<CustomPhaseData>(entity, true);
+            var phaseBuffer = m_CustomPhaseDataLookup[entity];
             
             byte syncPhase = (byte)(ctl.m_SyncPhaseIndex + 1);
             int phaseCount = phaseBuffer.Length;
@@ -2606,10 +2804,10 @@ public partial class SyncGroupSystem : GameSystemBase
         {
             var entity = allEntities[i];
             
-            if (!EntityManager.HasComponent<CustomTrafficLights>(entity))
+            if (!m_CustomTrafficLightsLookup.HasComponent(entity))
                 continue;
             
-            var ctl = EntityManager.GetComponentData<CustomTrafficLights>(entity);
+            var ctl = m_CustomTrafficLightsLookup[entity];
             
             if (ctl.m_SyncGroupId != groupId || !ctl.m_UseSyncedCycle)
                 continue;
@@ -2644,7 +2842,7 @@ public partial class SyncGroupSystem : GameSystemBase
         if (m_ManagerEntity == Entity.Null || !EntityManager.Exists(m_ManagerEntity))
             return;
         
-        var buffer = EntityManager.GetBuffer<SyncGroup>(m_ManagerEntity);
+        var buffer = m_SyncGroupLookup[m_ManagerEntity];
         
         // V229: Use cached query to prevent memory leak!
         var query = GetOrCreateReadOnlyTrafficLightsQuery();
@@ -2660,19 +2858,19 @@ public partial class SyncGroupSystem : GameSystemBase
         for (int i = 0; i < entities.Length; i++)
         {
             var entity = entities[i];
-            if (!EntityManager.HasComponent<CustomTrafficLights>(entity))
+            if (!m_CustomTrafficLightsLookup.HasComponent(entity))
                 continue;
             
-            var ctl = EntityManager.GetComponentData<CustomTrafficLights>(entity);
+            var ctl = m_CustomTrafficLightsLookup[entity];
             if (ctl.m_SyncGroupId != groupId || !ctl.m_UseSyncedCycle)
                 continue;
             
             intersectionCount++;
             
-            if (!EntityManager.HasBuffer<CustomPhaseData>(entity))
+            if (!m_CustomPhaseDataLookup.HasBuffer(entity))
                 continue;
             
-            var phaseBuffer = EntityManager.GetBuffer<CustomPhaseData>(entity, true);
+            var phaseBuffer = m_CustomPhaseDataLookup[entity];
             
             uint cycleDuration = 0;
             for (int p = 0; p < phaseBuffer.Length; p++)
@@ -2718,7 +2916,7 @@ public partial class SyncGroupSystem : GameSystemBase
         if (m_ManagerEntity == Entity.Null || !EntityManager.Exists(m_ManagerEntity))
             return;
             
-        var buffer = EntityManager.GetBuffer<SyncGroup>(m_ManagerEntity);
+        var buffer = m_SyncGroupLookup[m_ManagerEntity];
         for (int i = 0; i < buffer.Length; i++)
         {
             if (buffer[i].m_GroupId == groupId)
@@ -2739,7 +2937,7 @@ public partial class SyncGroupSystem : GameSystemBase
         if (m_ManagerEntity == Entity.Null || !EntityManager.Exists(m_ManagerEntity))
             return 0;
             
-        var buffer = EntityManager.GetBuffer<SyncGroup>(m_ManagerEntity, true);
+        var buffer = m_SyncGroupLookup[m_ManagerEntity];
         for (int i = 0; i < buffer.Length; i++)
         {
             if (buffer[i].m_GroupId == groupId)
@@ -2764,25 +2962,28 @@ public partial class SyncGroupSystem : GameSystemBase
         
         int minPhases = int.MaxValue;
         int maxPhases = 0;
-        List<(Entity entity, int phases)> members = new List<(Entity, int)>();
-        List<Entity> singlePhaseEntities = new List<Entity>();
+        // V420.95: Reuse cached lists instead of allocating new ones
+        m_ValidateMembersCache.Clear();
+        m_ValidateSinglePhaseCache.Clear();
+        var members = m_ValidateMembersCache;
+        var singlePhaseEntities = m_ValidateSinglePhaseCache;
         
         for (int i = 0; i < allEntities.Length; i++)
         {
             var entity = allEntities[i];
             
-            if (!EntityManager.HasComponent<CustomTrafficLights>(entity))
+            if (!m_CustomTrafficLightsLookup.HasComponent(entity))
                 continue;
             
-            var ctl = EntityManager.GetComponentData<CustomTrafficLights>(entity);
+            var ctl = m_CustomTrafficLightsLookup[entity];
             
             if (ctl.m_SyncGroupId != groupId || !ctl.m_UseSyncedCycle)
                 continue;
             
-            if (!EntityManager.HasBuffer<CustomPhaseData>(entity))
+            if (!m_CustomPhaseDataLookup.HasBuffer(entity))
                 continue;
             
-            var phaseBuffer = EntityManager.GetBuffer<CustomPhaseData>(entity, true);
+            var phaseBuffer = m_CustomPhaseDataLookup[entity];
             int phaseCount = phaseBuffer.Length;
             
             members.Add((entity, phaseCount));
@@ -2835,7 +3036,10 @@ public partial class SyncGroupSystem : GameSystemBase
             Mod.LogWarn($"[GW-WARNING]   Min phases: {minPhases}, Max phases: {maxPhases} (difference: {difference})");
             Mod.LogWarn($"[GW-WARNING]   For best synchronization, intersections should have similar phase counts (within ±2).");
             Mod.LogWarn($"[GW-WARNING]   The sync will still work, but timing may not be optimal.");
-            
+
+            // V420.92: Track for UI
+            AddGroupWarning(groupId, $"Phase count mismatch: {minPhases} to {maxPhases} phases (diff: {difference})");
+
             foreach (var (entity, phases) in members)
             {
                 Mod.LogWarn($"[GW-WARNING]     Entity[{entity.Index}]: {phases} phases");
@@ -2903,13 +3107,13 @@ public partial class SyncGroupSystem : GameSystemBase
         }
 
         // Get next ID
-        var manager = EntityManager.GetComponentData<SyncGroupManager>(m_ManagerEntity);
+        var manager = m_SyncGroupManagerLookup[m_ManagerEntity];
         uint newId = manager.m_NextGroupId;
         manager.m_NextGroupId++;
-        EntityManager.SetComponentData(m_ManagerEntity, manager);
+        m_SyncGroupManagerLookup[m_ManagerEntity] = manager;
 
         // Add new group to buffer
-        var buffer = EntityManager.GetBuffer<SyncGroup>(m_ManagerEntity);
+        var buffer = m_SyncGroupLookup[m_ManagerEntity];
         buffer.Add(new SyncGroup(newId, name, cycleDuration));
 
         Mod.LogInfo($"[SyncGroupSystem] Created group '{name}' with ID {newId}, cycle {cycleDuration}s");
@@ -2929,7 +3133,7 @@ public partial class SyncGroupSystem : GameSystemBase
             return false;
         }
 
-        var buffer = EntityManager.GetBuffer<SyncGroup>(m_ManagerEntity);
+        var buffer = m_SyncGroupLookup[m_ManagerEntity];
         for (int i = 0; i < buffer.Length; i++)
         {
             if (buffer[i].m_GroupId == groupId)
@@ -2967,10 +3171,10 @@ public partial class SyncGroupSystem : GameSystemBase
         for (int i = 0; i < entities.Length; i++)
         {
             var entity = entities[i];
-            if (!EntityManager.HasComponent<CustomTrafficLights>(entity))
+            if (!m_CustomTrafficLightsLookup.HasComponent(entity))
                 continue;
             
-            var ctl = EntityManager.GetComponentData<CustomTrafficLights>(entity);
+            var ctl = m_CustomTrafficLightsLookup[entity];
             if (ctl.m_SyncGroupId == groupId)
             {
                 // Clear group assignment
@@ -2982,7 +3186,7 @@ public partial class SyncGroupSystem : GameSystemBase
                 ctl.SetSyncGroupBaseCycle(60);
                 ctl.SetSyncGroupAlwaysActive(true);
                 ctl.SetSyncGroupTimeWindows(255, 255, 255, 255, 255, 255);
-                EntityManager.SetComponentData(entity, ctl);
+                m_CustomTrafficLightsLookup[entity] = ctl;
                 clearedCount++;
             }
         }
@@ -3011,12 +3215,12 @@ public partial class SyncGroupSystem : GameSystemBase
             return null;
         }
 
-        if (!EntityManager.HasBuffer<SyncGroup>(m_ManagerEntity))
+        if (!m_SyncGroupLookup.HasBuffer(m_ManagerEntity))
         {
             return null;
         }
 
-        var buffer = EntityManager.GetBuffer<SyncGroup>(m_ManagerEntity, true);
+        var buffer = m_SyncGroupLookup[m_ManagerEntity];
         for (int i = 0; i < buffer.Length; i++)
         {
             if (buffer[i].m_GroupId == groupId)
@@ -3048,12 +3252,12 @@ public partial class SyncGroupSystem : GameSystemBase
             return new NativeArray<SyncGroup>(0, allocator);
         }
 
-        if (!EntityManager.HasBuffer<SyncGroup>(m_ManagerEntity))
+        if (!m_SyncGroupLookup.HasBuffer(m_ManagerEntity))
         {
             return new NativeArray<SyncGroup>(0, allocator);
         }
 
-        var buffer = EntityManager.GetBuffer<SyncGroup>(m_ManagerEntity, true);
+        var buffer = m_SyncGroupLookup[m_ManagerEntity];
         var result = new NativeArray<SyncGroup>(buffer.Length, allocator);
         for (int i = 0; i < buffer.Length; i++)
         {
@@ -3073,7 +3277,7 @@ public partial class SyncGroupSystem : GameSystemBase
             return false;
         }
 
-        var buffer = EntityManager.GetBuffer<SyncGroup>(m_ManagerEntity);
+        var buffer = m_SyncGroupLookup[m_ManagerEntity];
         for (int i = 0; i < buffer.Length; i++)
         {
             if (buffer[i].m_GroupId == groupId)
@@ -3106,7 +3310,7 @@ public partial class SyncGroupSystem : GameSystemBase
             return false;
         }
 
-        var buffer = EntityManager.GetBuffer<SyncGroup>(m_ManagerEntity);
+        var buffer = m_SyncGroupLookup[m_ManagerEntity];
         for (int i = 0; i < buffer.Length; i++)
         {
             if (buffer[i].m_GroupId == groupId)
@@ -3148,7 +3352,7 @@ public partial class SyncGroupSystem : GameSystemBase
         if (groupId == 0) return;
         
         // Get the group settings
-        var groupBuffer = EntityManager.GetBuffer<SyncGroup>(m_ManagerEntity, true);
+        var groupBuffer = m_SyncGroupLookup[m_ManagerEntity];
         SyncGroup? foundGroup = null;
         
         for (int i = 0; i < groupBuffer.Length; i++)
@@ -3179,7 +3383,7 @@ public partial class SyncGroupSystem : GameSystemBase
         
         foreach (var entity in entities)
         {
-            var ctl = EntityManager.GetComponentData<CustomTrafficLights>(entity);
+            var ctl = m_CustomTrafficLightsLookup[entity];
             if (ctl.m_SyncGroupId == groupId)
             {
                 ctl.SetSyncGroupName(group.GetName());
@@ -3190,7 +3394,7 @@ public partial class SyncGroupSystem : GameSystemBase
                     group.m_TimeWindow2Start, group.m_TimeWindow2End,
                     group.m_TimeWindow3Start, group.m_TimeWindow3End
                 );
-                EntityManager.SetComponentData(entity, ctl);
+                m_CustomTrafficLightsLookup[entity] = ctl;
                 updateCount++;
             }
         }
@@ -3228,7 +3432,7 @@ public partial class SyncGroupSystem : GameSystemBase
         
         for (int i = 0; i < entities.Length; i++)
         {
-            var ctl = EntityManager.GetComponentData<CustomTrafficLights>(entities[i]);
+            var ctl = m_CustomTrafficLightsLookup[entities[i]];
             if (ctl.m_SyncGroupId == groupId)
             {
                 count++;
@@ -3266,6 +3470,7 @@ public partial class SyncGroupSystem : GameSystemBase
         public uint CurrentPhaseProgress; // How far into current cycle (0-100%)
         public int CurrentPhaseIndex;     // Which phase is currently active (0-based)
         public bool IsSyncPhaseActive;    // Is the sync phase (green wave phase) currently active?
+        public bool IsWaiting;            // V421.00: Phase minimum reached, waiting for switch
         public bool IsReference;          // Is this the reference intersection (position 0)?
         public int Position;              // Position in group for ordering (0 = first/reference)
         
@@ -3300,7 +3505,7 @@ public partial class SyncGroupSystem : GameSystemBase
         for (int i = 0; i < entities.Length; i++)
         {
             var entity = entities[i];
-            var ctl = EntityManager.GetComponentData<CustomTrafficLights>(entity);
+            var ctl = m_CustomTrafficLightsLookup[entity];
             
             if (ctl.m_SyncGroupId == groupId)
             {
@@ -3310,9 +3515,9 @@ public partial class SyncGroupSystem : GameSystemBase
                 var phaseMinDurations = new List<uint>();
                 var phaseMaxDurations = new List<uint>();
                 
-                if (EntityManager.HasBuffer<CustomPhaseData>(entity))
+                if (m_CustomPhaseDataLookup.HasBuffer(entity))
                 {
-                    var phaseBuffer = EntityManager.GetBuffer<CustomPhaseData>(entity, true);
+                    var phaseBuffer = m_CustomPhaseDataLookup[entity];
                     phaseCount = phaseBuffer.Length;
                     for (int p = 0; p < phaseBuffer.Length; p++)
                     {
@@ -3327,11 +3532,12 @@ public partial class SyncGroupSystem : GameSystemBase
                 int currentPhaseIndex = 0;
                 uint currentPhaseProgress = 0;
                 bool isSyncPhaseActive = false;
+                bool isWaiting = false;  // V421.00: Phase minimum reached, waiting
                 
                 // Get actual current phase from Game.Net.TrafficLights
-                if (EntityManager.HasComponent<Game.Net.TrafficLights>(entity))
+                if (m_TrafficLightsLookup.HasComponent(entity))
                 {
-                    var trafficLights = EntityManager.GetComponentData<Game.Net.TrafficLights>(entity);
+                    var trafficLights = m_TrafficLightsLookup[entity];
                     // m_CurrentSignalGroup is 1-indexed, convert to 0-indexed
                     currentPhaseIndex = trafficLights.m_CurrentSignalGroup > 0 
                         ? trafficLights.m_CurrentSignalGroup - 1 
@@ -3349,13 +3555,14 @@ public partial class SyncGroupSystem : GameSystemBase
                         
                         if (timer >= minDur)
                         {
-                            // Past minimum - show as 50% (overflow state)
-                            currentPhaseProgress = 50;
+                            // V421.00: Past minimum - 100% + waiting flag for pulse animation
+                            currentPhaseProgress = 100;
+                            isWaiting = true;
                         }
                         else
                         {
-                            // 0-50%: Progress toward minimum
-                            currentPhaseProgress = minDur > 0 ? (timer * 50) / minDur : 0;
+                            // V421.00: 0-100% progress toward minimum
+                            currentPhaseProgress = minDur > 0 ? (timer * 100) / minDur : 0;
                         }
                     }
                 }
@@ -3373,6 +3580,7 @@ public partial class SyncGroupSystem : GameSystemBase
                     CurrentPhaseProgress = currentPhaseProgress,
                     CurrentPhaseIndex = currentPhaseIndex,
                     IsSyncPhaseActive = isSyncPhaseActive,
+                    IsWaiting = isWaiting,  // V421.00
                     IsReference = false, // Will be set after sorting
                     Position = 0         // Will be set after sorting
                 });
@@ -3454,7 +3662,7 @@ public partial class SyncGroupSystem : GameSystemBase
             {
                 if (intersections[i].Entity != entity)
                 {
-                    var ctl = EntityManager.GetComponentData<CustomTrafficLights>(intersections[i].Entity);
+                    var ctl = m_CustomTrafficLightsLookup[intersections[i].Entity];
                     SetIntersectionOffset(intersections[i].Entity, (ushort)(ctl.m_CycleOffsetSeconds + 1));
                 }
             }
@@ -3513,7 +3721,7 @@ public partial class SyncGroupSystem : GameSystemBase
             // All others after next also need adjustment
             for (int i = currentIndex + 2; i < intersections.Count; i++)
             {
-                var ctl = EntityManager.GetComponentData<CustomTrafficLights>(intersections[i].Entity);
+                var ctl = m_CustomTrafficLightsLookup[intersections[i].Entity];
                 // Recalculate relative to new reference
                 SetIntersectionOffset(intersections[i].Entity, (ushort)(ctl.m_CycleOffsetSeconds - next.CycleOffset));
             }
@@ -3534,13 +3742,13 @@ public partial class SyncGroupSystem : GameSystemBase
     /// </summary>
     private void SetIntersectionOffset(Entity entity, ushort offsetFrames)
     {
-        if (!EntityManager.HasComponent<CustomTrafficLights>(entity)) return;
+        if (!m_CustomTrafficLightsLookup.HasComponent(entity)) return;
         
-        var ctl = EntityManager.GetComponentData<CustomTrafficLights>(entity);
+        var ctl = m_CustomTrafficLightsLookup[entity];
         uint groupId = ctl.m_SyncGroupId; // Remember group before changing offset
         
         ctl.SetCycleOffsetSeconds(offsetFrames);
-        EntityManager.SetComponentData(entity, ctl);
+        m_CustomTrafficLightsLookup[entity] = ctl;
         
         // V237: IMMEDIATELY update group reference after offset change!
         // This ensures backend and frontend are always in sync about who is the reference.
@@ -3572,10 +3780,10 @@ public partial class SyncGroupSystem : GameSystemBase
             {
                 var entity = allEntities[i];
                 
-                if (!EntityManager.HasComponent<CustomTrafficLights>(entity))
+                if (!m_CustomTrafficLightsLookup.HasComponent(entity))
                     continue;
                 
-                var ctl = EntityManager.GetComponentData<CustomTrafficLights>(entity);
+                var ctl = m_CustomTrafficLightsLookup[entity];
                 
                 if (ctl.m_SyncGroupId != groupId || !ctl.m_UseSyncedCycle)
                     continue;
@@ -3601,10 +3809,10 @@ public partial class SyncGroupSystem : GameSystemBase
                     for (int i = 0; i < allEntities.Length; i++)
                     {
                         var entity = allEntities[i];
-                        if (!EntityManager.HasComponent<CustomTrafficLights>(entity))
+                        if (!m_CustomTrafficLightsLookup.HasComponent(entity))
                             continue;
                         
-                        var ctl = EntityManager.GetComponentData<CustomTrafficLights>(entity);
+                        var ctl = m_CustomTrafficLightsLookup[entity];
                         if (ctl.m_SyncGroupId != groupId || !ctl.m_UseSyncedCycle)
                             continue;
                         
@@ -3645,9 +3853,9 @@ public partial class SyncGroupSystem : GameSystemBase
     /// <returns>True if successful</returns>
     public bool RemoveIntersectionFromGroup(Entity entity)
     {
-        if (!EntityManager.HasComponent<CustomTrafficLights>(entity)) return false;
+        if (!m_CustomTrafficLightsLookup.HasComponent(entity)) return false;
         
-        var ctl = EntityManager.GetComponentData<CustomTrafficLights>(entity);
+        var ctl = m_CustomTrafficLightsLookup[entity];
         uint oldGroupId = ctl.m_SyncGroupId;
         
         // V112: Reset phase warning for this group so it can be re-evaluated
@@ -3659,7 +3867,7 @@ public partial class SyncGroupSystem : GameSystemBase
         ctl.SetCycleOffsetSeconds(0);
         ctl.SetSyncPhaseIndex(0);
         
-        EntityManager.SetComponentData(entity, ctl);
+        m_CustomTrafficLightsLookup[entity] = ctl;
         
         Mod.LogDebug($"[SyncGroupSystem] Removed intersection {entity.Index} from group {oldGroupId}");
         return true;

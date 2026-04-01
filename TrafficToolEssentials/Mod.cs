@@ -176,82 +176,78 @@ public class Mod : IMod
         }
         catch (System.Exception ex)
         {
+            // Don't crash the game if this fails - just silently continue
             if (logPath != null)
             {
-                try { System.IO.File.AppendAllText(logPath, $"EXCEPTION: {ex}\n"); } catch { }
+                try { System.IO.File.AppendAllText(logPath, $"  EXCEPTION: {ex.Message}\n"); } catch { }
             }
         }
     }
-    
+
     /// <summary>
-    /// V236: Returns valid default COC content for Settings.
-    /// This is the minimal valid format that the game can parse.
+    /// V418.68: Returns a valid default COC file content.
+    /// This is the minimal valid structure for a TTE settings file.
+    /// IMPORTANT: Keep in sync with Settings.cs fields!
     /// </summary>
     private static string GetValidDefaultCocContent()
     {
-        // COC format is similar to JSON but with some differences
-        // The $type field tells the game which class to deserialize to
         return @"{
-	""$type"": ""C2VM.TrafficToolEssentials.Settings, C2VM.TrafficToolEssentials"",
-	""m_Locale"": ""auto"",
-	""m_CompatibilityMode"": false,
-	""m_DefaultSplitPhasing"": false,
-	""m_DefaultAlwaysGreenKerbsideTurn"": false,
-	""m_DefaultExclusivePedestrian"": false,
-	""m_DebugLogging"": false,
-	""m_SuppressCanaryWarningVersion"": """"
+  ""$version"": 1,
+  ""$type"": ""C2VM.TrafficToolEssentials.Settings, C2VM.TrafficToolEssentials"",
+  ""Locale"": ""auto"",
+  ""CompatibilityMode"": false,
+  ""DefaultSplitPhasing"": false,
+  ""DefaultAlwaysGreenKerbsideTurn"": false,
+  ""DefaultExclusivePedestrian"": false,
+  ""DebugLogging"": false,
+  ""DepotZonesEnabled"": true,
+  ""SuppressCanaryWarningVersion"": """",
+  ""MainPanelToggle"": {
+    ""$type"": ""Game.Input.ProxyBinding, Game"",
+    ""m_Modifiers"": [],
+    ""m_Combos"": [{
+      ""$type"": ""Game.Input.InputCombination, Game"",
+      ""m_Path"": ""<Keyboard>/k"",
+      ""m_Modifiers"": []
+    }]
+  },
+  ""IntersectionToolToggle"": {
+    ""$type"": ""Game.Input.ProxyBinding, Game"",
+    ""m_Modifiers"": [],
+    ""m_Combos"": [{
+      ""$type"": ""Game.Input.InputCombination, Game"",
+      ""m_Path"": ""<Keyboard>/j"",
+      ""m_Modifiers"": []
+    }]
+  }
 }";
     }
-    
+
     /// <summary>
-    /// V236: Checks if a .coc file is potentially corrupt.
+    /// V236: Checks if a COC file is potentially corrupt.
+    /// Returns true if the file appears to be corrupt and should be replaced.
     /// </summary>
-    private static bool IsFilePotentiallyCorrupt(string filePath, string logPath = null)
+    private static bool IsFilePotentiallyCorrupt(string filePath, string logPath)
     {
         try
         {
-            System.IO.FileInfo fileInfo = new System.IO.FileInfo(filePath);
-            
-            // Check 1: File too small (valid .coc files are typically 200+ bytes)
-            if (fileInfo.Length < 50)
-            {
-                if (logPath != null) System.IO.File.AppendAllText(logPath, $"      Reason: File too small ({fileInfo.Length} bytes)\n");
-                return true;
-            }
-            
-            // Check 2: Read and validate content
             string content = System.IO.File.ReadAllText(filePath);
             
-            // Check 2a: Content too short
-            if (content.Length < 30)
+            // Empty file = corrupt
+            if (string.IsNullOrWhiteSpace(content))
             {
-                if (logPath != null) System.IO.File.AppendAllText(logPath, $"      Reason: Content too short ({content.Length} chars)\n");
+                if (logPath != null) System.IO.File.AppendAllText(logPath, $"      Reason: File is empty\n");
                 return true;
             }
             
-            // Check 2b: Doesn't contain expected structure
-            if (!content.Contains("{") || !content.Contains("}"))
+            // File should be valid JSON starting with { and ending with }
+            string trimmed = content.Trim();
+            if (!trimmed.StartsWith("{"))
             {
-                if (logPath != null) System.IO.File.AppendAllText(logPath, $"      Reason: No braces found\n");
+                if (logPath != null) System.IO.File.AppendAllText(logPath, $"      Reason: File doesn't start with {{\n");
                 return true;
             }
             
-            // Check 2c: Unbalanced braces (most common sign of truncation/corruption)
-            int openBraces = 0;
-            int closeBraces = 0;
-            foreach (char c in content)
-            {
-                if (c == '{') openBraces++;
-                if (c == '}') closeBraces++;
-            }
-            if (openBraces != closeBraces)
-            {
-                if (logPath != null) System.IO.File.AppendAllText(logPath, $"      Reason: Unbalanced braces (open: {openBraces}, close: {closeBraces})\n");
-                return true;
-            }
-            
-            // Check 2d: Doesn't end with closing brace (truncated file)
-            string trimmed = content.TrimEnd();
             if (!trimmed.EndsWith("}"))
             {
                 if (logPath != null) System.IO.File.AppendAllText(logPath, $"      Reason: File doesn't end with }}\n");
@@ -320,6 +316,25 @@ public class Mod : IMod
         // Green Wave Sync Group System
         m_World.GetOrCreateSystemManaged<C2VM.TrafficToolEssentials.Systems.TrafficLightSystems.Simulation.SyncGroupSystem>();
 
+#if TCZ_ENABLED
+        // V372: TrafficControlZoneSystem (replaces MobilityHubSystem + ParkAndRideZoneSystem)
+        m_World.GetOrCreateSystemManaged<C2VM.TrafficToolEssentials.Systems.MobilityHub.TrafficControlZoneSystem>();
+        // V369: Mobility Hub Selection System (Observer Pattern - kein Tool mehr!)
+        m_World.GetOrCreateSystemManaged<C2VM.TrafficToolEssentials.Systems.MobilityHub.MobilityHubSelectionSystem>();
+        // V365: Zone Overlay Rendering System
+        m_World.GetOrCreateSystemManaged<C2VM.TrafficToolEssentials.Systems.MobilityHub.ZoneOverlaySystem>();
+#endif
+        // V380: TCZ Systems frozen - reactivate by defining TCZ_ENABLED
+
+        // V381: Transit Operations Dashboard Systems
+        m_World.GetOrCreateSystemManaged<C2VM.TrafficToolEssentials.Systems.Transit.TransitOperationsSystem>();
+        m_World.GetOrCreateSystemManaged<C2VM.TrafficToolEssentials.Systems.Transit.VehicleStatsSystem>();
+
+        // V400.43: Depot Zone Systems (EIGENSTAENDIG — kein TCZ-Bezug!)
+        m_World.GetOrCreateSystemManaged<C2VM.TrafficToolEssentials.Systems.DepotZone.DepotZoneSystem>();
+        m_World.GetOrCreateSystemManaged<C2VM.TrafficToolEssentials.Systems.DepotZone.DepotZoneToolSystem>();
+        m_World.GetOrCreateSystemManaged<C2VM.TrafficToolEssentials.Systems.DepotZone.DepotZoneOverlaySystem>();
+
         m_Settings = new Settings(this);
 
         SystemSetup(updateSystem);
@@ -386,6 +401,24 @@ public class Mod : IMod
         updateSystem.UpdateAt<C2VM.TrafficToolEssentials.Systems.UI.TooltipSystem>(SystemUpdatePhase.UITooltip);
         updateSystem.UpdateAt<C2VM.TrafficToolEssentials.Systems.UI.UISystem>(SystemUpdatePhase.UIUpdate);
         updateSystem.UpdateAt<C2VM.TrafficToolEssentials.Systems.Tool.ToolSystem>(SystemUpdatePhase.ToolUpdate);
+#if TCZ_ENABLED
+        // V369: MobilityHubSelectionSystem bei UIUpdate (ist kein Tool mehr!)
+        updateSystem.UpdateAt<C2VM.TrafficToolEssentials.Systems.MobilityHub.MobilityHubSelectionSystem>(SystemUpdatePhase.UIUpdate);
+        // V369-FIX: Zone Overlay System - bei UIUpdate, NICHT ToolUpdate!
+        updateSystem.UpdateAt<C2VM.TrafficToolEssentials.Systems.MobilityHub.ZoneOverlaySystem>(SystemUpdatePhase.UIUpdate);
+#endif
+        // V384a: Transit Operations Systems - need UpdateAt to actually run!
+        updateSystem.UpdateAt<C2VM.TrafficToolEssentials.Systems.Transit.TransitOperationsSystem>(SystemUpdatePhase.GameSimulation);
+        updateSystem.UpdateAt<C2VM.TrafficToolEssentials.Systems.Transit.VehicleStatsSystem>(SystemUpdatePhase.GameSimulation);
+
+        // V400.70: Depot Zone Systems — ToolUpdate for ToolBaseSystem, UIUpdate for Overlay
+        updateSystem.UpdateAt<C2VM.TrafficToolEssentials.Systems.DepotZone.DepotZoneToolSystem>(SystemUpdatePhase.ToolUpdate);
+        updateSystem.UpdateAt<C2VM.TrafficToolEssentials.Systems.DepotZone.DepotZoneOverlaySystem>(SystemUpdatePhase.UIUpdate);
+
+        // V400.106: Depot Zone Dispatch System — runs in GameSimulation, BEFORE TransportVehicleDispatchSystem
+        // System ordering is handled via [UpdateBefore] attribute in the system class
+        updateSystem.UpdateAt<C2VM.TrafficToolEssentials.Systems.DepotZone.DepotZoneDispatchSystem>(SystemUpdatePhase.GameSimulation);
+
         updateSystem.UpdateAt<C2VM.TrafficToolEssentials.Systems.Update.ModificationUpdateSystem>(SystemUpdatePhase.ModificationEnd);
         updateSystem.UpdateAfter<C2VM.TrafficToolEssentials.Systems.Update.SimulationUpdateSystem>(SystemUpdatePhase.GameSimulation);
 
@@ -424,4 +457,3 @@ public class Mod : IMod
         m_Log.SetShowsErrorsInUI(showsErrorsInUI);
     }
 }
-

@@ -1,0 +1,2623 @@
+/**
+ * TrafficPanel.tsx - V420.0
+ *
+ * Ampelsteuerungs-Panel im Depot Zones Stil.
+ * Tab 1: Uebersicht (Stats, Flow, Options, Buttons)
+ * Tab 2: Phasen (Platzhalter fuer V420.1)
+ *
+ * CS2-UI Regeln: kein calc(), nur rem, keine Emojis, kein gap, kein border-radius
+ */
+import React, { useContext, useState, useEffect, useCallback, useRef, CSSProperties } from 'react';
+import styled from 'styled-components';
+import { LocaleContext } from '@/context';
+import { getString } from '@/localisations';
+import { engineCall } from '@/engine';
+import { bindValue, useValue } from 'cs2/api';
+import Tooltip from '@/components/common/tooltip';
+import TooltipInfoIcon from '@/components/common/tooltip-info-icon';
+import Info from '@/components/common/icons/info';
+import Signpost from '@/components/common/icons/signpost';
+import SignIntersection from '@/components/common/icons/sign-intersection';
+import Clock from '@/components/common/icons/clock';
+import HumanMale from '@/components/common/icons/human-male';
+import Car from '@/components/common/icons/car';
+import Tune from '@/components/common/icons/tune';
+import ChevronDown from '@/components/common/icons/chevron-down';
+import ChevronUp from '@/components/common/icons/chevron-up';
+import Delete from '@/components/common/icons/delete';
+import LinkVariant from '@/components/common/icons/link-variant';
+import LinkVariantOff from '@/components/common/icons/link-variant-off';
+// V420.33: Separates Timer-Binding (1x/Sek) — unabhängig vom langsamen Stats-Binding
+const phaseTimer$ = bindValue<string>("C2VM.TLE", "GetPhaseTimer", "{}");
+
+// V420.33: Timer-Daten Interface
+interface PhaseTimerData {
+  phaseTimer: number;
+  currentPhaseIndex: number;
+  phaseCount: number;
+  phaseTimers: number[] | null;
+}
+
+// =============================================================================
+// COLORS
+// =============================================================================
+
+const WERDER_GREEN = 'rgba(30, 144, 83, 1)';
+const WERDER_GREEN_LIGHT = 'rgba(50, 180, 110, 1)';
+const WERDER_GREEN_GLOW = 'rgba(100, 210, 140, 0.35)';  // V420.35: Für Live-Dot Glow
+// WERDER_GREEN_DARK reserved for V420.1
+
+const TEXT_PRIMARY = 'rgba(255, 255, 255, 0.9)';
+const TEXT_SECONDARY = 'rgba(255, 255, 255, 0.5)';
+const TEXT_DIM = 'rgba(255, 255, 255, 0.35)';
+const BORDER = 'rgba(255, 255, 255, 0.08)';
+const BG_DARK = 'rgba(0, 0, 0, 0.15)';
+const CLOSE_HOVER = 'rgba(239, 68, 68, 0.25)';
+
+// V420.7: Farben aus Individualverkehr Tab fuer Konsistenz
+const ACCENT_BLUE = '#4a9eff';    // IV_COLORS.pkw — Fahrzeuge
+const ACCENT_ORANGE = '#ff9f43';  // IV_COLORS.lkw — Wege/Zufahrten
+const ACCENT_PURPLE = '#6c5ce7';  // IV_COLORS.service — Infrastruktur
+
+// V420.9: Flow Stats Akzentfarbe (dezentes Werder Green)
+const FLOW_ACCENT = 'rgba(50, 180, 110, 0.6)';
+
+const FLOW_LOW = 'rgba(80, 220, 120, 1)';
+const FLOW_MEDIUM = 'rgba(255, 200, 60, 1)';
+const FLOW_HIGH = 'rgba(255, 80, 80, 1)';
+
+// =============================================================================
+// STYLED COMPONENTS (nur fuer :hover / dynamische Props)
+// =============================================================================
+
+const CloseButton = styled.div`
+  width: 28rem;
+  height: 28rem;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  color: ${TEXT_SECONDARY};
+  background: transparent;
+  border: 1rem solid ${BORDER};
+  margin-left: 12rem;
+  flex-shrink: 0;
+  &:hover {
+    color: white;
+    background: ${CLOSE_HOVER};
+    border: 1rem solid rgba(239, 68, 68, 0.4);
+  }
+`;
+
+const TabButton = styled.div<{ $active: boolean }>`
+  flex: 1 1 0%;
+  min-width: 0;
+  padding: 10rem 0;
+  text-align: center;
+  font-size: 11rem;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.5rem;
+  cursor: pointer;
+  color: ${p => p.$active ? WERDER_GREEN_LIGHT : TEXT_SECONDARY};
+  border-bottom: ${p => p.$active ? `2rem solid ${WERDER_GREEN_LIGHT}` : '2rem solid transparent'};
+  background: ${p => p.$active ? 'rgba(30, 144, 83, 0.1)' : 'transparent'};
+  &:hover {
+    color: ${p => p.$active ? WERDER_GREEN_LIGHT : TEXT_PRIMARY};
+    background: ${p => p.$active ? 'rgba(30, 144, 83, 0.1)' : 'rgba(255, 255, 255, 0.05)'};
+  }
+`;
+
+const StatBox = styled.div<{ $accentColor?: string }>`
+  flex: 1 1 0%;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  padding: 6rem 4rem 5rem 4rem;
+  background: rgba(0, 0, 0, 0.2);
+  border: 1rem solid ${BORDER};
+  border-top: 3rem solid ${p => p.$accentColor || BORDER};
+  margin-right: 6rem;
+  position: relative;
+  transition: background 0.15s ease, border-color 0.15s ease;
+  &:last-child { margin-right: 0; }
+  &:hover {
+    background: rgba(0, 0, 0, 0.3);
+    border-color: rgba(255, 255, 255, 0.2);
+    border-top-color: ${p => p.$accentColor || 'rgba(255, 255, 255, 0.2)'};
+  }
+`;
+
+
+const OptionTile = styled.div<{ $isActive: boolean; $disabled?: boolean }>`
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  width: 80rem;
+  height: 65rem;
+  cursor: ${p => p.$disabled ? 'not-allowed' : 'pointer'};
+  margin: 0 4rem 6rem 4rem;
+  position: relative;
+  background: ${p => p.$isActive
+    ? 'rgba(30, 144, 83, 0.2)'
+    : 'rgba(255, 255, 255, 0.05)'};
+  border: 2rem solid ${p => p.$isActive
+    ? 'rgba(30, 144, 83, 0.6)'
+    : 'rgba(255, 255, 255, 0.12)'};
+  transition: background 0.15s ease, border-color 0.15s ease;
+  &:hover {
+    background: ${p => p.$isActive
+      ? 'rgba(30, 144, 83, 0.3)'
+      : 'rgba(255, 255, 255, 0.1)'};
+  }
+  opacity: ${p => p.$disabled ? 0.4 : 1};
+`;
+
+const GWButton = styled.div<{ $disabled?: boolean }>`
+  position: relative;  /* V420.53: Für TooltipInfoIcon */
+  width: 100%;
+  padding: 10rem 12rem;
+  text-align: center;
+  font-weight: 600;
+  font-size: 12rem;
+  letter-spacing: 0.5rem;
+  cursor: ${p => p.$disabled ? 'not-allowed' : 'pointer'};
+  opacity: ${p => p.$disabled ? 0.5 : 1};
+  color: ${p => p.$disabled ? TEXT_DIM : 'rgba(255, 255, 255, 1)'};
+  background: ${p => p.$disabled ? 'rgba(50, 60, 70, 0.7)' : WERDER_GREEN};
+  border: 2rem solid ${p => p.$disabled ? 'rgba(100, 110, 120, 0.4)' : 'rgba(60, 200, 120, 0.9)'};
+  margin-bottom: 6rem;
+  &:hover {
+    background: ${p => p.$disabled ? 'rgba(50, 60, 70, 0.7)' : 'rgba(40, 170, 95, 0.95)'};
+    border-color: ${p => p.$disabled ? 'rgba(100, 110, 120, 0.4)' : 'rgba(100, 230, 150, 1)'};
+  }
+`;
+
+const SaveButton = styled.div`
+  padding: 12rem 14rem;
+  text-align: center;
+  font-weight: 600;
+  font-size: 13rem;
+  letter-spacing: 0.5rem;
+  cursor: pointer;
+  color: ${TEXT_PRIMARY};
+  background: rgba(0, 0, 0, 0.25);
+  border: 1rem solid ${BORDER};
+  &:hover {
+    background: rgba(0, 0, 0, 0.35);
+    border-color: rgba(255, 255, 255, 0.2);
+  }
+`;
+
+const FlowIndicator = styled.div<{ $status: string }>`
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 8rem 12rem;
+  margin-top: 8rem;
+  font-size: 12rem;
+  font-weight: 600;
+  background: ${p => {
+    switch (p.$status) {
+      case 'high': return 'rgba(200, 60, 60, 0.35)';
+      case 'medium': return 'rgba(200, 160, 40, 0.35)';
+      default: return 'rgba(60, 160, 80, 0.35)';
+    }
+  }};
+  border: 2rem solid ${p => {
+    switch (p.$status) {
+      case 'high': return 'rgba(255, 100, 100, 0.6)';
+      case 'medium': return 'rgba(255, 200, 80, 0.6)';
+      default: return 'rgba(100, 220, 130, 0.6)';
+    }
+  }};
+  color: ${p => {
+    switch (p.$status) {
+      case 'high': return 'rgba(255, 140, 140, 1)';
+      case 'medium': return 'rgba(255, 230, 120, 1)';
+      default: return 'rgba(140, 240, 160, 1)';
+    }
+  }};
+`;
+
+const FlowStatBox = styled.div<{ $disabled?: boolean; $position?: 'first' | 'middle' | 'last' }>`
+  position: relative;  /* V420.49: Für absolut positioniertes Info-Icon */
+  flex: 1 1 0%;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  padding: 8rem 4rem;
+  background: ${p => p.$disabled ? 'rgba(0, 0, 0, 0.15)' : 'rgba(0, 0, 0, 0.2)'};
+  margin-right: 0;
+  opacity: ${p => p.$disabled ? 0.4 : 1};
+  border-top: 2rem solid ${FLOW_ACCENT};
+  border-bottom: 2rem solid ${FLOW_ACCENT};
+  border-left: ${p => p.$position === 'first' ? `2rem solid ${FLOW_ACCENT}` : `1rem solid rgba(255, 255, 255, 0.05)`};
+  border-right: ${p => p.$position === 'last' ? `2rem solid ${FLOW_ACCENT}` : `1rem solid rgba(255, 255, 255, 0.05)`};
+`;
+
+const OptionsGrid = styled.div`
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+`;
+
+// V420.19: Phase Editor Styled Components
+const PhaseCard = styled.div<{ $isActive: boolean; $isEditing: boolean }>`
+  position: relative;
+  padding: 10rem 12rem;
+  background: ${p => p.$isEditing
+    ? 'rgba(30, 144, 83, 0.15)'
+    : p.$isActive
+      ? 'rgba(80, 160, 220, 0.12)'
+      : 'rgba(0, 0, 0, 0.15)'};
+  border: 2rem solid ${p => p.$isEditing
+    ? 'rgba(30, 144, 83, 0.5)'
+    : p.$isActive
+      ? 'rgba(80, 160, 220, 0.4)'
+      : BORDER};
+  border-left: ${p => p.$isEditing
+    ? '4rem solid rgba(50, 180, 110, 1)'
+    : p.$isActive
+      ? '4rem solid rgba(100, 180, 240, 1)'
+      : `2rem solid ${BORDER}`};
+  margin-bottom: 8rem;
+  cursor: pointer;
+  &:hover {
+    background: ${p => p.$isEditing
+      ? 'rgba(30, 144, 83, 0.2)'
+      : p.$isActive
+        ? 'rgba(80, 160, 220, 0.18)'
+        : 'rgba(255, 255, 255, 0.05)'};
+  }
+`;
+
+const PhaseHeader = styled.div`
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+`;
+
+const TimerBadge = styled.div`
+  display: flex;
+  align-items: center;
+  padding: 4rem 8rem;
+  background: rgba(0, 0, 0, 0.25);
+  font-size: 11rem;
+  color: ${TEXT_SECONDARY};
+  font-weight: 500;
+  white-space: nowrap;
+  flex-shrink: 0;
+`;
+
+const TimerBadgeActive = styled(TimerBadge)`
+  background: rgba(80, 160, 220, 0.2);
+  color: rgba(180, 220, 255, 1);
+`;
+
+const PhaseActions = styled.div`
+  display: flex;
+  align-items: center;
+  margin-top: 8rem;
+  padding-top: 8rem;
+  border-top: 1rem solid ${BORDER};
+`;
+
+const ActionButton = styled.div<{ $danger?: boolean; $disabled?: boolean }>`
+  width: 28rem;
+  height: 28rem;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  cursor: ${p => p.$disabled ? 'default' : 'pointer'};
+  opacity: ${p => p.$disabled ? 0.3 : 1};
+  pointer-events: ${p => p.$disabled ? 'none' : 'auto'};
+  margin-right: 6rem;
+  background: ${p => p.$danger ? 'rgba(200, 60, 60, 0.15)' : 'rgba(255, 255, 255, 0.05)'};
+  border: 1rem solid ${p => p.$danger ? 'rgba(200, 60, 60, 0.3)' : BORDER};
+  color: ${p => p.$danger ? 'rgba(255, 120, 120, 1)' : TEXT_SECONDARY};
+  &:hover {
+    background: ${p => p.$danger ? 'rgba(200, 60, 60, 0.25)' : 'rgba(255, 255, 255, 0.1)'};
+    color: white;
+  }
+`;
+
+const AddPhaseButton = styled.div`
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 10rem;
+  background: rgba(30, 144, 83, 0.15);
+  border: 2rem solid rgba(30, 144, 83, 0.4);
+  color: ${WERDER_GREEN_LIGHT};
+  font-size: 12rem;
+  font-weight: 600;
+  cursor: pointer;
+  margin-top: 4rem;
+  &:hover {
+    background: rgba(30, 144, 83, 0.25);
+    border-color: rgba(30, 144, 83, 0.6);
+  }
+`;
+
+// V420.27: Copy/Paste Toolbar
+const PhaseToolbar = styled.div`
+  display: flex;
+  align-items: center;
+  padding: 8rem;
+  margin-bottom: 8rem;
+  background: rgba(0, 0, 0, 0.15);
+  border: 1rem solid ${BORDER};
+`;
+
+const ToolbarDivider = styled.div`
+  height: 1rem;
+  background: ${BORDER};
+  margin-top: 4rem;
+  margin-bottom: 4rem;
+`;
+
+const ToolbarCheckbox = styled.div<{ $checked: boolean; $indeterminate?: boolean }>`
+  width: 18rem;
+  height: 18rem;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  background: ${p => p.$checked ? 'rgba(80, 160, 220, 0.4)' : 'transparent'};
+  border: 2rem solid ${p => p.$checked || p.$indeterminate ? 'rgba(80, 170, 220, 0.8)' : 'rgba(255, 255, 255, 0.5)'};
+  margin-right: 8rem;
+`;
+
+const ToolbarLabel = styled.div`
+  color: ${TEXT_SECONDARY};
+  font-size: 11rem;
+  flex: 1 1 0%;
+  min-width: 0;
+`;
+
+const ToolbarSeparator = styled.div`
+  width: 1rem;
+  height: 20rem;
+  background: ${BORDER};
+  margin-left: 8rem;
+  margin-right: 8rem;
+`;
+
+const ToolbarButton = styled.div<{ $disabled?: boolean; $danger?: boolean }>`
+  width: 28rem;
+  height: 28rem;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  cursor: ${p => p.$disabled ? 'default' : 'pointer'};
+  opacity: ${p => p.$disabled ? 0.35 : 1};
+  pointer-events: ${p => p.$disabled ? 'none' : 'auto'};
+  margin-right: 6rem;
+  background: ${p => p.$danger ? 'rgba(200, 60, 60, 0.15)' : 'rgba(255, 255, 255, 0.08)'};
+  border: 1rem solid ${p => p.$danger ? 'rgba(200, 60, 60, 0.3)' : BORDER};
+  color: ${p => p.$danger ? 'rgba(255, 120, 120, 1)' : TEXT_SECONDARY};
+  &:hover {
+    background: ${p => p.$danger ? 'rgba(200, 60, 60, 0.25)' : 'rgba(255, 255, 255, 0.15)'};
+    color: white;
+  }
+  &:last-child { margin-right: 0; }
+`;
+
+const ClipboardBadge = styled.div`
+  background: rgba(80, 160, 220, 0.3);
+  color: ${TEXT_PRIMARY};
+  padding: 2rem 8rem;
+  font-size: 10rem;
+  margin-left: 8rem;
+  white-space: nowrap;
+`;
+
+const PhaseCheckbox = styled.div<{ $checked: boolean }>`
+  width: 16rem;
+  height: 16rem;
+  display: flex;
+  flex-direction: row;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  flex-shrink: 0;
+  background: ${p => p.$checked ? 'rgba(80, 160, 220, 0.4)' : 'transparent'};
+  border: 2rem solid ${p => p.$checked ? 'rgba(80, 170, 220, 0.8)' : 'rgba(255, 255, 255, 0.4)'};
+  margin-right: 8rem;
+`;
+
+const PhaseTitle = styled.div<{ $isActive: boolean }>`
+  flex: 1 1 0%;
+  min-width: 0;
+  font-weight: 600;
+  font-size: 12rem;
+  color: ${p => p.$isActive ? 'rgba(120, 200, 255, 1)' : TEXT_PRIMARY};
+  display: flex;
+  flex-direction: row;
+  align-items: center;
+  white-space: nowrap;
+`;
+
+
+const BulkDeleteOverlay = styled.div`
+  position: fixed;
+  top: 0;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  background: rgba(0, 0, 0, 0.6);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  z-index: 9999;
+`;
+
+const BulkDeleteDialog = styled.div`
+  background: var(--panelColorNormal);
+  border: 1rem solid rgba(255, 255, 255, 0.15);
+  padding: 16rem;
+  min-width: 280rem;
+  max-width: 340rem;
+`;
+
+const BulkDeleteTitle = styled.div`
+  color: ${TEXT_PRIMARY};
+  font-size: 14rem;
+  font-weight: 600;
+  margin-bottom: 12rem;
+  display: flex;
+  align-items: center;
+`;
+
+const BulkDeleteMessage = styled.div`
+  color: ${TEXT_SECONDARY};
+  font-size: 12rem;
+  margin-bottom: 16rem;
+  line-height: 1.4;
+`;
+
+const BulkDeleteButtons = styled.div`
+  display: flex;
+  justify-content: flex-end;
+`;
+
+const BulkDeleteBtn = styled.div<{ $danger?: boolean }>`
+  padding: 8rem 16rem;
+  font-size: 12rem;
+  cursor: pointer;
+  margin-left: 8rem;
+  background: ${p => p.$danger ? 'rgba(220, 80, 80, 0.8)' : 'rgba(255, 255, 255, 0.1)'};
+  border: 1rem solid ${p => p.$danger ? 'rgba(220, 80, 80, 0.9)' : 'rgba(255, 255, 255, 0.2)'};
+  color: ${TEXT_PRIMARY};
+  &:hover {
+    background: ${p => p.$danger ? 'rgba(220, 80, 80, 1)' : 'rgba(255, 255, 255, 0.2)'};
+  }
+`;
+
+// V420.27: Icons
+const CopyIcon = () => (
+  <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
+    <rect x="9" y="9" width="12" height="12" />
+    <path d="M5 15V4h10" />
+  </svg>
+);
+
+const PasteIcon = () => (
+  <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
+    <rect x="5" y="4" width="14" height="18" />
+    <rect x="8" y="2" width="8" height="4" />
+  </svg>
+);
+
+const CheckmarkIcon = () => (
+  <svg width="12" height="12" viewBox="0 0 24 24" fill="rgba(80, 170, 220, 1)">
+    <path d="M9 16.17L4.83 12l-1.42 1.41L9 19 21 7l-1.41-1.41L9 16.17z"/>
+  </svg>
+);
+
+const MinusIcon = () => (
+  <svg width="12" height="12" viewBox="0 0 24 24" fill="rgba(80, 170, 220, 1)">
+    <path d="M19 13H5v-2h14v2z"/>
+  </svg>
+);
+
+const WarningIcon = () => (
+  <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
+    <path d="M12 3L2 20h20L12 3z" />
+    <line x1="12" y1="10" x2="12" y2="14" />
+    <circle cx="12" cy="17" r="0.5" fill="currentColor" />
+  </svg>
+);
+
+// V420.27.12: Icons fuer PhaseStatsRow
+const ClockIcon = () => (
+  <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="rgba(255, 255, 255, 0.35)" strokeWidth="2">
+    <circle cx="12" cy="12" r="10" />
+    <path d="M12 6v6l4 2" />
+  </svg>
+);
+
+const LayersIcon = () => (
+  <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="rgba(255, 255, 255, 0.35)" strokeWidth="2">
+    <path d="M12 2L2 7l10 5 10-5-10-5z" />
+    <path d="M2 17l10 5 10-5" />
+    <path d="M2 12l10 5 10-5" />
+  </svg>
+);
+
+// V420.37: Info-Icon für Grüne Welle Hinweis (Ketten-Symbol = verlinkt)
+const GreenWaveInfoIcon = () => (
+  <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="rgba(255, 255, 255, 0.9)" strokeWidth="2.5">
+    <path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71" strokeLinecap="round" strokeLinejoin="round" />
+    <path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71" strokeLinecap="round" strokeLinejoin="round" />
+  </svg>
+);
+
+const PhaseStats = styled.div`
+  display: flex;
+  align-items: stretch;
+  justify-content: center;
+  margin-top: 8rem;
+  padding-top: 8rem;
+  border-top: 1rem solid ${BORDER};
+`;
+
+const PhaseStat = styled.div`
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  padding: 4rem 10rem;
+  flex: 1 1 0%;
+  min-width: 0;
+`;
+
+const PhaseStatDivider = styled.div`
+  width: 1rem;
+  align-self: stretch;
+  background: ${BORDER};
+  margin: 4rem 0;
+`;
+
+const PhaseStatValue = styled.div`
+  font-size: 13rem;
+  font-weight: 600;
+  color: ${TEXT_PRIMARY};
+  white-space: nowrap;
+`;
+
+const PhaseStatLabel = styled.div`
+  font-size: 8rem;
+  color: ${TEXT_SECONDARY};
+  text-transform: uppercase;
+  white-space: nowrap;
+  margin-top: 2rem;
+`;
+
+const NoPhaseHint = styled.div`
+  padding: 20rem;
+  text-align: center;
+  color: ${TEXT_DIM};
+  font-size: 11rem;
+`;
+
+const LaneAssignmentHint = styled.div`
+  padding: 10rem 12rem;
+  background: rgba(30, 144, 83, 0.1);
+  border: 1rem solid rgba(30, 144, 83, 0.3);
+  color: ${WERDER_GREEN_LIGHT};
+  font-size: 11rem;
+  margin-bottom: 12rem;
+  display: flex;
+  align-items: center;
+`;
+
+const DeleteConfirmRow = styled.div`
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: rgba(220, 80, 80, 0.12);
+  border: 1rem solid rgba(220, 80, 80, 0.3);
+  padding: 8rem 12rem;
+  margin-top: 8rem;
+`;
+
+const DeleteConfirmText = styled.span`
+  font-size: 11rem;
+  color: rgba(255, 255, 255, 0.9);
+  margin-right: 12rem;
+`;
+
+const DeleteConfirmButton = styled.div<{ $danger?: boolean }>`
+  padding: 6rem 12rem;
+  font-size: 11rem;
+  cursor: pointer;
+  background: ${p => p.$danger
+    ? 'rgba(220, 80, 80, 0.8)'
+    : 'rgba(255, 255, 255, 0.15)'};
+  color: white;
+  font-weight: 500;
+  margin-left: 6rem;
+  &:hover {
+    background: ${p => p.$danger
+      ? 'rgba(220, 80, 80, 1)'
+      : 'rgba(255, 255, 255, 0.25)'};
+  }
+`;
+
+// =============================================================================
+// V420.24: PHASE CONTROLS (Slider + Checkbox)
+// =============================================================================
+
+const PhaseControlsSection = styled.div`
+  margin-top: 12rem;
+  padding-top: 12rem;
+  border-top: 1rem solid ${BORDER};
+`;
+
+const PhaseControlsTitle = styled.div`
+  font-size: 9rem;
+  font-weight: 600;
+  color: ${TEXT_SECONDARY};
+  text-transform: uppercase;
+  letter-spacing: 0.5rem;
+  margin-bottom: 10rem;
+`;
+
+const PhaseCheckboxRow = styled.div`
+  display: flex;
+  align-items: center;
+  padding: 6rem 0;
+  cursor: pointer;
+  &:hover {
+    background: rgba(255, 255, 255, 0.03);
+  }
+`;
+
+const PhaseCheckboxBox = styled.div<{ $checked: boolean }>`
+  width: 16rem;
+  height: 16rem;
+  border: 2rem solid ${p => p.$checked ? WERDER_GREEN_LIGHT : 'rgba(255, 255, 255, 0.4)'};
+  background: ${p => p.$checked ? WERDER_GREEN : 'transparent'};
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  margin-right: 10rem;
+  flex-shrink: 0;
+`;
+
+const PhaseCheckboxCheck = styled.div`
+  width: 10rem;
+  height: 10rem;
+  background: white;
+`;
+
+const PhaseCheckboxLabel = styled.div`
+  font-size: 11rem;
+  color: ${TEXT_PRIMARY};
+`;
+
+const PhaseSliderRow = styled.div`
+  padding: 8rem 0;
+`;
+
+const PhaseSliderHeader = styled.div`
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: 6rem;
+`;
+
+const PhaseSliderLabelRow = styled.div`
+  display: flex;
+  flex-direction: row;
+  align-items: center;
+`;
+
+const PhaseSliderLabel = styled.div`
+  font-size: 10rem;
+  color: ${TEXT_SECONDARY};
+`;
+
+const PhaseSliderValue = styled.div`
+  font-size: 11rem;
+  font-weight: 600;
+  color: ${TEXT_PRIMARY};
+  white-space: nowrap;
+  text-align: right;
+`;
+
+const PhaseSliderTrack = styled.div`
+  height: 6rem;
+  background: rgba(255, 255, 255, 0.15);
+  position: relative;
+  cursor: pointer;
+`;
+
+const PhaseSliderFill = styled.div<{ $percent: number }>`
+  position: absolute;
+  top: 0;
+  left: 0;
+  height: 100%;
+  width: ${p => p.$percent}%;
+  background: ${WERDER_GREEN};
+`;
+
+const PhaseSliderThumb = styled.div<{ $percent: number }>`
+  position: absolute;
+  top: -5rem;
+  left: ${p => p.$percent}%;
+  width: 16rem;
+  height: 16rem;
+  margin-left: -8rem;
+  background: ${WERDER_GREEN_LIGHT};
+  cursor: grab;
+  &:hover {
+    background: white;
+  }
+`;
+
+const PatternTile = styled.div<{ $isActive: boolean }>`
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  padding: 8rem 6rem;
+  height: 50rem;
+  cursor: pointer;
+  margin-right: 8rem;
+  margin-bottom: 8rem;
+  position: relative;
+  background: ${p => p.$isActive
+    ? 'rgba(30, 144, 83, 0.25)'
+    : 'rgba(255, 255, 255, 0.05)'};
+  border: 2rem solid ${p => p.$isActive
+    ? 'rgba(30, 144, 83, 0.7)'
+    : 'rgba(255, 255, 255, 0.15)'};
+  transition: background 0.15s ease, border-color 0.15s ease;
+  &:hover {
+    background: ${p => p.$isActive
+      ? 'rgba(30, 144, 83, 0.35)'
+      : 'rgba(255, 255, 255, 0.12)'};
+    border-color: ${p => p.$isActive
+      ? 'rgba(30, 144, 83, 0.9)'
+      : 'rgba(255, 255, 255, 0.3)'};
+  }
+`;
+
+const CustomPhaseButton = styled.div<{ $isActive: boolean }>`
+  width: 100%;
+  display: flex;
+  align-items: center;
+  padding: 10rem 12rem;
+  cursor: pointer;
+  position: relative;
+  background: ${p => p.$isActive
+    ? 'rgba(30, 144, 83, 0.25)'
+    : 'rgba(255, 255, 255, 0.05)'};
+  border: 2rem solid ${p => p.$isActive
+    ? 'rgba(30, 144, 83, 0.7)'
+    : 'rgba(255, 255, 255, 0.15)'};
+  transition: background 0.15s ease, border-color 0.15s ease;
+  &:hover {
+    background: ${p => p.$isActive
+      ? 'rgba(30, 144, 83, 0.35)'
+      : 'rgba(255, 255, 255, 0.12)'};
+    border-color: ${p => p.$isActive
+      ? 'rgba(30, 144, 83, 0.9)'
+      : 'rgba(255, 255, 255, 0.3)'};
+  }
+`;
+
+// V420.15: Phase Stats Hero Card
+const PhaseStatsCard = styled.div`
+  background: rgba(0, 0, 0, 0.2);
+  border: 3rem solid ${WERDER_GREEN};
+  padding: 8rem 10rem;
+  margin-bottom: 6rem;
+`;
+
+const PhaseStatsHeader = styled.div`
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  margin-bottom: 8rem;
+`;
+
+const PhaseStatsTitle = styled.div`
+  font-size: 10rem;
+  color: rgba(255, 255, 255, 0.5);
+  text-transform: uppercase;
+  letter-spacing: 0.5rem;
+  white-space: nowrap;
+`;
+
+// V420.27.11: Zwei symmetrische Container fuer Timer und Phase-Indikator
+const PhaseStatsRow = styled.div`
+  display: flex;
+  flex-direction: row;
+  margin-bottom: 8rem;
+`;
+
+
+const PhaseStatTileRow = styled.div`
+  display: flex;
+  margin-bottom: 4rem;
+`;
+
+const PhaseStatTile = styled.div<{ $disabled?: boolean }>`
+  flex: 1 1 0%;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  padding: 4rem 3rem;
+  background: rgba(255, 255, 255, 0.04);
+  margin-right: 6rem;
+  opacity: ${p => p.$disabled ? 0.4 : 1};
+  &:last-child { margin-right: 0; }
+`;
+
+const PhaseStatTileValue = styled.div`
+  font-size: 14rem;
+  font-weight: 600;
+  color: ${TEXT_PRIMARY};
+  margin-bottom: 2rem;
+  font-family: monospace;
+  white-space: nowrap;
+`;
+
+
+// V420.16: Sparkline Chart Components
+const SparklineSection = styled.div`
+  width: 100%;
+  margin-top: 8rem;
+`;
+
+const SparklineRow = styled.div`
+  display: flex;
+  width: 100%;
+`;
+
+const SparklineYAxis = styled.div`
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  width: 36rem;
+  padding-right: 6rem;
+  font-size: 10rem;
+  color: rgba(255, 255, 255, 0.5);
+  text-align: right;
+`;
+
+const SparklineWrap = styled.div`
+  flex: 1 1 0%;
+  min-width: 0;
+  height: 64rem;
+`;
+
+// V420.72: Zentriert unten statt rechts unten
+const PhaseLinkIcon = styled.div<{ $linked: boolean; $disabled: boolean }>`
+  position: absolute;
+  bottom: 4rem;
+  left: 50%;
+  transform: translateX(-50%);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 14rem;
+  height: 14rem;
+  cursor: ${p => p.$disabled ? 'not-allowed' : 'pointer'};
+  opacity: ${p => p.$disabled ? 0.2 : (p.$linked ? 0.7 : 0.4)};
+  color: ${p => p.$linked ? WERDER_GREEN_LIGHT : TEXT_SECONDARY};
+  &:hover {
+    opacity: ${p => p.$disabled ? 0.2 : 1};
+  }
+`;
+
+const SparklineLabels = styled.div`
+  display: flex;
+  justify-content: space-between;
+  font-size: 9rem;
+  color: rgba(255, 255, 255, 0.5);
+  margin-top: 4rem;
+  margin-left: 36rem;
+`;
+
+// V420.16: SVG Sparkline Component
+interface SparklineProps {
+  data: number[];
+  color: string;
+  gradientId: string;
+  height?: number;
+  maxValue?: number;
+  liveValue?: number;  // V420.35: Aktueller Wert für Live-Dot
+}
+
+const Sparkline: React.FC<SparklineProps> = ({ data, color, gradientId, height = 64, maxValue, liveValue }) => {
+  // V420.31: Feste 48 Slots für 24h (alle 30 Spielminuten ein Sample)
+  const TOTAL_SLOTS = 48;
+  const safeData = data.length > 0 ? data : [0];
+  // V420.31: Rechts-ausgerichtet — neueste Daten bei "Jetzt"
+  const dataStartSlot = Math.max(0, TOTAL_SLOTS - safeData.length);
+  const max = maxValue ?? Math.max(...safeData, 1);
+  const width = 320;
+  const padX = 2;
+  const padY = 2;
+
+  const points = safeData.map((val, i) => {
+    // V420.31: X-Position basierend auf absolutem Slot (0-47), nicht relativem Index
+    const slot = dataStartSlot + i;
+    const x = (slot / (TOTAL_SLOTS - 1)) * (width - padX * 2) + padX;
+    const y = height - padY - (val / max) * (height - padY * 2);
+    return `${x},${y}`;
+  });
+
+  const linePath = `M${points.join(' L')}`;
+  // V420.31: Area-Fill nur ab erstem Datenpunkt (nicht von ganz links)
+  const firstX = (dataStartSlot / (TOTAL_SLOTS - 1)) * (width - padX * 2) + padX;
+  const areaPath = `${linePath} L${width - padX},${height - padY} L${firstX},${height - padY} Z`;
+
+  // V420.35: Live-Dot Position am rechten Rand
+  const hasData = safeData.length > 0 && safeData.some(v => v > 0);
+  const dotX = width - padX;
+  const dotY = hasData && liveValue !== undefined
+    ? height - padY - (Math.min(liveValue, max) / max) * (height - padY * 2)
+    : height / 2;
+
+  const gridLines: React.ReactNode[] = [];
+  gridLines.push(<line key="v1" x1={width / 3} y1={0} x2={width / 3} y2={height} stroke="rgba(255,255,255,0.08)" strokeWidth={0.5}/>);
+  gridLines.push(<line key="v2" x1={(width * 2) / 3} y1={0} x2={(width * 2) / 3} y2={height} stroke="rgba(255,255,255,0.08)" strokeWidth={0.5}/>);
+  gridLines.push(<line key="h1" x1={0} y1={height / 2} x2={width} y2={height / 2} stroke="rgba(255,255,255,0.08)" strokeWidth={0.5}/>);
+  gridLines.push(<line key="yAxis" x1={0} y1={0} x2={0} y2={height} stroke="rgba(255,255,255,0.2)" strokeWidth={1}/>);
+  gridLines.push(<line key="xAxis" x1={0} y1={height} x2={width} y2={height} stroke="rgba(255,255,255,0.2)" strokeWidth={1}/>);
+
+  return (
+    <svg viewBox={`0 0 ${width} ${height}`} style={{ width: '100%', height: `${height}rem` }}>
+      <defs>
+        <linearGradient id={gradientId} x1="0" y1="0" x2="0" y2="1">
+          <stop offset="0%" stopColor={color} stopOpacity={0.3}/>
+          <stop offset="100%" stopColor={color} stopOpacity={0.02}/>
+        </linearGradient>
+      </defs>
+      {gridLines}
+      <path d={areaPath} fill={`url(#${gradientId})`}/>
+      <path d={linePath} fill="none" stroke={color} strokeWidth={1.5}/>
+      {/* V420.35: Live-Dot */}
+      {hasData && liveValue !== undefined && (
+        <>
+          <circle cx={dotX} cy={dotY} r={5} fill={WERDER_GREEN_GLOW} />
+          <circle cx={dotX} cy={dotY} r={3} fill={color} />
+        </>
+      )}
+    </svg>
+  );
+};
+
+// =============================================================================
+// S OBJECT
+// =============================================================================
+
+const m = (...styles: (CSSProperties | false | undefined)[]): CSSProperties =>
+  Object.assign({}, ...styles.filter(Boolean));
+
+const S: Record<string, CSSProperties> = {
+  // --- PANEL SHELL ---
+  panel: {
+    width: '420rem',
+    maxHeight: '800rem',
+    backgroundColor: 'var(--panelColorNormal)',
+    backdropFilter: 'var(--panelBlur)',
+    border: `1rem solid ${BORDER}`,
+    color: TEXT_PRIMARY,
+    fontSize: '12rem',
+  },
+  inner: {
+    display: 'flex',
+    flexDirection: 'column',
+    flex: 1,
+    overflow: 'visible',  // V420.65: War 'hidden' — schnitt Tooltips ab
+  },
+
+  // --- HEADER ---
+  header: {
+    display: 'flex',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    padding: '12rem 16rem',
+    borderBottom: `1rem solid ${BORDER}`,
+    background: BG_DARK,
+  },
+  headerLeft: {
+    display: 'flex',
+    alignItems: 'center',
+    minWidth: 0,
+    flex: '1 1 0%',
+  },
+  headerIconBox: {
+    width: '32rem',
+    height: '32rem',
+    display: 'flex',
+    alignItems: 'center',
+    justifyContent: 'center',
+    background: 'rgba(0, 0, 0, 0.25)',
+    marginRight: '10rem',
+    flexShrink: 0,
+  },
+  headerTitle: {
+    fontSize: '13rem',
+    fontWeight: 700,
+    color: WERDER_GREEN_LIGHT,
+    letterSpacing: '0.5rem',
+    textTransform: 'uppercase',
+  },
+
+  // --- TAB BAR ---
+  tabBar: {
+    display: 'flex',
+    borderBottom: `1rem solid ${BORDER}`,
+    background: 'rgba(0, 0, 0, 0.1)',
+  },
+
+  // --- INFO BANNER (V420.67) ---
+  infoBanner: {
+    display: 'flex',
+    flexDirection: 'row' as const,
+    alignItems: 'center',
+    padding: '8rem 12rem',
+    height: '52rem',
+    background: 'rgba(50, 180, 110, 0.08)',
+    borderBottom: `1rem solid rgba(50, 180, 110, 0.2)`,
+    flexShrink: 0,
+  },
+  infoBannerIcon: {
+    width: '20rem',
+    height: '20rem',
+    marginRight: '10rem',
+    opacity: 0.7,
+    flexShrink: 0,
+  },
+  infoBannerText: {
+    lineHeight: 1.3,
+    color: 'rgba(255, 255, 255, 0.85)',
+    flex: '1 1 0%',
+    minWidth: 0,
+  },
+
+  // --- CONTENT ---
+  content: {
+    padding: '16rem',
+    display: 'flex',
+    flexDirection: 'column',
+    flex: 1,
+    overflowY: 'auto',
+  },
+
+  // --- STATS ROW ---
+  statsRow: {
+    display: 'flex',
+    marginBottom: '8rem',
+  },
+  statValue: {
+    fontSize: '15rem',
+    fontWeight: 700,
+    color: TEXT_PRIMARY,
+    whiteSpace: 'nowrap' as const,
+  },
+  statValueSmall: {
+    fontSize: '13rem',
+  },
+  statLabel: {
+    fontSize: '8rem',
+    color: TEXT_SECONDARY,
+    textTransform: 'uppercase' as const,
+    letterSpacing: '0.3rem',
+  },
+  statIcon: {
+    width: '14rem',
+    height: '14rem',
+    marginBottom: '3rem',
+    opacity: 0.7,
+  },
+
+  // --- TRAFFIC FLOW CARD ---
+  card: {
+    padding: '10rem 12rem',
+    background: 'rgba(0, 0, 0, 0.15)',
+    border: `1rem solid ${BORDER}`,
+    marginBottom: '10rem',
+  },
+  cardHeader: {
+    display: 'flex',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    marginBottom: '10rem',
+  },
+  cardTitle: {
+    fontSize: '11rem',
+    fontWeight: 600,
+    color: WERDER_GREEN_LIGHT,
+    textTransform: 'uppercase',
+    letterSpacing: '0.5rem',
+    marginBottom: '12rem',
+  },
+  flowBadge: {
+    fontSize: '10rem',
+    fontWeight: 600,
+    padding: '3rem 8rem',
+  },
+  statRow: {
+    display: 'flex',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+    fontSize: '11rem',
+    padding: '4rem 0',
+  },
+  statRowLabel: {
+    color: TEXT_SECONDARY,
+    fontWeight: 400,
+  },
+  statRowValue: {
+    color: TEXT_PRIMARY,
+    fontWeight: 500,
+  },
+  statRowValueHighlight: {
+    color: 'rgba(100, 220, 160, 0.95)',
+    fontWeight: 600,
+  },
+  divider: {
+    height: '1rem',
+    background: 'rgba(255, 255, 255, 0.08)',
+    margin: '6rem 0',
+  },
+
+  // --- FLOW DOT ---
+  flowDotContainer: {
+    width: '10rem',
+    height: '10rem',
+    flexShrink: 0,
+    marginRight: '8rem',
+  },
+
+  // --- OPTIONS ---
+  optionsSection: {
+    marginTop: '10rem',
+    paddingTop: '10rem',
+    borderTop: '1rem solid rgba(255, 255, 255, 0.1)',
+    marginBottom: '10rem',
+  },
+  optionsContainer: {
+    display: 'flex',
+    justifyContent: 'center',
+    width: '100%',
+  },
+  sectionTitle: {
+    color: WERDER_GREEN_LIGHT,
+    fontSize: '10rem',
+    fontWeight: 600,
+    textTransform: 'uppercase' as const,
+    letterSpacing: '0.6rem',
+    marginBottom: '8rem',
+  },
+  optionIcon: {
+    width: '20rem',
+    height: '20rem',
+    marginBottom: '4rem',
+    display: 'flex',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  optionIconActive: {
+    color: 'rgba(140, 240, 160, 1)',
+  },
+  optionLabel: {
+    fontSize: '10rem',
+    color: TEXT_SECONDARY,
+    textAlign: 'center' as const,
+    lineHeight: 1.15,
+  },
+  optionLabelActive: {
+    color: 'rgba(180, 255, 200, 1)',
+  },
+
+  // --- PATTERN SECTION ---
+  patternSection: {
+    marginBottom: '10rem',
+  },
+  patternGrid: {
+    display: 'flex',
+    flexWrap: 'nowrap' as const,
+    marginRight: '-8rem',
+    marginBottom: '-8rem',
+  },
+  patternLabel: {
+    fontSize: '11rem',
+    fontWeight: 600,
+    color: TEXT_PRIMARY,
+    textAlign: 'center' as const,
+    whiteSpace: 'normal' as const,
+    lineHeight: 1.2,
+  },
+  patternLabelActive: {
+    color: WERDER_GREEN_LIGHT,
+  },
+  patternIndicator: {
+    position: 'absolute' as const,
+    bottom: '4rem',
+    right: '4rem',
+    width: '6rem',
+    height: '6rem',
+    background: WERDER_GREEN_LIGHT,
+  },
+  customPhaseWrapper: {
+    marginTop: '4rem',
+  },
+  customPhaseIcon: {
+    width: '20rem',
+    height: '20rem',
+    marginRight: '10rem',
+    color: TEXT_SECONDARY,
+    flexShrink: 0,
+  },
+  customPhaseIconActive: {
+    color: WERDER_GREEN_LIGHT,
+  },
+  customPhaseContent: {
+    flex: 1,
+    minWidth: 0,
+    display: 'flex',
+    flexDirection: 'column' as const,
+  },
+  customPhaseTitle: {
+    fontSize: '12rem',
+    fontWeight: 600,
+    color: TEXT_PRIMARY,
+  },
+  customPhaseTitleActive: {
+    color: WERDER_GREEN_LIGHT,
+  },
+  customPhaseSubtitle: {
+    fontSize: '9rem',
+    color: TEXT_SECONDARY,
+    marginTop: '2rem',
+  },
+  customPhaseInfo: {
+    fontSize: '10rem',
+    color: TEXT_SECONDARY,
+    marginLeft: '8rem',
+    flexShrink: 0,
+  },
+  customPhaseInfoActive: {
+    color: WERDER_GREEN_LIGHT,
+  },
+
+  // --- CHART PLACEHOLDER ---
+  flowStatsRow: {
+    display: 'flex',
+    flexDirection: 'row' as const,
+    marginTop: '8rem',
+    marginBottom: '8rem',
+  },
+  flowStatValue: {
+    fontSize: '16rem',
+    fontWeight: 700,
+    color: TEXT_PRIMARY,
+    marginBottom: '2rem',
+  },
+  flowStatValueDisabled: {
+    color: TEXT_DIM,
+  },
+  flowStatLabel: {
+    fontSize: '9rem',
+    color: TEXT_SECONDARY,
+    textTransform: 'uppercase' as const,
+    letterSpacing: '0.3rem',
+    textAlign: 'center' as const,
+  },
+  flowStatLabelSmall: {
+    fontSize: '7rem',
+  },
+  flowStatIcon: {
+    width: '14rem',
+    height: '14rem',
+    marginBottom: '3rem',
+    opacity: 0.7,
+  },
+  flowStatIconDisabled: {
+    opacity: 0.3,
+  },
+  flowStatIconWide: {
+    width: '24rem',
+    height: '12rem',
+    marginBottom: '5rem',
+    opacity: 0.7,
+  },
+  flowStatIconWideDisabled: {
+    opacity: 0.3,
+  },
+  laneBarContainer: {
+    width: '90%',
+    height: '6rem',
+    marginBottom: '4rem',
+  },
+  // V420.27.13: PhaseStatsRow Box Styles (inline statt styled-components)
+  phaseStatBox: {
+    position: 'relative' as const,
+    flex: '1 1 0%',
+    minWidth: 0,
+    display: 'flex',
+    flexDirection: 'column' as const,
+    alignItems: 'center',
+    justifyContent: 'center',
+    padding: '8rem 6rem',
+    backgroundColor: 'rgba(255, 255, 255, 0.04)',
+  },
+  phaseStatBoxLeft: {
+    position: 'relative' as const,
+    flex: '1 1 0%',
+    minWidth: 0,
+    display: 'flex',
+    flexDirection: 'column' as const,
+    alignItems: 'center',
+    justifyContent: 'center',
+    padding: '8rem 6rem',
+    backgroundColor: 'rgba(255, 255, 255, 0.04)',
+    marginRight: '6rem',
+  },
+  phaseStatBoxValue: {
+    fontSize: '18rem',
+    fontWeight: 600,
+    color: TEXT_PRIMARY,
+    fontFamily: 'monospace',
+    whiteSpace: 'nowrap' as const,
+    marginBottom: '4rem',
+  },
+  phaseStatBoxValueSmall: {
+    fontSize: '16rem',
+  },
+  phaseStatBoxLabel: {
+    fontSize: '9rem',
+    color: 'rgba(255, 255, 255, 0.5)',
+    textTransform: 'uppercase' as const,
+    whiteSpace: 'nowrap' as const,
+  },
+  phaseStatBoxIcon: {
+    position: 'absolute' as const,
+    top: '6rem',
+    left: '6rem',
+  },
+  // V420.27.14: Dynamische Tile-Label Styles
+  phaseStatTileLabel: {
+    fontSize: '8rem',
+    color: 'rgba(255, 255, 255, 0.5)',
+    textTransform: 'uppercase' as const,
+    textAlign: 'center' as const,
+    whiteSpace: 'nowrap' as const,
+  },
+  phaseStatTileLabelSmall: {
+    fontSize: '7rem',
+  },
+  phaseStatTileLabelTiny: {
+    fontSize: '6rem',
+  },
+  // --- ACTIVITY CHART ---
+  chartDisabled: {
+    display: 'flex',
+    alignItems: 'center',
+    justifyContent: 'center',
+    height: '80rem',
+    background: 'rgba(0, 0, 0, 0.1)',
+  },
+  chartDisabledText: {
+    fontSize: '10rem',
+    color: TEXT_DIM,
+    textAlign: 'center' as const,
+  },
+};
+
+// =============================================================================
+// SVG ICONS
+// =============================================================================
+
+const TTEIcon = () => (
+  <svg width="22" height="22" viewBox="0 0 100 100" fill="none">
+    <circle cx="50" cy="50" r="44" fill="none" stroke="rgba(255,255,255,0.3)" strokeWidth="1.5"/>
+    <line x1="50" y1="6" x2="50" y2="12" stroke="rgba(255,255,255,0.5)" strokeWidth="2"/>
+    <line x1="94" y1="50" x2="88" y2="50" stroke="rgba(255,255,255,0.5)" strokeWidth="2"/>
+    <line x1="50" y1="94" x2="50" y2="88" stroke="rgba(255,255,255,0.5)" strokeWidth="2"/>
+    <line x1="6" y1="50" x2="12" y2="50" stroke="rgba(255,255,255,0.5)" strokeWidth="2"/>
+    <line x1="50" y1="45" x2="22" y2="22" stroke="rgba(255,255,255,0.9)" strokeWidth="4" strokeLinecap="round"/>
+    <line x1="50" y1="45" x2="78" y2="22" stroke="rgba(255,255,255,0.9)" strokeWidth="4" strokeLinecap="round"/>
+    <line x1="50" y1="55" x2="22" y2="78" stroke="rgba(255,255,255,0.9)" strokeWidth="4" strokeLinecap="round"/>
+    <line x1="50" y1="55" x2="78" y2="78" stroke="rgba(255,255,255,0.9)" strokeWidth="4" strokeLinecap="round"/>
+    <circle cx="22" cy="22" r="7" fill="rgba(255,255,255,1)"/>
+    <circle cx="78" cy="22" r="7" fill="rgba(255,255,255,1)"/>
+    <circle cx="22" cy="78" r="7" fill="rgba(255,255,255,1)"/>
+    <circle cx="78" cy="78" r="7" fill="rgba(255,255,255,1)"/>
+    <rect x="38" y="30" width="24" height="40" rx="6" fill="rgba(255,255,255,1)"/>
+    <circle cx="50" cy="40" r="5" fill="#EF4444"/>
+    <circle cx="50" cy="50" r="5" fill="#F59E0B"/>
+    <circle cx="50" cy="60" r="5" fill="#22C55E"/>
+  </svg>
+);
+
+const CloseIcon = () => (
+  <svg width="10" height="10" viewBox="0 0 10 10" fill="none" stroke="rgba(255,255,255,0.7)" strokeWidth="1.5">
+    <path d="M1 1l8 8M9 1l-8 8" />
+  </svg>
+);
+
+function FlowDot({ $status }: { $status: string }) {
+  const fill = (() => {
+    switch ($status) {
+      case 'high': return FLOW_HIGH;
+      case 'medium': return FLOW_MEDIUM;
+      case 'disabled': return 'rgba(100, 100, 100, 0.6)';
+      default: return FLOW_LOW;
+    }
+  })();
+  return (
+    <div style={S.flowDotContainer}>
+      <svg width="100%" height="100%" viewBox="0 0 10 10">
+        <circle cx="5" cy="5" r="4" fill={fill} stroke="rgba(255,255,255,0.3)" strokeWidth="1" />
+      </svg>
+    </div>
+  );
+}
+
+// Inline SVG Icons for Options
+const TurnRightIcon = () => (
+  <svg xmlns="http://www.w3.org/2000/svg" width="100%" height="100%" viewBox="0 0 24 24">
+    <path fill="rgba(255, 255, 255, 0.9)" d="M4 11v2h12l-5.5 5.5 1.42 1.42L19.84 12l-7.92-7.92L10.5 5.5 16 11H4z"/>
+  </svg>
+);
+
+const GiveWayIcon = () => (
+  <svg xmlns="http://www.w3.org/2000/svg" width="100%" height="100%" viewBox="0 0 24 24">
+    <path fill="rgba(255, 255, 255, 0.9)" d="M21 9l-4-4v3h-7v2h7v3M7 11l-4 4l4 4v-3h7v-2H7v-3z"/>
+  </svg>
+);
+
+const CarQueueIcon = () => (
+  <svg xmlns="http://www.w3.org/2000/svg" width="100%" height="100%" viewBox="0 0 32 16">
+    <g opacity="0.5" transform="translate(0, 2) scale(0.7)">
+      <path fill="rgba(255, 255, 255, 0.9)" d="M2,8L3,5H9L10,8M9,10.5A1,1 0 0,1 8,9.5A1,1 0 0,1 9,8.5A1,1 0 0,1 10,9.5A1,1 0 0,1 9,10.5M3,10.5A1,1 0 0,1 2,9.5A1,1 0 0,1 3,8.5A1,1 0 0,1 4,9.5A1,1 0 0,1 3,10.5M9.5,4H2.5L1,8V13H2V12H10V13H11V8L9.5,4Z"/>
+    </g>
+    <g transform="translate(14, 0)">
+      <path fill="rgba(255, 255, 255, 0.9)" d="M3,11L4.5,6.5H13.5L15,11M13.5,14A1.5,1.5 0 0,1 12,12.5A1.5,1.5 0 0,1 13.5,11A1.5,1.5 0 0,1 15,12.5A1.5,1.5 0 0,1 13.5,14M4.5,14A1.5,1.5 0 0,1 3,12.5A1.5,1.5 0 0,1 4.5,11A1.5,1.5 0 0,1 6,12.5A1.5,1.5 0 0,1 4.5,14M14.92,6C14.72,5.42 14.16,5 13.5,5H4.5C3.84,5 3.28,5.42 3.08,6L1,11V17H2V16H16V17H17V11L14.92,6Z"/>
+    </g>
+  </svg>
+);
+
+const LaneBar = ({ occupied, total, disabled }: { occupied: number; total: number; disabled: boolean }) => {
+  // V420.28.4: Clamp values and use integer viewBox units to avoid sub-pixel issues
+  const safeTotal = Math.max(total, 1);
+  const safeOccupied = Math.max(0, Math.min(occupied, safeTotal));
+
+  // Use integer units: each segment is 10 units wide with 2 unit gap
+  const segmentWidth = 10;
+  const gap = 2;
+  const viewBoxWidth = safeTotal * segmentWidth;
+
+  const segments = [];
+  for (let i = 0; i < safeTotal; i++) {
+    const isFilled = i < safeOccupied;
+    const x = i * segmentWidth + 1;
+    const width = segmentWidth - gap;
+
+    segments.push(
+      <rect
+        key={i}
+        x={x}
+        y={1}
+        width={width}
+        height={8}
+        fill={disabled ? 'rgba(100, 100, 100, 0.4)' : (isFilled ? 'rgba(100, 220, 140, 0.9)' : 'rgba(255, 255, 255, 0.15)')}
+      />
+    );
+  }
+
+  return (
+    <svg
+      width="100%"
+      height="100%"
+      viewBox={`0 0 ${viewBoxWidth} 10`}
+      preserveAspectRatio="none"
+      style={{ display: 'block' }}
+    >
+      {segments}
+    </svg>
+  );
+};
+
+function getOptionIcon(label: string): JSX.Element | null {
+  switch (label) {
+    case 'AllowTurningOnRed': return <TurnRightIcon />;
+    case 'GiveWayToOncomingVehicles': return <GiveWayIcon />;
+    case 'ExclusivePedestrianPhase': return <HumanMale style={{ width: '18rem', height: '18rem' }} />;
+    default: return null;
+  }
+}
+
+function getOptionShortLabel(label: string, getStr: (l: string, k: string) => string, loc: string): string {
+  const shortKey = label + 'Short';
+  const shortLabel = getStr(loc, shortKey);
+  return shortLabel !== shortKey ? shortLabel : getStr(loc, label);
+}
+
+// =============================================================================
+// HELPERS
+// =============================================================================
+
+function getFlowLabel(status: string, t: (k: string, f?: string) => string): string {
+  switch (status) {
+    case 'high': return t('FlowHigh', 'High Traffic');
+    case 'medium': return t('FlowMedium', 'Normal Traffic');
+    default: return t('FlowLow', 'Low Traffic');
+  }
+}
+
+function getFlowBadgeStyle(status: string): CSSProperties {
+  switch (status) {
+    case 'high': return { background: 'rgba(255, 80, 80, 0.2)', color: FLOW_HIGH, border: `1rem solid rgba(255, 80, 80, 0.4)` };
+    case 'medium': return { background: 'rgba(255, 200, 60, 0.2)', color: FLOW_MEDIUM, border: `1rem solid rgba(255, 200, 60, 0.4)` };
+    default: return { background: 'rgba(80, 220, 120, 0.2)', color: FLOW_LOW, border: `1rem solid rgba(80, 220, 120, 0.4)` };
+  }
+}
+
+function computePeakHour(historyData: number[], currentGameTime: number): string {
+  if (!historyData || historyData.length === 0) return '--:--';
+  const maxVal = Math.max(...historyData);
+  if (maxVal <= 0) return '--:--';
+  const peakIndex = historyData.indexOf(maxVal);
+  const SAMPLE_INTERVAL = 30 / 1440;
+  const samplesFromNow = historyData.length - 1 - peakIndex;
+  let peakTime = currentGameTime - (samplesFromNow * SAMPLE_INTERVAL);
+  while (peakTime < 0) peakTime += 1;
+  while (peakTime >= 1) peakTime -= 1;
+  const totalMinutes = Math.round(peakTime * 24 * 60);
+  const hours = Math.floor(totalMinutes / 60) % 24;
+  const minutes = totalMinutes % 60;
+  return `${hours.toString().padStart(2, '0')}:${minutes.toString().padStart(2, '0')}`;
+}
+
+// =============================================================================
+// COMPONENT
+// =============================================================================
+
+const getPatternFontSize = (label: string, patternCount: number): string => {
+  const textLength = label.length;
+  if (patternCount >= 3) {
+    if (textLength > 20) return '8rem';
+    if (textLength > 12) return '9rem';
+    return '10rem';
+  }
+  if (textLength > 20) return '10rem';
+  if (textLength > 12) return '11rem';
+  return '12rem';
+};
+
+// V420.43: Tooltip-Key für Pattern
+const getPatternTooltipKey = (label: string): string => {
+  return `${label}Tooltip`;
+};
+
+const getOptionFontSize = (label: string): string => {
+  const textLength = label.length;
+  if (textLength > 12) return '9rem';
+  if (textLength > 8) return '10rem';
+  return '11rem';
+};
+
+// V420.27: Clipboard Binding
+const clipboardCount$ = bindValue<number>('C2VM.TLE', 'GetClipboardCount', 0);
+
+interface TrafficPanelProps {
+  items: MainPanelItem[];
+  onOpenGreenWave?: () => void;
+}
+
+// =============================================================================
+// V420.25: PhaseSlider Component with Drag Support
+// =============================================================================
+interface PhaseSliderProps {
+  index: number;
+  label: string;
+  value: number;
+  min: number;
+  max: number;
+  step: number;
+  keyName: string;
+  suffix?: string;
+  tooltip?: string;  // V420.54: Tooltip-Text für Info-Icon
+  onChange: (index: number, key: string, value: number) => void;
+  t: (key: string, fallback: string) => string;
+  isGreenWaveForced?: boolean;   // V420.57b: GreenWave aktiv?
+  greenWaveAffected?: boolean;   // V420.57b: Slider von GreenWave betroffen?
+  onInfoHover?: (text: string) => void;   // V420.66: InfoBanner
+  onInfoLeave?: () => void;               // V420.66: InfoBanner
+}
+
+function PhaseSlider({ index, label, value, min, max, step, keyName, suffix = '', tooltip, onChange, t, isGreenWaveForced = false, greenWaveAffected = false, onInfoHover, onInfoLeave }: PhaseSliderProps) {
+  const [dragging, setDragging] = useState(false);
+  const [localValue, setLocalValue] = useState(value);
+  const trackRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    if (!dragging) {
+      setLocalValue(value);
+    }
+  }, [value, dragging]);
+
+  const calculateValue = useCallback((clientX: number): number => {
+    if (!trackRef.current) return min;
+    const rect = trackRef.current.getBoundingClientRect();
+    const percent = Math.max(0, Math.min(100, ((clientX - rect.left) / rect.width) * 100));
+    const rawValue = min + (percent / 100) * (max - min);
+    const snappedValue = Math.round(rawValue / step) * step;
+    const decimals = step < 1 ? 1 : 0;
+    return Math.max(min, Math.min(max, Number(snappedValue.toFixed(decimals))));
+  }, [min, max, step]);
+
+  const handleMouseDown = useCallback((e: React.MouseEvent<HTMLDivElement>) => {
+    e.preventDefault();
+    setDragging(true);
+    const newValue = calculateValue(e.clientX);
+    setLocalValue(newValue);
+  }, [calculateValue]);
+
+  const handleMouseMove = useCallback((e: MouseEvent) => {
+    if (!dragging) return;
+    const newValue = calculateValue(e.clientX);
+    setLocalValue(newValue);
+  }, [dragging, calculateValue]);
+
+  const handleMouseUp = useCallback((e: MouseEvent) => {
+    if (!dragging) return;
+    const newValue = calculateValue(e.clientX);
+    setDragging(false);
+    setLocalValue(newValue);
+    onChange(index, keyName, newValue);
+  }, [dragging, calculateValue, onChange, index, keyName]);
+
+  useEffect(() => {
+    if (dragging) {
+      document.body.addEventListener('mousemove', handleMouseMove);
+      document.body.addEventListener('mouseup', handleMouseUp);
+      return () => {
+        document.body.removeEventListener('mousemove', handleMouseMove);
+        document.body.removeEventListener('mouseup', handleMouseUp);
+      };
+    }
+  }, [dragging, handleMouseMove, handleMouseUp]);
+
+  const percent = ((localValue - min) / (max - min)) * 100;
+  const displayValue = step < 1 ? localValue.toFixed(1) : Math.round(localValue);
+
+  // V420.66: Tooltip als String für InfoBanner
+  const tooltipContent = tooltip ? (
+    isGreenWaveForced && greenWaveAffected
+      ? `${tooltip} — ${t('GreenWaveSlidersIgnored', 'With Green Wave active, this value is replaced by defaults.')}`
+      : tooltip
+  ) : null;
+
+  return (
+    <PhaseSliderRow>
+      <PhaseSliderHeader>
+        <PhaseSliderLabelRow>
+          {tooltipContent && <TooltipInfoIcon tooltip={tooltipContent} inline={true} style={{ marginRight: '4rem' }} onHoverStart={onInfoHover} onHoverEnd={onInfoLeave} />}
+          <PhaseSliderLabel>{t(label, label)}</PhaseSliderLabel>
+        </PhaseSliderLabelRow>
+        <PhaseSliderValue>{`${displayValue}${suffix}`}</PhaseSliderValue>
+      </PhaseSliderHeader>
+      <PhaseSliderTrack ref={trackRef} onMouseDown={handleMouseDown}>
+        <PhaseSliderFill $percent={percent} />
+        <PhaseSliderThumb $percent={percent} />
+      </PhaseSliderTrack>
+    </PhaseSliderRow>
+  );
+}
+
+export default function TrafficPanel({ items, onOpenGreenWave }: TrafficPanelProps) {
+  const locale = useContext(LocaleContext);
+  const t = useCallback((key: string, fallback?: string) => {
+    const result = getString(locale, key);
+    return result === key ? (fallback ?? key) : result;
+  }, [locale]);
+
+  const [activeTab, setActiveTab] = useState<'settings' | 'statistics' | 'phases'>('settings');
+  const [, setRefreshTick] = useState(0);
+
+  useEffect(() => {
+    const interval = setInterval(() => setRefreshTick(tk => tk + 1), 2000);
+    return () => clearInterval(interval);
+  }, []);
+
+  // --- Extract data from items ---
+  const trafficSummary = items.find(i => i.itemType === 'trafficSummary') as MainPanelItemTrafficSummary | undefined;
+
+  // V420.33: Timer aus separatem schnellem Binding (1x/Sek)
+  const timerJson = useValue(phaseTimer$);
+  const timerData: PhaseTimerData = React.useMemo(() => {
+    try { return JSON.parse(timerJson); }
+    catch { return { phaseTimer: 0, currentPhaseIndex: -1, phaseCount: 0, phaseTimers: null }; }
+  }, [timerJson]);
+
+  const checkboxItems = items.filter(i => i.itemType === 'checkbox') as MainPanelItemCheckbox[];
+  const greenWaveBtn = items.find(i => i.itemType === 'button' && (i as MainPanelItemButton).label === 'GreenWaveButton') as MainPanelItemButton | undefined;
+  const dropdownItem = items.find(i => i.itemType === 'dropdown') as MainPanelItemDropdown | undefined;
+  const patternOptions = dropdownItem?.options ?? [];
+  const selectedPattern = dropdownItem?.selectedValue ?? '';
+  const standardPatterns = patternOptions.filter(opt => opt.label !== 'CustomPhase');
+  const customPhaseOption = patternOptions.find(opt => opt.label === 'CustomPhase');
+
+  // --- Derived values ---
+  const isCustomPhase = trafficSummary?.isCustomPhase ?? false;
+  const vph = trafficSummary?.vehiclesPerHour ?? 0;
+  const vphRounded = Math.round(vph / 10) * 10;
+  const vphDisplay = (!isCustomPhase || !trafficSummary?.hasFlowData) ? `~${vphRounded}` : `${vphRounded}`;
+  const flowStatus = isCustomPhase ? (trafficSummary?.flowStatus ?? 'low') : 'disabled';
+  const historyData = trafficSummary?.historyData ?? [];
+  const maxVPH = historyData.length > 0 ? Math.max(...historyData) : 0;
+  const currentVPH = trafficSummary?.currentVPH ?? 0;  // V420.35: Live-Wert für Dot
+  const peakHourLabel = computePeakHour(historyData, trafficSummary?.currentGameTime ?? 0);
+  // V420.15: Current phase stats
+  const currentPhaseIndex = trafficSummary?.currentPhaseIndex ?? -1;
+  const phaseCount = trafficSummary?.phaseCount ?? 0;
+  // V420.33: Timer aus schnellem Binding
+  const phaseTimer = timerData.phaseTimer ?? 0;
+  const phaseTargetDuration = trafficSummary?.phaseTargetDuration ?? 0;
+  const phaseMinDuration = trafficSummary?.phaseMinDuration ?? 0;
+  const phaseMaxDuration = trafficSummary?.phaseMaxDuration ?? 0;
+  const phasePriority = trafficSummary?.phasePriority ?? 0;
+  const phaseTurnsSinceLastRun = trafficSummary?.phaseTurnsSinceLastRun ?? 0;
+  const phaseCarFlow = trafficSummary?.phaseCarFlow ?? 0;
+  const phaseWeightedWaiting = trafficSummary?.phaseWeightedWaiting ?? 0;
+  const hasPhaseData = isCustomPhase && currentPhaseIndex >= 0;
+
+  // V420.19: Phase editor data
+  const customPhases = trafficSummary?.customPhases ?? [];
+  // V420.29: Phase Mode
+  const useSequentialPhases = trafficSummary?.useSequentialPhases ?? false;
+  const useSyncedCycle = trafficSummary?.useSyncedCycle ?? false;
+  const syncGroupId = trafficSummary?.syncGroupId ?? 0;
+  const isGreenWaveForced = useSyncedCycle && syncGroupId > 0;
+  const activeEditingIndex = customPhases.length > 0 ? (customPhases[0]?.activeIndex ?? -1) : -1;
+
+  // V420.19: Delete confirmation state
+  const [deleteConfirmIndex, setDeleteConfirmIndex] = useState<number>(-1);
+
+  // V420.19C: Reset deleteConfirmIndex when activeEditingIndex changes
+  useEffect(() => {
+    setDeleteConfirmIndex(-1);
+  }, [activeEditingIndex]);
+
+  // V420.27: Copy/Paste State
+  const [selectedPhases, setSelectedPhases] = useState<Set<number>>(new Set());
+  const [showBulkDeleteConfirm, setShowBulkDeleteConfirm] = useState(false);
+  // V420.66: InfoBanner State
+  const [hoveredInfo, setHoveredInfo] = useState<string | null>(null);
+  const handleInfoHover = (text: string) => setHoveredInfo(text);
+  const handleInfoLeave = () => setHoveredInfo(null);
+  const clipboardCount = useValue(clipboardCount$) ?? 0;
+
+  // V420.27.1: Reset selection on intersection change OR phase count change
+  // V420.27.3: Stable key for intersection identity (doesn't change on timer updates)
+  const intersectionKey = trafficSummary
+    ? `${trafficSummary.approaches}-${trafficSummary.incomingLanes}-${trafficSummary.isCustomPhase}`
+    : '';
+  const customPhaseCount = customPhases.length;
+  useEffect(() => {
+    setSelectedPhases(new Set());
+    setShowBulkDeleteConfirm(false);
+  }, [intersectionKey, customPhaseCount]);
+
+  const effectiveTargetDuration = Math.min(Math.max(phaseTargetDuration, phaseMinDuration), phaseMaxDuration);
+  const gwDisabled = greenWaveBtn?.value === 'disabled';
+
+  const vphFontStyle = vphDisplay.length > 5 ? S.statValueSmall : {};
+
+  // V420.27.13: Dynamische Schriftgroessen fuer PhaseStatBox
+  const timerText = `${phaseTimer} / ${Math.round(effectiveTargetDuration)}s`;
+  const timerFontStyle = timerText.length > 9 ? S.phaseStatBoxValueSmall : {};
+  const phaseText = `${currentPhaseIndex + 1} / ${phaseCount}`;
+  const phaseFontStyle = phaseText.length > 5 ? S.phaseStatBoxValueSmall : {};
+
+  // V420.27.14: Dynamische Label-Groessen
+  const priorityLabel = t('Priority', 'Priority');
+  const priorityLabelStyle = priorityLabel.length > 12 ? S.phaseStatTileLabelTiny : priorityLabel.length > 8 ? S.phaseStatTileLabelSmall : {};
+  const lastRunLabel = t('LastRun', 'Last Run');
+  const lastRunLabelStyle = lastRunLabel.length > 12 ? S.phaseStatTileLabelTiny : lastRunLabel.length > 8 ? S.phaseStatTileLabelSmall : {};
+  const carFlowLabel = t('CarFlow', 'Car Flow');
+  const carFlowLabelStyle = carFlowLabel.length > 12 ? S.phaseStatTileLabelTiny : carFlowLabel.length > 8 ? S.phaseStatTileLabelSmall : {};
+  const weightedWaitingLabel = t('WeightedWaiting', 'Weighted Waiting');
+  const weightedWaitingLabelStyle = weightedWaitingLabel.length > 12 ? S.phaseStatTileLabelTiny : weightedWaitingLabel.length > 8 ? S.phaseStatTileLabelSmall : {};
+
+  // V420.34: Dynamische Schriftgröße für FlowStatBox Labels
+  const waitingLabel = t('WaitingShort', 'Waiting');
+  const peakLabel = t('PeakShort', 'Peak');
+  const maxVphLabel = t('MaxVPHShort', 'Max/h');
+  const occupiedLabel = t('OccupiedShort', 'Lanes\nOcc.');
+
+  const getLongestLine = (text: string) => Math.max(...text.split('\n').map(l => l.length));
+
+  const waitingLabelStyle = getLongestLine(waitingLabel) > 7 ? S.flowStatLabelSmall : {};
+  const peakLabelStyle = getLongestLine(peakLabel) > 7 ? S.flowStatLabelSmall : {};
+  const maxVphLabelStyle = getLongestLine(maxVphLabel) > 7 ? S.flowStatLabelSmall : {};
+  const occupiedLabelStyle = getLongestLine(occupiedLabel) > 7 ? S.flowStatLabelSmall : {};
+
+  const handleClose = () => {
+    engineCall('C2VM.TLE.CallSetMainPanelState', JSON.stringify({ value: '1' }));
+  };
+
+  const handleSave = () => {
+    engineCall('C2VM.TLE.CallMainPanelSave', '{}');
+  };
+
+  // V420.19: Phase editor handlers
+  const handleAddPhase = useCallback(() => {
+    engineCall('C2VM.TLE.CallAddCustomPhase', '{}');
+  }, []);
+
+  const handleRemovePhase = useCallback((index: number) => {
+    engineCall('C2VM.TLE.CallRemoveCustomPhase', JSON.stringify({ index }));
+    setDeleteConfirmIndex(-1);
+    // V420.27.1: Clear selection — indices shift after delete
+    setSelectedPhases(new Set());
+  }, []);
+
+  const handleSwapPhase = useCallback((index1: number, index2: number) => {
+    if (index1 < 0 || index2 < 0 || index1 >= customPhases.length || index2 >= customPhases.length) return;
+    engineCall('C2VM.TLE.CallSwapCustomPhase', JSON.stringify({ index1, index2 }));
+    setDeleteConfirmIndex(-1);
+    // V420.27.1: Clear selection — swap changes indices
+    setSelectedPhases(new Set());
+  }, [customPhases.length]);
+
+  // V420.24: Phase parameter update handler
+  const handlePhaseParameterChange = useCallback((index: number, key: string, value: number) => {
+    engineCall('C2VM.TLE.CallUpdateCustomPhaseData', JSON.stringify({ index, key, value }));
+  }, []);
+
+  // V420.24: Phase option toggle handler
+  const handlePhaseOptionToggle = useCallback((index: number, key: string) => {
+    engineCall('C2VM.TLE.CallUpdateCustomPhaseData', JSON.stringify({ index, key }));
+  }, []);
+
+  // V420.71: Link Phase Toggle
+  const handleToggleLinkPhase = useCallback((index: number) => {
+    if (useSequentialPhases) return;
+    if (index >= customPhases.length - 1) return;
+    engineCall('C2VM.TLE.CallUpdateCustomPhaseData', JSON.stringify({ index, key: 'LinkedWithNextPhase' }));
+  }, [useSequentialPhases, customPhases.length]);
+
+  // V420.27: Copy/Paste/Delete Handlers
+  const handleTogglePhaseSelect = useCallback((index: number, e: React.MouseEvent) => {
+    e.stopPropagation();
+    setSelectedPhases(prev => {
+      const next = new Set(prev);
+      if (next.has(index)) { next.delete(index); } else { next.add(index); }
+      return next;
+    });
+  }, []);
+
+  const handleSelectAllPhases = useCallback(() => {
+    if (selectedPhases.size === customPhaseCount) {
+      setSelectedPhases(new Set());
+    } else {
+      setSelectedPhases(new Set(customPhases.map((_, i) => i)));
+    }
+  }, [selectedPhases.size, customPhaseCount, customPhases]);
+
+  const handleCopyPhases = useCallback(() => {
+    if (selectedPhases.size === 0) return;
+    engineCall('C2VM.TLE.CallCopyPhases', JSON.stringify({ indices: Array.from(selectedPhases).sort((a, b) => a - b) }));
+  }, [selectedPhases]);
+
+  const handlePastePhases = useCallback(() => {
+    if (clipboardCount <= 0) return;
+    engineCall('C2VM.TLE.CallPastePhases', JSON.stringify({}));
+  }, [clipboardCount]);
+
+  const handleBulkDeleteClick = useCallback(() => {
+    if (selectedPhases.size === 0) return;
+    setShowBulkDeleteConfirm(true);
+  }, [selectedPhases.size]);
+
+  const handleBulkDeleteConfirm = useCallback(() => {
+    const indices = Array.from(selectedPhases).sort((a, b) => b - a);
+    engineCall('C2VM.TLE.CallDeletePhases', JSON.stringify({ indices }));
+    setSelectedPhases(new Set());
+    setShowBulkDeleteConfirm(false);
+  }, [selectedPhases]);
+
+  const handleBulkDeleteCancel = useCallback(() => {
+    setShowBulkDeleteConfirm(false);
+  }, []);
+
+  const allPhasesSelected = customPhaseCount > 0 && selectedPhases.size === customPhaseCount;
+  const somePhasesSelected = selectedPhases.size > 0 && selectedPhases.size < customPhaseCount;
+  const noPhasesSelected = selectedPhases.size === 0;
+
+  const handleEditPhase = useCallback((index: number) => {
+    const newIndex = activeEditingIndex === index ? -1 : index;
+    engineCall('C2VM.TLE.CallSetActiveCustomPhaseIndex', JSON.stringify({
+      key: 'ActiveEditingCustomPhaseIndex',
+      value: newIndex
+    }));
+    setDeleteConfirmIndex(-1);
+  }, [activeEditingIndex]);
+
+  const handleOptionToggle = (item: MainPanelItemCheckbox) => {
+    if (item.engineEventName) {
+      engineCall(item.engineEventName, JSON.stringify(item));
+    }
+  };
+
+  // V420.29: Phase Mode Toggle Handler
+  const handlePhaseModeChange = useCallback((useSequential: boolean) => {
+    if (isGreenWaveForced) return;
+    engineCall('C2VM.TLE.CallSetPhaseMode', JSON.stringify({
+      useSequentialPhases: useSequential
+    }));
+  }, [isGreenWaveForced]);
+
+  const handlePatternSelect = useCallback((value: string) => {
+    if (dropdownItem?.engineEventName) {
+      engineCall(dropdownItem.engineEventName, JSON.stringify({
+        key: dropdownItem.key,
+        value: value
+      }));
+    }
+  }, [dropdownItem]);
+
+  return (
+    <div style={S.panel}>
+      <div style={S.inner}>
+        {/* === HEADER === */}
+        <div style={S.header}>
+          <div style={S.headerLeft}>
+            <div style={S.headerIconBox}><TTEIcon /></div>
+            <div style={S.headerTitle}>{t('TrafficControl', 'Traffic Control')}</div>
+          </div>
+          <CloseButton onClick={handleClose}><CloseIcon /></CloseButton>
+        </div>
+
+        {/* === TAB BAR === */}
+        <div style={S.tabBar}>
+          <TabButton $active={activeTab === 'settings'} onClick={() => { setActiveTab('settings'); setDeleteConfirmIndex(-1); }}>
+            {t('TabSettings', 'Settings')}
+          </TabButton>
+          <TabButton $active={activeTab === 'statistics'} onClick={() => { setActiveTab('statistics'); setDeleteConfirmIndex(-1); }}>
+            {t('TabStatistics', 'Statistics')}
+          </TabButton>
+          <TabButton $active={activeTab === 'phases'} onClick={() => { setActiveTab('phases'); setDeleteConfirmIndex(-1); }}>
+            {t('TabPhases', 'Phases')}
+          </TabButton>
+        </div>
+
+        {/* === INFO BANNER (V420.66) === */}
+        {/* === INFO BANNER (V420.67) === */}
+        <div style={S.infoBanner}>
+          <Info style={S.infoBannerIcon} />
+          <div style={m(S.infoBannerText, {
+            fontSize: (hoveredInfo || t('InfoBannerDefault', 'Hover over info icons for detailed descriptions.')).length > 80 ? '11rem' : '13rem'
+          })}>
+            {hoveredInfo || t('InfoBannerDefault', 'Hover over info icons for detailed descriptions.')}
+          </div>
+        </div>
+
+        {/* === CONTENT === */}
+        <div style={S.content}>
+
+            {/* ======== TAB: SETTINGS ======== */}
+            {activeTab === 'settings' && trafficSummary && (
+              <>
+                {/* 1. STATS ROW */}
+                <div style={S.statsRow}>
+                  <StatBox $accentColor={ACCENT_BLUE}>
+                    <Car style={S.statIcon} />
+                    <div style={m(S.statValue, vphFontStyle)}>{vphDisplay}</div>
+                    <div style={S.statLabel}>{t('VPHShort', 'VPH')}</div>
+                  </StatBox>
+                  <StatBox $accentColor={ACCENT_ORANGE}>
+                    <Signpost style={S.statIcon} />
+                    <div style={S.statValue}>{trafficSummary.approaches}</div>
+                    <div style={S.statLabel}>{t('Approaches', 'Approaches')}</div>
+                  </StatBox>
+                  <StatBox $accentColor={ACCENT_PURPLE}>
+                    <SignIntersection style={S.statIcon} />
+                    <div style={S.statValue}>{trafficSummary.incomingLanes}</div>
+                    <div style={S.statLabel}>{t('LanesShort', 'Lanes')}</div>
+                  </StatBox>
+                </div>
+
+                {/* 2. PHASENMUSTER SEKTION */}
+                {dropdownItem && patternOptions.length > 0 && (
+                  <div style={S.patternSection}>
+                    <div style={S.sectionTitle}>{t('PhasePattern', 'Phase Pattern')}</div>
+                    <div style={S.patternGrid}>
+                      {standardPatterns.map((opt) => {
+                      const labelText = t(opt.label, opt.label);
+                      const fontSize = getPatternFontSize(labelText, standardPatterns.length);
+                      const tooltipKey = getPatternTooltipKey(opt.label);
+                      const tooltipText = t(tooltipKey, '');
+                      return (
+                        <PatternTile
+                          key={opt.value}
+                          $isActive={selectedPattern === opt.value}
+                          onClick={() => handlePatternSelect(opt.value)}
+                          style={{ flex: '1 1 0%', minWidth: 0 }}
+                        >
+                          {tooltipText && <TooltipInfoIcon tooltip={tooltipText} onHoverStart={handleInfoHover} onHoverEnd={handleInfoLeave} />}
+                          <span style={m(S.patternLabel, { fontSize }, selectedPattern === opt.value && S.patternLabelActive)}>
+                            {labelText}
+                          </span>
+                          {selectedPattern === opt.value && <div style={S.patternIndicator} />}
+                        </PatternTile>
+                      );
+                    })}
+                    </div>
+                    {customPhaseOption && (
+                      <div style={S.customPhaseWrapper}>
+                        <CustomPhaseButton
+                          $isActive={selectedPattern === customPhaseOption.value}
+                          onClick={() => handlePatternSelect(customPhaseOption.value)}
+                        >
+                          <div style={m(
+                            S.customPhaseIcon,
+                            selectedPattern === customPhaseOption.value && S.customPhaseIconActive
+                          )}>
+                            <Tune />
+                          </div>
+                          <div style={S.customPhaseContent}>
+                            <span style={m(
+                              S.customPhaseTitle,
+                              selectedPattern === customPhaseOption.value && S.customPhaseTitleActive
+                            )}>
+                              {t('CustomPhaseEditor', 'Edit Custom Phases')}
+                            </span>
+                            <span style={S.customPhaseSubtitle}>
+                              {t('CustomPhaseDesc', 'Full manual control')}
+                            </span>
+                          </div>
+                          {selectedPattern === customPhaseOption.value && (
+                            <div style={S.customPhaseInfoActive} />
+                          )}
+                          {selectedPattern === customPhaseOption.value && (
+                            <div style={S.patternIndicator} />
+                          )}
+                        </CustomPhaseButton>
+                      </div>
+                    )}
+                  </div>
+                )}
+
+                {/* V420.29: PHASEN-REIHENFOLGE SEKTION */}
+                {isCustomPhase && (
+                  <div style={S.patternSection}>
+                    <div style={S.sectionTitle}>{t('PhaseMode', 'Phase Mode')}</div>
+                    <div style={S.patternGrid}>
+                      <PatternTile
+                        $isActive={!useSequentialPhases}
+                        onClick={() => !isGreenWaveForced && handlePhaseModeChange(false)}
+                        style={m({ flex: '1 1 0%', minWidth: 0 }, isGreenWaveForced && { opacity: 0.5, cursor: 'not-allowed' })}
+                      >
+                        <TooltipInfoIcon tooltip={t('LegacyModeTooltip', 'Phases switch based on priority - waiting vehicles and pedestrians determine the next phase.')} onHoverStart={handleInfoHover} onHoverEnd={handleInfoLeave} />
+                        <span style={m(S.patternLabel, !useSequentialPhases && S.patternLabelActive)}>
+                          {t('PhaseModeStandard', 'Standard')}
+                        </span>
+                        {!useSequentialPhases && <div style={S.patternIndicator} />}
+                      </PatternTile>
+                      <PatternTile
+                        $isActive={useSequentialPhases}
+                        onClick={() => !isGreenWaveForced && handlePhaseModeChange(true)}
+                        style={m({ flex: '1 1 0%', minWidth: 0 }, isGreenWaveForced && { opacity: 0.5, cursor: 'not-allowed' })}
+                      >
+                        <TooltipInfoIcon tooltip={t('SequentialModeTooltip', 'Phases run in order: 1 > 2 > 3 > 4 > 1... Required for Green Wave.')} onHoverStart={handleInfoHover} onHoverEnd={handleInfoLeave} />
+                        <span style={m(S.patternLabel, useSequentialPhases && S.patternLabelActive)}>
+                          {t('PhaseModeSequential', 'Sequential')}
+                        </span>
+                        {useSequentialPhases && <div style={S.patternIndicator} />}
+                      </PatternTile>
+                    </div>
+                    {isGreenWaveForced && (
+                      <div style={{
+                        marginTop: '10rem',
+                        padding: '10rem 12rem',
+                        background: 'rgba(50, 180, 110, 0.12)',
+                        border: '1rem solid rgba(50, 180, 110, 0.3)',
+                        color: 'rgba(50, 180, 110, 1)',
+                        fontSize: '12rem',
+                        fontWeight: 500,
+                        display: 'flex',
+                        flexDirection: 'row' as const,
+                        alignItems: 'center'
+                      }}>
+                        <div style={{ width: '16rem', height: '16rem', marginRight: '10rem', flexShrink: 0 }}>
+                          <GreenWaveInfoIcon />
+                        </div>
+                        <span>{t('GreenWaveForcesSequential', 'Green Wave requires sequential mode')}</span>
+                      </div>
+                    )}
+                  </div>
+                )}
+
+                {/* 3. KREUZUNGSOPTIONEN */}
+                {checkboxItems.length > 0 && (
+                  <div style={S.optionsSection}>
+                    <div style={S.sectionTitle}>{t('Options', 'Options')}</div>
+                    <div style={S.optionsContainer}>
+                    <OptionsGrid>
+                      {checkboxItems.map((item, idx) => {
+                        const shortLabel = getOptionShortLabel(item.label, getString, locale);
+                        const optionFontSize = getOptionFontSize(shortLabel);
+                        return (
+                          <OptionTile
+                            key={idx}
+                            $isActive={item.isChecked}
+                            onClick={() => handleOptionToggle(item)}
+                          >
+                            <TooltipInfoIcon tooltip={t(item.label)} onHoverStart={handleInfoHover} onHoverEnd={handleInfoLeave} />
+                            <div style={m(S.optionIcon, item.isChecked && S.optionIconActive)}>
+                              {getOptionIcon(item.label)}
+                            </div>
+                            <span style={m(S.optionLabel, { fontSize: optionFontSize }, item.isChecked && S.optionLabelActive)}>
+                              {shortLabel}
+                            </span>
+                          </OptionTile>
+                        );
+                      })}
+                    </OptionsGrid>
+                    </div>
+                  </div>
+                )}
+
+                {/* 6. GRUENE WELLE BUTTON */}
+                {greenWaveBtn && (
+                  <GWButton
+                    $disabled={gwDisabled}
+                    onClick={() => !gwDisabled && onOpenGreenWave?.()}
+                  >
+                    <TooltipInfoIcon
+                      tooltip={gwDisabled
+                        ? t('GreenWaveDisabledTooltip', 'Only available with custom phases')
+                        : t('GreenWaveTooltip', 'Configure green wave')
+                      }
+                      onHoverStart={handleInfoHover}
+                      onHoverEnd={handleInfoLeave}
+                    />
+                    {t('GreenWaveButton', 'Green Wave')}
+                  </GWButton>
+                )}
+
+                {/* 7. SPEICHERN BUTTON */}
+                <SaveButton onClick={handleSave}>
+                  {t('Save', 'Save')}
+                </SaveButton>
+              </>
+            )}
+
+            {/* ======== TAB: STATISTICS ======== */}
+            {activeTab === 'statistics' && trafficSummary && (
+              <>
+            {/* V420.15: Current Phase Stats Card */}
+            <PhaseStatsCard>
+              <PhaseStatsHeader>
+                <PhaseStatsTitle>{t('CurrentPhase', 'Current Phase')}</PhaseStatsTitle>
+              </PhaseStatsHeader>
+
+              {hasPhaseData ? (
+                <>
+                  <PhaseStatsRow>
+                    <div style={S.phaseStatBoxLeft}>
+                      <div style={S.phaseStatBoxIcon}><ClockIcon /></div>
+                      <div style={m(S.phaseStatBoxValue, timerFontStyle)}>
+                        {timerText}
+                      </div>
+                      <div style={S.phaseStatBoxLabel}>{t('Timer', 'Timer')}</div>
+                    </div>
+                    <div style={S.phaseStatBox}>
+                      <div style={S.phaseStatBoxIcon}><LayersIcon /></div>
+                      <div style={m(S.phaseStatBoxValue, phaseFontStyle)}>
+                        {phaseText}
+                      </div>
+                      <div style={S.phaseStatBoxLabel}>{t('Phase', 'Phase')}</div>
+                    </div>
+                  </PhaseStatsRow>
+
+                  <PhaseStatTileRow>
+                    <PhaseStatTile>
+                      <PhaseStatTileValue>{phasePriority}</PhaseStatTileValue>
+                      <span style={m(S.phaseStatTileLabel, priorityLabelStyle)}>{priorityLabel}</span>
+                    </PhaseStatTile>
+                    <PhaseStatTile>
+                      <PhaseStatTileValue>{phaseTurnsSinceLastRun}</PhaseStatTileValue>
+                      <span style={m(S.phaseStatTileLabel, lastRunLabelStyle)}>{lastRunLabel}</span>
+                    </PhaseStatTile>
+                    <PhaseStatTile>
+                      <PhaseStatTileValue>{(Math.round(phaseCarFlow * 100) / 100).toFixed(2)}</PhaseStatTileValue>
+                      <span style={m(S.phaseStatTileLabel, carFlowLabelStyle)}>{carFlowLabel}</span>
+                    </PhaseStatTile>
+                    <PhaseStatTile>
+                      <PhaseStatTileValue>{(Math.round(phaseWeightedWaiting * 100) / 100).toFixed(2)}</PhaseStatTileValue>
+                      <span style={m(S.phaseStatTileLabel, weightedWaitingLabelStyle)}>{weightedWaitingLabel}</span>
+                    </PhaseStatTile>
+                  </PhaseStatTileRow>
+
+                </>
+              ) : (
+                <div style={S.chartDisabled}>
+                  <div style={S.chartDisabledText}>
+                    {t('ChartRequiresCustomPhase', 'Only available with custom phases')}
+                  </div>
+                </div>
+              )}
+            </PhaseStatsCard>
+
+                {/* Verkehrsfluss Card */}
+                <div style={S.card}>
+                  <div style={S.cardHeader}>
+                    <div style={S.cardTitle}>{t('TrafficFlow', 'Traffic Flow')}</div>
+                    <div style={m(S.flowBadge, getFlowBadgeStyle(flowStatus))}>
+                      {flowStatus === 'disabled' ? '--' : flowStatus.toUpperCase()}
+                    </div>
+                  </div>
+
+                  <div style={S.flowStatsRow}>
+                    <FlowStatBox $disabled={!isCustomPhase} $position="first">
+                      <TooltipInfoIcon tooltip={t('OnApproachTooltip', 'Vehicles on approach roads')} onHoverStart={handleInfoHover} onHoverEnd={handleInfoLeave} />
+                      <div style={m(S.flowStatIconWide, !isCustomPhase && S.flowStatIconWideDisabled)}>
+                        <CarQueueIcon />
+                      </div>
+                      <div style={m(S.flowStatValue, !isCustomPhase && S.flowStatValueDisabled)}>
+                        {isCustomPhase ? (trafficSummary.waitingVehicles ?? 0) : '--'}
+                      </div>
+                      <div style={m(S.flowStatLabel, waitingLabelStyle)}>{waitingLabel}</div>
+                    </FlowStatBox>
+                    <FlowStatBox $disabled={!isCustomPhase} $position="middle">
+                      <TooltipInfoIcon tooltip={t('PeakHourTooltip', 'Hour with highest throughput (24h)')} onHoverStart={handleInfoHover} onHoverEnd={handleInfoLeave} />
+                      <Clock style={m(S.flowStatIcon, !isCustomPhase && S.flowStatIconDisabled)} />
+                      <div style={m(S.flowStatValue, !isCustomPhase && S.flowStatValueDisabled)}>
+                        {isCustomPhase ? peakHourLabel : '--:--'}
+                      </div>
+                      <div style={m(S.flowStatLabel, peakLabelStyle)}>{peakLabel}</div>
+                    </FlowStatBox>
+                    <FlowStatBox $disabled={!isCustomPhase} $position="middle">
+                      <TooltipInfoIcon tooltip={t('MaxVPHTooltip', 'Maximum throughput in 24h')} onHoverStart={handleInfoHover} onHoverEnd={handleInfoLeave} />
+                      <Car style={m(S.flowStatIcon, !isCustomPhase && S.flowStatIconDisabled)} />
+                      <div style={m(S.flowStatValue, !isCustomPhase && S.flowStatValueDisabled)}>
+                        {isCustomPhase && maxVPH > 0 ? Math.round(maxVPH).toLocaleString() : '--'}
+                      </div>
+                      <div style={m(S.flowStatLabel, maxVphLabelStyle)}>{maxVphLabel}</div>
+                    </FlowStatBox>
+                    <FlowStatBox $disabled={!isCustomPhase} $position="last">
+                      <TooltipInfoIcon tooltip={t('OccupiedLanesTooltip', 'Occupied / Total incoming lanes')} onHoverStart={handleInfoHover} onHoverEnd={handleInfoLeave} />
+                      <div style={S.laneBarContainer}>
+                        <LaneBar
+                          occupied={isCustomPhase ? trafficSummary.occupiedLanes : 0}
+                          total={trafficSummary.incomingLanes}
+                          disabled={!isCustomPhase}
+                        />
+                      </div>
+                      <div style={m(S.flowStatValue, !isCustomPhase && S.flowStatValueDisabled)}>
+                        {isCustomPhase ? `${trafficSummary.occupiedLanes}/${trafficSummary.incomingLanes}` : '--'}
+                      </div>
+                      <div style={m(S.flowStatLabel, occupiedLabelStyle)}>{occupiedLabel}</div>
+                    </FlowStatBox>
+                  </div>
+
+                  <FlowIndicator $status={flowStatus === 'disabled' ? 'low' : flowStatus}>
+                    <FlowDot $status={flowStatus} />
+                    <span>{flowStatus === 'disabled' ? t('NoData', 'No Data') : getFlowLabel(flowStatus, t)}</span>
+                  </FlowIndicator>
+                </div>
+
+                {/* 24h Activity Chart — Sparkline */}
+                <div style={S.card}>
+                  <div style={S.cardHeader}>
+                    <div style={S.cardTitle}>{t('Activity24h', '24h Activity')}</div>
+                  </div>
+
+                  {isCustomPhase && historyData.length > 0 ? (
+                    <SparklineSection>
+                      <SparklineRow>
+                        <SparklineYAxis>
+                          <span>{Math.round(maxVPH)}</span>
+                          <span>0</span>
+                        </SparklineYAxis>
+                        <SparklineWrap>
+                          <Sparkline
+                            data={historyData}
+                            color={WERDER_GREEN_LIGHT}
+                            gradientId="traffic_24h_spark"
+                            maxValue={maxVPH > 0 ? maxVPH : 1}
+                            liveValue={currentVPH}
+                          />
+                        </SparklineWrap>
+                      </SparklineRow>
+                      <SparklineLabels>
+                        <span>-24h</span>
+                        <span>-12h</span>
+                        <span>{t('Now', 'Now')}</span>
+                      </SparklineLabels>
+                    </SparklineSection>
+                  ) : (
+                    <div style={S.chartDisabled}>
+                      <div style={S.chartDisabledText}>
+                        {t('ChartRequiresCustomPhase', 'Only available with custom phases')}
+                      </div>
+                    </div>
+                  )}
+                </div>
+              </>
+            )}
+
+            {/* ======== TAB: PHASES ======== */}
+            {activeTab === 'phases' && (
+              <>
+                {/* V420.27.3: Hilfetext immer sichtbar, ueber dem Editor */}
+                {isCustomPhase && (
+                  <LaneAssignmentHint style={{ marginBottom: '12rem' }}>
+                    <Tune style={{ width: '14rem', height: '14rem', marginRight: '8rem' }} />
+                    {t('PhasesHelpText', 'Select a phase and click the direction arrows to assign lanes.')}
+                  </LaneAssignmentHint>
+                )}
+
+              <div style={S.card}>
+                <div style={S.cardTitle}>{t('PhasesEditor', 'Phases Editor')}</div>
+
+                {/* V420.27: Copy/Paste Toolbar */}
+                {isCustomPhase && customPhases.length > 0 && (
+                  <PhaseToolbar>
+                    <ToolbarCheckbox $checked={allPhasesSelected} $indeterminate={somePhasesSelected} onClick={handleSelectAllPhases}>
+                      {allPhasesSelected && <CheckmarkIcon />}
+                      {somePhasesSelected && <MinusIcon />}
+                    </ToolbarCheckbox>
+                    <ToolbarLabel>
+                      {selectedPhases.size > 0
+                        ? t('PhasesSelected', '{0} selected').replace('{0}', String(selectedPhases.size))
+                        : t('SelectPhases', 'Select phases')}
+                    </ToolbarLabel>
+                    <ToolbarSeparator />
+                    <Tooltip position="bottom" tooltip={t('CopyPhasesTooltip', 'Copy selected phases')}>
+                      <ToolbarButton $disabled={noPhasesSelected} onClick={handleCopyPhases}>
+                        <CopyIcon />
+                      </ToolbarButton>
+                    </Tooltip>
+                    <Tooltip position="bottom" tooltip={t('PastePhasesTooltip', 'Paste phases')}>
+                      <ToolbarButton $disabled={clipboardCount <= 0} onClick={handlePastePhases}>
+                        <PasteIcon />
+                      </ToolbarButton>
+                    </Tooltip>
+                    <Tooltip position="bottom" tooltip={t('DeleteSelectedPhasesTooltip', 'Delete selected phases')}>
+                      <ToolbarButton $disabled={noPhasesSelected} $danger onClick={handleBulkDeleteClick}>
+                        <Delete style={{ width: '16rem', height: '16rem' }} />
+                      </ToolbarButton>
+                    </Tooltip>
+                    {clipboardCount > 0 && (
+                      <ClipboardBadge>
+                        {t('ClipboardCount', '{0} in clipboard').replace('{0}', String(clipboardCount))}
+                      </ClipboardBadge>
+                    )}
+                  </PhaseToolbar>
+                )}
+
+                {/* V420.27.3: Trenner nach Toolbar */}
+                {isCustomPhase && customPhases.length > 0 && (
+                  <ToolbarDivider />
+                )}
+
+                {!isCustomPhase && (
+                  <NoPhaseHint>
+                    {t('PhasesRequireCustomPhase', 'Phase editor only available with custom phases')}
+                  </NoPhaseHint>
+                )}
+
+                {isCustomPhase && customPhases.length === 0 && (
+                  <NoPhaseHint>
+                    {t('NoPhasesYet', 'No phases defined yet')}
+                  </NoPhaseHint>
+                )}
+
+                {isCustomPhase && customPhases.map((phase, idx) => {
+                  const isActive = phase.currentSignalGroup === idx + 1;
+                  const isEditing = activeEditingIndex === idx;
+                  const isExpanded = isEditing;
+                  const effectiveTarget = Math.min(Math.max(phase.targetDuration, phase.minimumDuration), phase.maximumDuration);
+
+                  return (
+                    <PhaseCard
+                      key={idx}
+                      $isActive={isActive}
+                      $isEditing={isEditing}
+                      onClick={() => handleEditPhase(idx)}
+                    >
+                      <PhaseHeader>
+                        <PhaseCheckbox
+                          $checked={selectedPhases.has(idx)}
+                          onClick={(e) => handleTogglePhaseSelect(idx, e)}
+                        >
+                          {selectedPhases.has(idx) && <CheckmarkIcon />}
+                        </PhaseCheckbox>
+                        <PhaseTitle $isActive={isActive}>
+                          {t('Phase', 'Phase')} #{idx + 1}
+                        </PhaseTitle>
+                        {isActive ? (
+                          <TimerBadgeActive>{timerData.phaseTimers?.[idx] ?? 0}s / {Math.round(effectiveTarget)}s</TimerBadgeActive>
+                        ) : (
+                          <TimerBadge>-- / {Math.round(effectiveTarget)}s</TimerBadge>
+                        )}
+                      </PhaseHeader>
+
+                      {isExpanded && (
+                        <>
+                          <PhaseStats>
+                            <PhaseStat>
+                              <PhaseStatValue>{phase.priority}</PhaseStatValue>
+                              <PhaseStatLabel>{t('PriorityShort', 'Prio')}</PhaseStatLabel>
+                            </PhaseStat>
+                            <PhaseStatDivider />
+                            <PhaseStat>
+                              <PhaseStatValue>{phase.turnsSinceLastRun}</PhaseStatValue>
+                              <PhaseStatLabel>{t('SkippedShort', 'Skip')}</PhaseStatLabel>
+                            </PhaseStat>
+                            <PhaseStatDivider />
+                            <PhaseStat>
+                              <PhaseStatValue>{phase.carFlow.toFixed(1)}</PhaseStatValue>
+                              <PhaseStatLabel>{t('FlowShort', 'Flow')}</PhaseStatLabel>
+                            </PhaseStat>
+                            <PhaseStatDivider />
+                            <PhaseStat>
+                              <PhaseStatValue>{phase.carLaneOccupied}</PhaseStatValue>
+                              <PhaseStatLabel>{t('OccupiedShort', 'Lanes\nOcc.')}</PhaseStatLabel>
+                            </PhaseStat>
+                          </PhaseStats>
+
+                          {/* V420.24: OPTIONS */}
+                          <PhaseControlsSection onClick={e => e.stopPropagation()}>
+                            <PhaseControlsTitle>{t('Options', 'Options')}</PhaseControlsTitle>
+
+                            <PhaseCheckboxRow onClick={() => handlePhaseOptionToggle(idx, 'PrioritiseTrack')}>
+                              <PhaseCheckboxBox $checked={phase.prioritiseTrack}>
+                                {phase.prioritiseTrack && <PhaseCheckboxCheck />}
+                              </PhaseCheckboxBox>
+                              <PhaseCheckboxLabel>{t('PrioritiseTrack', 'Prioritize Vehicles')}</PhaseCheckboxLabel>
+                            </PhaseCheckboxRow>
+
+                            <PhaseCheckboxRow onClick={() => handlePhaseOptionToggle(idx, 'PrioritisePublicCar')}>
+                              <PhaseCheckboxBox $checked={phase.prioritisePublicCar}>
+                                {phase.prioritisePublicCar && <PhaseCheckboxCheck />}
+                              </PhaseCheckboxBox>
+                              <PhaseCheckboxLabel>{t('PrioritisePublicCar', 'Prioritize Public Transit')}</PhaseCheckboxLabel>
+                            </PhaseCheckboxRow>
+
+                            <PhaseCheckboxRow onClick={() => handlePhaseOptionToggle(idx, 'PrioritisePedestrian')}>
+                              <PhaseCheckboxBox $checked={phase.prioritisePedestrian}>
+                                {phase.prioritisePedestrian && <PhaseCheckboxCheck />}
+                              </PhaseCheckboxBox>
+                              <PhaseCheckboxLabel>{t('PrioritisePedestrian', 'Prioritize Pedestrians')}</PhaseCheckboxLabel>
+                            </PhaseCheckboxRow>
+                          </PhaseControlsSection>
+
+                          {/* V420.24: ADJUSTMENTS */}
+                          <PhaseControlsSection onClick={e => e.stopPropagation()}>
+                            <PhaseControlsTitle>{t('Adjustments', 'Adjustments')}</PhaseControlsTitle>
+
+                            {/* V420.57b: Min/Max haben KEIN greenWaveAffected - diese werden nicht ersetzt */}
+                            <PhaseSlider index={idx} label="MinimumDuration" value={phase.minimumDuration} min={0} max={30} step={1} keyName="MinimumDuration" suffix="s" tooltip={t('MinimumDurationTooltip', '')} onChange={handlePhaseParameterChange} t={t} onInfoHover={handleInfoHover} onInfoLeave={handleInfoLeave} />
+                            <PhaseSlider index={idx} label="MaximumDuration" value={phase.maximumDuration} min={5} max={300} step={5} keyName="MaximumDuration" suffix="s" tooltip={t('MaximumDurationTooltip', '')} onChange={handlePhaseParameterChange} t={t} onInfoHover={handleInfoHover} onInfoLeave={handleInfoLeave} />
+                            {/* V420.57b: Diese 3 Slider werden von GreenWave überschrieben */}
+                            <PhaseSlider index={idx} label="TargetDurationMultiplier" value={phase.targetDurationMultiplier} min={0.1} max={10} step={0.1} keyName="TargetDurationMultiplier" suffix="x" tooltip={t('TargetDurationMultiplierTooltip', '')} onChange={handlePhaseParameterChange} t={t} isGreenWaveForced={isGreenWaveForced} greenWaveAffected={true} onInfoHover={handleInfoHover} onInfoLeave={handleInfoLeave} />
+                            <PhaseSlider index={idx} label="LaneOccupiedMultiplier" value={phase.laneOccupiedMultiplier} min={0.1} max={10} step={0.1} keyName="LaneOccupiedMultiplier" suffix="x" tooltip={t('LaneOccupiedMultiplierTooltip', '')} onChange={handlePhaseParameterChange} t={t} isGreenWaveForced={isGreenWaveForced} greenWaveAffected={true} onInfoHover={handleInfoHover} onInfoLeave={handleInfoLeave} />
+                            <PhaseSlider index={idx} label="IntervalExponent" value={phase.intervalExponent} min={0.1} max={10} step={0.1} keyName="IntervalExponent" suffix="" tooltip={t('IntervalExponentTooltip', '')} onChange={handlePhaseParameterChange} t={t} isGreenWaveForced={isGreenWaveForced} greenWaveAffected={true} onInfoHover={handleInfoHover} onInfoLeave={handleInfoLeave} />
+                          </PhaseControlsSection>
+
+                          <PhaseActions onClick={e => e.stopPropagation()}>
+                            <ActionButton
+                              $disabled={idx === 0}
+                              onClick={() => handleSwapPhase(idx, idx - 1)}
+                            >
+                              <ChevronUp style={{ width: '14rem', height: '14rem' }} />
+                            </ActionButton>
+                            <ActionButton
+                              $disabled={idx >= customPhases.length - 1}
+                              onClick={() => handleSwapPhase(idx, idx + 1)}
+                            >
+                              <ChevronDown style={{ width: '14rem', height: '14rem' }} />
+                            </ActionButton>
+                            <div style={{ flex: '1 1 0%' }} />
+                            <ActionButton
+                              $danger
+                              onClick={() => setDeleteConfirmIndex(idx)}
+                            >
+                              <Delete style={{ width: '14rem', height: '14rem' }} />
+                            </ActionButton>
+                          </PhaseActions>
+
+                          {deleteConfirmIndex === idx && (
+                            <DeleteConfirmRow onClick={e => e.stopPropagation()}>
+                              <DeleteConfirmText>{t('DeletePhaseConfirmShort', 'Delete phase?')}</DeleteConfirmText>
+                              <DeleteConfirmButton onClick={() => setDeleteConfirmIndex(-1)}>
+                                {t('Cancel', 'Cancel')}
+                              </DeleteConfirmButton>
+                              <DeleteConfirmButton $danger onClick={() => handleRemovePhase(idx)}>
+                                {t('Delete', 'Delete')}
+                              </DeleteConfirmButton>
+                            </DeleteConfirmRow>
+                          )}
+                        </>
+                      )}
+                      {/* V420.71: Link Phase Icon (nicht für letzte Phase) */}
+                      {idx < customPhases.length - 1 && (
+                        <PhaseLinkIcon
+                          $linked={phase.linkedWithNextPhase}
+                          $disabled={useSequentialPhases}
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            handleToggleLinkPhase(idx);
+                          }}
+                          onMouseEnter={() => {
+                            const text = useSequentialPhases
+                              ? t('LinkPhaseDisabledTooltip', 'Phase linking only works in Standard mode')
+                              : (phase.linkedWithNextPhase
+                                  ? t('UnlinkPhaseTooltip', 'Unlink from next phase')
+                                  : t('LinkPhaseTooltip', 'Link with next phase'));
+                            handleInfoHover(text);
+                          }}
+                          onMouseLeave={handleInfoLeave}
+                        >
+                          {phase.linkedWithNextPhase
+                            ? <LinkVariantOff style={{ width: '14rem', height: '14rem' }} />
+                            : <LinkVariant style={{ width: '14rem', height: '14rem' }} />
+                          }
+                        </PhaseLinkIcon>
+                      )}
+                    </PhaseCard>
+                  );
+                })}
+
+                {isCustomPhase && (
+                  <AddPhaseButton onClick={handleAddPhase}>
+                    <span style={{ fontSize: '16rem', fontWeight: 700, marginRight: '6rem' }}>+</span>
+                    {t('AddPhase', 'Add Phase')}
+                  </AddPhaseButton>
+                )}
+              </div>
+              </>
+            )}
+
+          </div>
+      </div>
+
+      {showBulkDeleteConfirm && (
+        <BulkDeleteOverlay onClick={handleBulkDeleteCancel}>
+          <BulkDeleteDialog onClick={(e) => e.stopPropagation()}>
+            <BulkDeleteTitle>
+              <WarningIcon />
+              <span style={{ marginLeft: '8rem' }}>{t('DeletePhaseConfirmTitle', 'Delete phases?')}</span>
+            </BulkDeleteTitle>
+            <BulkDeleteMessage>
+              {t('DeletePhaseConfirmMessage', '{0} phase(s) will be permanently removed.').replace('{0}', String(selectedPhases.size))}
+            </BulkDeleteMessage>
+            <BulkDeleteButtons>
+              <BulkDeleteBtn onClick={handleBulkDeleteCancel}>
+                {t('CancelButton', 'Cancel')}
+              </BulkDeleteBtn>
+              <BulkDeleteBtn $danger onClick={handleBulkDeleteConfirm}>
+                {t('DeletePhaseConfirmButton', 'Delete')}
+              </BulkDeleteBtn>
+            </BulkDeleteButtons>
+          </BulkDeleteDialog>
+        </BulkDeleteOverlay>
+      )}
+    </div>
+  );
+}

@@ -15,6 +15,13 @@ public partial class UISystem : UISystemBase
     {
         if (m_SelectedEntity != Entity.Null)
         {
+            // V402.3.1 RS-C3: Guard gegen geloeschte Entity
+            if (!EntityManager.Exists(m_SelectedEntity))
+            {
+                m_SelectedEntity = Entity.Null;
+                return;
+            }
+
             m_RenderSystem.ClearLineMesh();
             if (EntityManager.TryGetBuffer<SubLane>(m_SelectedEntity, true, out var subLaneBuffer))
             {

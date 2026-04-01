@@ -40,7 +40,8 @@ public struct SubLaneGroupMask : IBufferElementData, ISerializable, IJsonWritabl
     public void Deserialize<TReader>(TReader reader) where TReader : IReader
     {
         reader.Read(out m_SchemaVersion);
-        reader.Read(out m_SubLane);
+        reader.Read(out Entity _);    // V420.90: Entity wegwerfen - wird via Position wiederhergestellt
+        m_SubLane = Entity.Null;      // V420.90: Entity-Referenzen sind nicht stabil über Reloads
         reader.Read(out float3 subLanePosition);
         reader.Read(out uint options);
         reader.Read(out m_Car);

@@ -1,25 +1,38 @@
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 
 import engine from "cohtml/cohtml";
 import { bindValue, useValue } from "cs2/api";
 
 import { CityConfigurationContext, defaultCityConfiguration, LocaleContext } from "./context";
+import { TooltipProvider } from "./tooltip-context";
 import { defaultLocale } from "./localisations";
 
 import MainPanel from "./components/main-panel";
 import CustomPhaseTool from "./components/custom-phase-tool";
 
+// V396 M4: Module-level bindings (called once, not per render)
+const locale$ = bindValue<string>("C2VM.TLE", "GetLocale", "{}");
+const cityConfig$ = bindValue<string>("C2VM.TLE", "GetCityConfiguration", JSON.stringify(defaultCityConfiguration));
+
 export default function App() {
   const [locale, setLocale] = useState(defaultLocale);
 
-  const localeValue = useValue(bindValue("C2VM.TLE", "GetLocale", "{}"));
-  const newLocale = JSON.parse(localeValue);
+  const localeValue = useValue(locale$);
+  // V396 M5: Memoize JSON.parse to avoid parsing on every render
+  const newLocale = useMemo(() => {
+    try { return JSON.parse(localeValue || '{}'); }
+    catch { return {}; }
+  }, [localeValue]);
+
   if (newLocale.locale && newLocale.locale != locale) {
     setLocale(newLocale.locale);
   }
 
-  const cityConfigurationJson = useValue(bindValue("C2VM.TLE", "GetCityConfiguration", JSON.stringify(defaultCityConfiguration)));
-  const cityConfiguration = JSON.parse(cityConfigurationJson);
+  const cityConfigurationJson = useValue(cityConfig$);
+  const cityConfiguration = useMemo(() => {
+    try { return JSON.parse(cityConfigurationJson || '{}'); }
+    catch { return defaultCityConfiguration; }
+  }, [cityConfigurationJson]);
 
   useEffect(() => {
     const keyDownHandler = (event: KeyboardEvent) => {
@@ -32,11 +45,13 @@ export default function App() {
   }, []);
 
   return (
-    <CityConfigurationContext.Provider value={cityConfiguration}>
-      <LocaleContext.Provider value={locale}>
-        <MainPanel />
-        <CustomPhaseTool />
-      </LocaleContext.Provider>
-    </CityConfigurationContext.Provider>
+    <TooltipProvider>
+      <CityConfigurationContext.Provider value={cityConfiguration}>
+        <LocaleContext.Provider value={locale}>
+          <MainPanel />
+          <CustomPhaseTool />
+        </LocaleContext.Provider>
+      </CityConfigurationContext.Provider>
+    </TooltipProvider>
   );
 }

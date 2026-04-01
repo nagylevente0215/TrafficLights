@@ -12,12 +12,10 @@ const IconButtonContainer = styled.div<{ disabled?: boolean }>`
   border-radius: 0.25em;
   cursor: ${props => props.disabled ? "not-allowed" : "pointer"};
   opacity: ${props => props.disabled ? 0.35 : 1};
-  transition: all 0.15s ease;
   position: relative;
   
   &:hover {
-    background: ${props => props.disabled ? "transparent" : "rgba(255, 255, 255, 0.1)"};
-    filter: ${props => props.disabled ? "none" : "brightness(1.2)"};
+    background: ${props => props.disabled ? "transparent" : "rgba(255, 255, 255, 0.15)"};
   }
   
   &:active {

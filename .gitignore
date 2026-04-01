@@ -26,16 +26,14 @@ dist/
 # Logs
 *.log
 
-# Paradox Publishing - WICHTIG! NIEMALS COMMITTEN!
+# === SECURITY - NEVER COMMIT! ===
 **/PublishConfiguration.xml
 **/publish_token*
 **/*secret*
 **/*credential*
-
-# OS generated
-.DS_Store
-Thumbs.db
-desktop.ini
+**/*password*
+**/*.pfx
+**/*.key
 
 # Backup files
 *.backup
@@ -43,11 +41,16 @@ desktop.ini
 *.bak
 *.orig
 
+# OS generated
+.DS_Store
+Thumbs.db
+desktop.ini
+
 # IDE
 .idea/
 *.swp
 *.swo
 
-# Local config that might contain paths
+# Local config
 *.local
 *.local.*

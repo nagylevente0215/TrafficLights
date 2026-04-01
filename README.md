@@ -1,8 +1,19 @@
 ﻿# Traffic Tool Essentials
 
-A comprehensive traffic light management mod for Cities: Skylines II.
+A comprehensive traffic management mod for Cities: Skylines II.
+
+## Version 3.0.0 "Snowdrop"
+
+Major update with complete frontend redesign, new Traffic Control Center, and Green Wave system overhaul!
 
 ## Features
+
+### Traffic Control Center (NEW!)
+- City-wide traffic overview dashboard
+- Vehicle statistics: cars, trucks, cargo, bicycles, service vehicles
+- Trend graphs with sparkline visualizations
+- Transit Operations with per-line statistics
+- Depot Zones for custom transit line assignments
 
 ### Phase Editor
 - Create custom traffic light phases for any intersection
@@ -12,21 +23,20 @@ A comprehensive traffic light management mod for Cities: Skylines II.
 - Copy and Paste - Transfer phases between intersections
 
 ### Green Wave
-- Group multiple intersections for synchronized timing
-- Set custom offsets between intersections
-- Real-time sync status display in Dashboard
-- Automatic re-synchronization when timing drifts
+- Synchronize multiple intersections along a corridor
+- Per-intersection offset configuration
+- Real-time Dashboard with sync status
+- Completely rewritten for stability in v3.0.0
 
 ### Traffic Overview
-- 24-hour traffic history as sparkline graph
+- 24-hour traffic history graphs
 - Real vehicle counting
 - Peak Hour and Max VPH display
-- Waiting vehicles counter
-- Persistent data across save games
+- Persistent data across saves
 
 ### Manual Control
-- Take direct control of any traffic light
-- Configurable hotkeys for quick access
+- Direct control of any traffic light
+- Configurable hotkeys
 
 ## Installation
 
@@ -57,3 +67,4 @@ Subscribe on [Paradox Mods](https://mods.paradoxplaza.com/mods/125342/Windows)
 
 - [Paradox Mods](https://mods.paradoxplaza.com/mods/125342/Windows)
 - [Forum](https://forum.paradoxplaza.com/forum/threads/traffic-tool-essentials.1878676/)
+- [Buy Me a Coffee](https://buymeacoffee.com/zessons)

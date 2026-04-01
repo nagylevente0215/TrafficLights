@@ -11,7 +11,7 @@ export default function Copy(props: IconProps) {
       xmlns="http://www.w3.org/2000/svg"
       viewBox="0 0 24 24"
       style={{
-        fill: "currentColor",
+        fill: "rgba(255, 255, 255, 0.9)",
         width: "1em",
         height: "1em",
         ...props.style

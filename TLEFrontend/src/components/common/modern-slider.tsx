@@ -57,7 +57,7 @@ const InfoIcon = styled.span`
 
 const ValueDisplay = styled.div`
   display: flex;
-  align-items: baseline;
+  align-items: flex-end;
   gap: 4rem;
   font-size: ${subMenuTokens.typography.fontLG};
   color: ${subMenuTokens.colors.accentPrimary};

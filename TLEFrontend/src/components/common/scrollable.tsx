@@ -19,11 +19,10 @@ const ScrollbarTrack = styled.div`
 const ScrollbarThumb = styled.div<{active: boolean}>`
   position: relative;
   width: 0.2em;
-  background-color: rgba(var(--scrollbarColor), 0.6);
+  background-color: ${props => props.active ? "rgba(var(--scrollbarColor), 0.85)" : "rgba(var(--scrollbarColor), 0.6)"};
   border-radius: 2rem;
-  filter: ${props => props.active ? "brightness(1.2) contrast(1.2)" : "none"};
   &:hover {
-    filter: brightness(1.2) contrast(1.2);
+    background-color: rgba(var(--scrollbarColor), 0.85);
   }
 `;
 

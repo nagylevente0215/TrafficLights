@@ -215,12 +215,15 @@ const GreenWaveForcedHint = styled.div`
   font-style: italic;
 `;
 
+// V402.3.1 FE-C2: bindValue() auf Module-Ebene — verhindert Memory Leak durch neue Subscription pro Render
+const mainPanel$ = bindValue<string>("C2VM.TLE", "GetMainPanel", "{}");
+
 // === MAIN COMPONENT ===
 export default function SyncSection({ onOpenPanel, isPanelOpen = false }: SyncSectionProps) {
   const locale = useContext(LocaleContext);
-  
+
   // Get data from backend
-  const mainPanelJson = useValue(bindValue<string>("C2VM.TLE", "GetMainPanel", "{}"));
+  const mainPanelJson = useValue(mainPanel$);
   
   // Parse data
   const { syncSettings, syncGroups } = useMemo<MainPanelData>(() => {

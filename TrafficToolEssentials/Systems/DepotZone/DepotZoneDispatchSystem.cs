@@ -1,0 +1,2218 @@
+using System;
+using C2VM.TrafficToolEssentials.Components;
+using C2VM.TrafficToolEssentials.Systems.Transit;
+using Colossal.Mathematics;
+using Game;
+using Game.Buildings;
+using Game.Common;
+using Game.Net;
+using Game.Pathfind;
+using Game.Prefabs;
+using Game.Routes;
+using Game.Simulation;
+using Game.Tools;
+using Game.Vehicles;
+using Unity.Collections;
+using Unity.Entities;
+using Unity.Mathematics;
+
+namespace C2VM.TrafficToolEssentials.Systems.DepotZone;
+
+/// <summary>
+/// V401.11: Eigenes Dispatch-System für Zone-restricted Lines.
+///
+/// FIXES:
+/// - V401.1: Initial implementation
+/// - V401.2: Timing fix (EntityManager statt ECB), Heisenbug fix (Lookup refresh)
+/// - V401.3: Depot Query fix (Exclude Owner), Multi-Line-Same-Depot fix,
+///           Entity validity check, Priority calculation
+/// - V401.4: EnqueuePathfinding error handling (revert on failure)
+/// - V401.5: Debug logging for first ingame test
+/// - V401.8: Blocking requests - block native system even without depot
+/// - V401.9: Edge case hardening, self-healing, performance (depot check interval)
+/// - V401.10: Cached depot (PendingActivation), single queue, MAX_BLOCKING_REQUESTS
+/// - V401.11: Save/Load lifecycle, depot collision check, zone cache force refresh, feature toggle
+/// - V401.12: System null-checks, RenderSystem guards (ToolSystem + OverlaySystem)
+/// - V401.13: Single depot array per frame, reuse NativeHashSet in ProcessBlockingRequests
+/// - V401.14: Zone-depot cache integration (300x faster depot lookup)
+/// - V401.15: Deferred entity destruction (Heisenbug fix), SetZoneActive cache invalidation
+/// - V401.16: Complete deferred destruction (Phase C + ApplyDispatches)
+/// - V401.17: Robust fixes (timeout renews, per-line toggle check, zone reassignment check)
+/// - V401.18: Infinite loop fix (check limit in Collect), zone boundary validation in Phase C
+/// - V401.19: Deferred renewal (NativeHashMap foreach fix)
+/// - V401.20: Phase D staleness fix (RefreshAllLookups after destruction)
+/// - V401.31: CRITICAL FIX - System ordering changed to UpdateAfter(TransportDepotAISystem)
+///            Protection now works because requests exist when we check them!
+/// - V401.32: Performance - Deferred destruction in ProtectZoneDepots, ProtectZoneLines,
+///            and ApplyDispatches (Collect→Clean→Destroy, no per-iteration lookup refresh)
+/// - V401.32b: CRITICAL FIX - RefreshAllLookups between ProtectZoneDepots and ProtectZoneLines
+///             (batch destroy made lookups stale for second protection function)
+/// - V401.33: Audit fixes — unrestricted lines allowed on zone-depots, Phase C reversed request
+///            handling, event-based zone cache invalidation (replaces force-refresh workaround)
+/// - V401.34: FindDepotInZoneFallback — full takeover logic (reversed requests, zone-line priority)
+///            consistent with cached path behavior
+/// - V401.35: Code quality — Exclude Temp/Deleted on zone query, conditional ProtectZoneLines
+///            refresh, Exists() in BuildDepotToZoneLookup
+/// - V401.36: CRITICAL FIX — Zone-Depots exklusiv für Zone-Lines (unrestricted blocked),
+///            Cached Path IsRestrictionActive check (consistent with Fallback path)
+/// - V401.37: ARCHITECTURAL FIX — Filter ServiceDispatch buffer instead of m_TargetRequest.
+///            Runs AFTER TransportVehicleDispatchSystem when m_Route is the actual Line.
+///            Prevents zone-depots from spawning vehicles for non-zone-lines.
+/// - V401.38: Edge case fixes — ApplyDispatches ServiceDispatch cleanup,
+///            ProtectZoneLines buffer scan for multi-dispatch scenarios.
+/// - V401.39: CRITICAL FIX — ECB migration for entity destruction.
+///            EntityManager.DestroyEntity conflicts with other systems' pending ECB commands.
+///            All destruction now deferred to EndFrameBarrier for correct ordering.
+/// - V401.40: ARCHITECTURAL FIX — Request Redirect statt Request Destroy.
+///            FilterServiceDispatches + ProtectZoneLines leiten Requests in die Blocking Queue um
+///            statt sie zu zerstören. Verhindert Endlosschleife durch natives System.
+///            ZoneId=-1 Konvention für "unrestricted line, needs non-zone depot".
+///            FindNonZoneDepot() als Gegenstück zu FindDepotInZone().
+/// - V401.41: Performance — Removed verbose per-frame logging.
+///            RequireVehicles check in Phase A (early cleanup of disabled lines).
+/// - V401.43: AllowUnrestrictedLines support.
+///            m_DepotsAllowingUnrestricted tracks zone-depots that allow
+///            unrestricted lines. Three critical code locations updated:
+///            1. FilterServiceDispatches: Don't filter unrestricted lines from open zones
+///            2. ProcessBlockingRequests: Allow activation to open zone-depots
+///            3. FindNonZoneDepot: Include open zone-depots in search
+///            Zone-stealing is still prevented: assigned lines can't use other zones!
+/// - V401.44: Stale cache fix — clear m_DepotToZoneId and m_DepotsAllowingUnrestricted
+///            when all zones are deleted. Prevents unrestricted lines from being
+///            incorrectly blocked by depots that were in now-deleted zones.
+/// </summary>
+[UpdateInGroup(typeof(SimulationSystemGroup))]
+[UpdateAfter(typeof(TransportVehicleDispatchSystem))]  // V401.37: AFTER pathfinding + dispatch!
+public partial class DepotZoneDispatchSystem : GameSystemBase
+{
+    // ═══════════════════════════════════════════════════════════════
+    // SYSTEM REFERENCES
+    // ═══════════════════════════════════════════════════════════════
+
+    private PathfindSetupSystem m_PathfindSetupSystem;
+    private DepotZoneSystem m_DepotZoneSystem;
+    private SimulationSystem m_SimulationSystem;
+    private TransitOperationsSystem m_TransitOperationsSystem;  // V401.11: Feature toggle
+    private EndFrameBarrier m_EndFrameBarrier;  // V401.39: For deferred entity destruction via ECB
+
+    // ═══════════════════════════════════════════════════════════════
+    // ARCHETYPES
+    // ═══════════════════════════════════════════════════════════════
+
+    private EntityArchetype m_TransportVehicleRequestArchetype;
+
+    // ═══════════════════════════════════════════════════════════════
+    // QUERIES
+    // ═══════════════════════════════════════════════════════════════
+
+    private EntityQuery m_ZoneRestrictedLineQuery;
+    private EntityQuery m_DepotQuery;
+    private EntityQuery m_ZoneQuery;
+
+    // ═══════════════════════════════════════════════════════════════
+    // COMPONENT LOOKUPS
+    // ═══════════════════════════════════════════════════════════════
+
+    private ComponentLookup<TransportLine> m_TransportLineLookup;
+    private ComponentLookup<LineDepotZoneAssignment> m_LineZoneLookup;
+    private ComponentLookup<PrefabRef> m_PrefabRefLookup;
+    private ComponentLookup<RouteConnectionData> m_RouteConnectionLookup;
+    private ComponentLookup<Game.Buildings.TransportDepot> m_TransportDepotLookup;
+    private ComponentLookup<TransportDepotData> m_TransportDepotDataLookup;
+    private ComponentLookup<DepotZoneData> m_DepotZoneDataLookup;
+    private ComponentLookup<TransportVehicleRequest> m_TransportVehicleRequestLookup;
+
+    // V401.37: Buffer lookup for ServiceDispatch filtering
+    private BufferLookup<ServiceDispatch> m_ServiceDispatchLookup;
+
+    // ═══════════════════════════════════════════════════════════════
+    // CACHES
+    // ═══════════════════════════════════════════════════════════════
+
+    private NativeHashMap<int, Entity> m_ZoneIdToEntity;
+    private int m_LastZoneCount = -1;
+
+    // V401.24: Reverse lookup for O(1) zone membership check
+    private NativeHashMap<Entity, int> m_DepotToZoneId;
+
+    // V401.43: Cache which zone-depots allow unrestricted lines
+    private NativeHashSet<Entity> m_DepotsAllowingUnrestricted;
+
+    // V401.27: Dirty flag for depot-to-zone lookup (avoid rebuild every frame)
+    private bool m_DepotToZoneIdDirty = true;
+
+    // V401.33: Force refresh as defense-in-depth only (event-based invalidation handles normal cases)
+    private int m_ZoneCacheForceRefreshCounter = 0;
+    private const int ZONE_CACHE_FORCE_REFRESH_INTERVAL = 300;  // Was 60, now backup only
+
+    // ═══════════════════════════════════════════════════════════════
+    // STATS
+    // ═══════════════════════════════════════════════════════════════
+
+    private int m_RequestsCreatedThisFrame = 0;
+
+    // ═══════════════════════════════════════════════════════════════
+    // DEBUG
+    // ═══════════════════════════════════════════════════════════════
+
+    // V401.56: Use global debug setting from Mod.Settings
+    private static bool IsDebugLogging => Mod.IsDebugLoggingEnabled;
+
+    private void DebugLog(string message)
+    {
+        if (IsDebugLogging)
+            Mod.LogDebug(message);
+    }
+
+    // ═══════════════════════════════════════════════════════════════
+    // BLOCKING REQUESTS (V401.8)
+    // ═══════════════════════════════════════════════════════════════
+
+    /// <summary>
+    /// V401.8: Tracks "blocking" requests that wait for a depot to become available.
+    /// Key = Line Entity, Value = BlockingRequestInfo
+    /// </summary>
+    private NativeHashMap<Entity, BlockingRequestInfo> m_BlockingRequests;
+
+    /// <summary>
+    /// V401.8: Info about a blocking request waiting for a depot.
+    /// </summary>
+    private struct BlockingRequestInfo
+    {
+        public Entity RequestEntity;
+        public int ZoneId;
+        public uint CreatedFrame;
+    }
+
+    /// <summary>
+    /// V401.10: Cached depot for activation - avoids double FindDepotInZone call.
+    /// </summary>
+    private struct PendingActivation
+    {
+        public Entity LineEntity;
+        public Entity DepotEntity;
+        public Entity RequestEntity;
+        public int ZoneId;
+    }
+
+    /// <summary>
+    /// V401.40: Zone update for deferred application (cannot modify map during foreach).
+    /// </summary>
+    private struct ZoneRenewal
+    {
+        public Entity LineEntity;
+        public int NewZoneId;
+    }
+
+    /// <summary>
+    /// V401.8: How many frames before a blocking request times out and is deleted.
+    /// 300 frames = ~5 seconds at 60fps. Allows retry with fresh state.
+    /// </summary>
+    private const uint BLOCKING_REQUEST_TIMEOUT_FRAMES = 300;
+
+    /// <summary>
+    /// V401.9: Only check for available depots every N frames (performance optimization).
+    /// 8 frames = ~133ms at 60fps. Fast enough for responsive feel, slow enough to save CPU.
+    /// </summary>
+    private const uint BLOCKING_DEPOT_CHECK_INTERVAL = 8;
+
+    /// <summary>
+    /// V401.10: Maximum number of concurrent blocking requests.
+    /// Safety limit to prevent unbounded memory growth if many lines have no depot.
+    /// </summary>
+    private const int MAX_BLOCKING_REQUESTS = 500;  // V401.17: Realistic limit for large cities
+
+    // ═══════════════════════════════════════════════════════════════
+    // TEMP STRUCT für Collect Phase
+    // ═══════════════════════════════════════════════════════════════
+
+    private struct PendingDispatch
+    {
+        public Entity LineEntity;
+        public Entity DepotEntity;  // V401.8: Entity.Null for blocking requests!
+        public int ZoneId;
+        public float Priority;
+
+        // V401.8: True if this is a blocking request (no depot found)
+        public bool IsBlocking => DepotEntity == Entity.Null;
+    }
+
+    // ═══════════════════════════════════════════════════════════════
+    // LIFECYCLE
+    // ═══════════════════════════════════════════════════════════════
+
+    protected override void OnCreate()
+    {
+        base.OnCreate();
+
+        // System references
+        m_PathfindSetupSystem = World.GetOrCreateSystemManaged<PathfindSetupSystem>();
+        m_DepotZoneSystem = World.GetOrCreateSystemManaged<DepotZoneSystem>();
+        m_SimulationSystem = World.GetOrCreateSystemManaged<SimulationSystem>();
+        m_TransitOperationsSystem = World.GetOrCreateSystemManaged<TransitOperationsSystem>();  // V401.11
+        m_EndFrameBarrier = World.GetOrCreateSystemManaged<EndFrameBarrier>();  // V401.39
+
+        // Archetype
+        m_TransportVehicleRequestArchetype = EntityManager.CreateArchetype(
+            ComponentType.ReadWrite<ServiceRequest>(),
+            ComponentType.ReadWrite<TransportVehicleRequest>(),
+            ComponentType.ReadWrite<RequestGroup>()
+        );
+
+        // Queries
+        m_ZoneRestrictedLineQuery = GetEntityQuery(
+            ComponentType.ReadOnly<TransportLine>(),
+            ComponentType.ReadOnly<LineDepotZoneAssignment>(),
+            ComponentType.ReadOnly<PrefabRef>(),
+            ComponentType.Exclude<Temp>(),
+            ComponentType.Exclude<Deleted>()
+        );
+
+        // V401.3 FIX: Exclude<Owner> hinzugefügt - konsistent mit DepotZoneSystem!
+        // Owner markiert Upgrade-Gebäude (Garagen, Wartungshallen) die zum Hauptdepot gehören
+        m_DepotQuery = GetEntityQuery(
+            ComponentType.ReadOnly<Game.Buildings.TransportDepot>(),
+            ComponentType.ReadOnly<Building>(),
+            ComponentType.ReadOnly<PrefabRef>(),
+            ComponentType.Exclude<Temp>(),
+            ComponentType.Exclude<Deleted>(),
+            ComponentType.Exclude<Owner>()  // V401.3: Keine Upgrade-Gebäude!
+        );
+
+        m_ZoneQuery = GetEntityQuery(
+            ComponentType.ReadOnly<DepotZoneData>(),
+            ComponentType.Exclude<Temp>(),      // V401.35: Konsistenz mit anderen Queries
+            ComponentType.Exclude<Deleted>()    // V401.35: Konsistenz mit anderen Queries
+        );
+
+        // V401.27: Realistic initial capacities for large cities
+        m_ZoneIdToEntity = new NativeHashMap<int, Entity>(64, Allocator.Persistent);  // ~64 zones
+        m_BlockingRequests = new NativeHashMap<Entity, BlockingRequestInfo>(MAX_BLOCKING_REQUESTS, Allocator.Persistent);  // 500
+        m_DepotToZoneId = new NativeHashMap<Entity, int>(256, Allocator.Persistent);  // ~256 depots in zones
+        m_DepotsAllowingUnrestricted = new NativeHashSet<Entity>(64, Allocator.Persistent);  // V401.43
+
+        RequireForUpdate(m_ZoneRestrictedLineQuery);
+
+        // V401.12: Verify critical system references (should never fail, but defensive)
+        if (m_PathfindSetupSystem == null || m_DepotZoneSystem == null || m_SimulationSystem == null)
+        {
+            Mod.LogError("[DepotZoneDispatch] V401.12: CRITICAL - System reference is null, disabling!");
+            Enabled = false;
+            return;
+        }
+
+        Mod.LogInfo("[DepotZoneDispatch] V401.39: System created (ECB destruction)");
+    }
+
+    protected override void OnDestroy()
+    {
+        if (m_ZoneIdToEntity.IsCreated)
+            m_ZoneIdToEntity.Dispose();
+
+        // V401.8: Dispose blocking requests map
+        if (m_BlockingRequests.IsCreated)
+            m_BlockingRequests.Dispose();
+
+        if (m_DepotToZoneId.IsCreated)
+            m_DepotToZoneId.Dispose();
+
+        // V401.43: Dispose unrestricted depots set
+        if (m_DepotsAllowingUnrestricted.IsCreated)
+            m_DepotsAllowingUnrestricted.Dispose();
+
+        base.OnDestroy();
+    }
+
+    // ═══════════════════════════════════════════════════════════════
+    // SAVE/LOAD LIFECYCLE (V401.11)
+    // ═══════════════════════════════════════════════════════════════
+
+    /// <summary>
+    /// V401.11: CRITICAL - Clear blocking requests BEFORE loading new savegame.
+    /// Otherwise m_BlockingRequests contains stale Entity references from previous session.
+    /// </summary>
+    protected override void OnGamePreload(Colossal.Serialization.Entities.Purpose purpose, Game.GameMode mode)
+    {
+        base.OnGamePreload(purpose, mode);
+
+        Mod.LogDebug($"[DepotZoneDispatch] OnGamePreload (Purpose={purpose}, Mode={mode})");
+
+        // Clear on LoadGame AND NewGame
+        if (purpose == Colossal.Serialization.Entities.Purpose.LoadGame ||
+            purpose == Colossal.Serialization.Entities.Purpose.NewGame)
+        {
+            ClearAllBlockingRequests();
+
+            // Reset zone cache to force rebuild
+            m_LastZoneCount = -1;
+            m_ZoneIdToEntity.Clear();
+            m_DepotToZoneIdDirty = true;  // V401.27: Force rebuild after load
+
+            // V418.88: Clear NativeHash containers to prevent stale Entity keys
+            // (dirty-flag alone doesn't clear existing entries before rebuild)
+            m_DepotToZoneId.Clear();
+            m_DepotsAllowingUnrestricted.Clear();
+        }
+    }
+
+    /// <summary>
+    /// V401.11: Cleanup after loading complete - defensive reset.
+    /// </summary>
+    protected override void OnGameLoadingComplete(Colossal.Serialization.Entities.Purpose purpose, Game.GameMode mode)
+    {
+        base.OnGameLoadingComplete(purpose, mode);
+
+        // Ensure clean state
+        m_RequestsCreatedThisFrame = 0;
+
+        Mod.LogInfo($"[DepotZoneDispatch] V401.11: OnGameLoadingComplete (Purpose={purpose}, Mode={mode}), Blocking={m_BlockingRequests.Count}");
+    }
+
+    /// <summary>
+    /// V401.11: Clear all blocking requests - used on Save/Load transitions.
+    /// Does NOT destroy request entities (they're saved/loaded by the game).
+    /// Just clears our tracking map.
+    /// </summary>
+    private void ClearAllBlockingRequests()
+    {
+        int count = m_BlockingRequests.Count;
+        m_BlockingRequests.Clear();
+
+        if (count > 0)
+        {
+            Mod.LogDebug($"[DepotZoneDispatch] Cleared {count} blocking request(s) before load");
+        }
+    }
+
+    /// <summary>
+    /// V401.15: Clear blocking requests AND release lines to native system.
+    /// Used when feature is disabled globally.
+    /// V401.15 FIX: DestroyEntity deferred to after foreach (avoids stale lookups).
+    /// </summary>
+    private void ClearBlockingRequestsAndRelease()
+    {
+        // V418.64: CRITICAL FIX — All changes via ECB to avoid mixing direct writes with deferred commands
+        // Direct ComponentLookup writes + ECB DestroyEntity in same frame caused native crash in EndFrameBarrier
+        if (m_BlockingRequests.Count == 0)
+            return;
+
+        var ecb = m_EndFrameBarrier.CreateCommandBuffer();
+        int clearedLines = 0;
+        int destroyedRequests = 0;
+
+        foreach (var kvp in m_BlockingRequests)
+        {
+            Entity lineEntity = kvp.Key;
+            var info = kvp.Value;
+
+            // Clear line's vehicle request via ECB (not direct write!)
+            if (EntityManager.Exists(lineEntity) && m_TransportLineLookup.HasComponent(lineEntity))
+            {
+                var transportLine = m_TransportLineLookup[lineEntity];
+                transportLine.m_VehicleRequest = Entity.Null;
+                ecb.SetComponent(lineEntity, transportLine);
+                clearedLines++;
+            }
+
+            // Destroy request entity via ECB
+            if (EntityManager.Exists(info.RequestEntity))
+            {
+                ecb.DestroyEntity(info.RequestEntity);
+                destroyedRequests++;
+            }
+        }
+
+        m_BlockingRequests.Clear();
+
+        if (clearedLines > 0 || destroyedRequests > 0)
+        {
+            Mod.LogInfo($"[DepotZoneDispatch] V418.64: Feature disabled, released {clearedLines} line(s), destroyed {destroyedRequests} request(s) via ECB");
+        }
+    }
+
+    protected override void OnUpdate()
+    {
+        // V401.22: Log only every ~300 frames (~5 sec at 60fps) to reduce spam
+        if (IsDebugLogging && m_SimulationSystem.frameIndex % 300 == 0)
+        {
+            int debugLineCount = m_ZoneRestrictedLineQuery.CalculateEntityCount();
+            Mod.LogInfo($"[DepotZoneDispatch] V401.22 DEBUG: Lines={debugLineCount}, ActiveZones={m_ZoneIdToEntity.Count}, Blocking={m_BlockingRequests.Count}");
+        }
+
+        // V401.11: Skip if feature is globally disabled
+        if (m_TransitOperationsSystem != null && !m_TransitOperationsSystem.IsDepotZonesEnabled())
+        {
+            // Feature disabled - cleanup any existing blocking requests
+            if (m_BlockingRequests.Count > 0)
+            {
+                RefreshAllLookups();
+                ClearBlockingRequestsAndRelease();
+            }
+            return;
+        }
+
+        m_RequestsCreatedThisFrame = 0;
+
+        // PHASE 1: Refresh all lookups
+        RefreshAllLookups();
+
+        // PHASE 2: Refresh zone cache
+        RefreshZoneCacheIfNeeded();
+
+        // V401.14: Ensure zone-depot cache is valid
+        m_DepotZoneSystem.EnsureZoneDepotCacheValid();
+
+        // V401.37: FILTER PHASE — runs AFTER TransportVehicleDispatchSystem filled ServiceDispatch buffers
+        // 1. BuildDepotToZoneLookup: Create reverse lookup depot→zoneId
+        // 2. FilterServiceDispatches: Remove dispatches for non-zone-lines from zone-depot buffers
+        //    (m_Route is now the actual Line after pathfinding!)
+        if (m_ZoneIdToEntity.Count > 0)
+        {
+            BuildDepotToZoneLookup();
+
+            if (FilterServiceDispatches())
+                RefreshAllLookups();
+        }
+        else if (m_DepotToZoneIdDirty)
+        {
+            // V401.44: Clear caches when all zones are deleted
+            // Without this, unrestricted lines would still be blocked by
+            // depots that WERE in restrictive zones before deletion.
+            m_DepotToZoneId.Clear();
+            m_DepotsAllowingUnrestricted.Clear();
+            m_DepotToZoneIdDirty = false;
+
+            if (IsDebugLogging)
+                DebugLog("[DepotZoneDispatch] V401.44: All zones deleted, caches cleared");
+        }
+
+        // V401.10: Single queue acquisition for entire frame (avoids multiple GetQueue calls)
+        var pathfindQueue = m_PathfindSetupSystem.GetQueue(this, 64);
+
+        // V401.13: Single depot array for entire frame (avoids duplicate ToEntityArray)
+        using var depots = m_DepotQuery.ToEntityArray(Allocator.Temp);
+
+        // V401.8 PHASE 3: Process blocking requests FIRST (may free up lines)
+        ProcessBlockingRequests(pathfindQueue, depots);
+
+        // V401.37: ProtectZoneLines — protects zone-lines from being served by non-zone depots
+        // Still needed! Native system may dispatch zone-lines to normal depots.
+        if (m_ZoneIdToEntity.Count > 0)
+        {
+            if (ProtectZoneLines(depots))
+                RefreshAllLookups();
+        }
+
+        // V401.24: Debug logging (every 300 frames to reduce spam)
+        if (IsDebugLogging && m_SimulationSystem.frameIndex % 300 == 0)
+        {
+            int lineCount = m_ZoneRestrictedLineQuery.CalculateEntityCount();
+            int zoneCount = m_ZoneIdToEntity.Count;
+            int blockingCount = m_BlockingRequests.Count;
+            Mod.LogInfo($"[DepotZoneDispatch] === FRAME {m_SimulationSystem.frameIndex} === Lines:{lineCount} Depots:{depots.Length} ActiveZones:{zoneCount} Blocking:{blockingCount}");
+        }
+
+        // PHASE 4: COLLECT (now includes blocking requests)
+        using var pendingDispatches = new NativeList<PendingDispatch>(Allocator.Temp);
+        CollectPendingDispatches(pendingDispatches, depots);
+
+        if (pendingDispatches.Length == 0)
+            return;
+
+        // PHASE 5: CREATE
+        using var createdRequests = new NativeArray<Entity>(pendingDispatches.Length, Allocator.Temp);
+        CreateAllRequests(pendingDispatches, createdRequests);
+
+        // PHASE 6: REFRESH (Heisenbug fix)
+        RefreshAllLookups();
+
+        // PHASE 7: APPLY (reuses same pathfindQueue from above)
+        ApplyDispatches(pendingDispatches, createdRequests, pathfindQueue);
+
+        // Stats
+        if (m_RequestsCreatedThisFrame > 0)
+        {
+            DebugLog($"[DepotZoneDispatch] Created {m_RequestsCreatedThisFrame} zone-restricted dispatch request(s)");
+        }
+    }
+
+    // ═══════════════════════════════════════════════════════════════
+    // V401.8: BLOCKING REQUEST PROCESSING
+    // ═══════════════════════════════════════════════════════════════
+
+    /// <summary>
+    /// V401.16: Process blocking requests with 4-phase structure.
+    /// PHASE A: Collect — no structural changes, lookups remain valid.
+    /// PHASE B: Destroy + RefreshAllLookups — deferred entity destruction.
+    /// PHASE C: Activate — uses fresh lookups after Phase B.
+    /// PHASE D: Final cleanup — destroy entities from Phase C.
+    ///
+    /// V401.15 FIX: DestroyEntity during foreach invalidates ComponentLookups.
+    /// V401.16 FIX: Phase C also uses deferred destruction.
+    /// </summary>
+    private void ProcessBlockingRequests(NativeQueue<SetupQueueItem> pathfindQueue, NativeArray<Entity> depots)
+    {
+        if (m_BlockingRequests.Count == 0)
+            return;
+
+        uint currentFrame = m_SimulationSystem.frameIndex;
+        bool shouldCheckDepots = (currentFrame % BLOCKING_DEPOT_CHECK_INTERVAL) == 0;
+
+        // ═══════════════════════════════════════════════════════════════
+        // PHASE A: COLLECT — no structural changes (no DestroyEntity!)
+        // All lookups remain valid throughout this phase.
+        // ═══════════════════════════════════════════════════════════════
+
+        using var toRemove = new NativeList<Entity>(Allocator.Temp);          // Lines to remove from map
+        using var toDestroy = new NativeList<Entity>(Allocator.Temp);         // Request entities to destroy AFTER foreach
+        using var toActivate = new NativeList<PendingActivation>(Allocator.Temp);
+        using var reusableDepotSet = new NativeHashSet<Entity>(8, Allocator.Temp);
+        using var toDestroyInPhaseC = new NativeList<Entity>(Allocator.Temp);  // V401.16: Deferred destruction for Phase C
+        // V401.19: Deferred renewals to avoid NativeHashMap modification during foreach
+        using var toRenew = new NativeList<Entity>(Allocator.Temp);
+        // V401.40: Deferred zone updates (cannot modify map during foreach)
+        using var toRenewWithNewZone = new NativeList<ZoneRenewal>(Allocator.Temp);
+
+        foreach (var kvp in m_BlockingRequests)
+        {
+            Entity lineEntity = kvp.Key;
+            var info = kvp.Value;
+
+            // Check 1: Line still exists?
+            if (!EntityManager.Exists(lineEntity) ||
+                !m_TransportLineLookup.HasComponent(lineEntity))
+            {
+                toRemove.Add(lineEntity);
+                if (EntityManager.Exists(info.RequestEntity))
+                    toDestroy.Add(info.RequestEntity);
+                DebugLog($"[DepotZoneDispatch] Blocking removed: Line {lineEntity.Index} deleted");
+                continue;
+            }
+
+            // V401.40: Zone-specific checks depend on entry type
+            if (info.ZoneId != -1)
+            {
+                // ZONE-TARGETING ENTRY: Checks 2, 3, 4
+
+                // Check 2: Zone still exists?
+                if (!m_ZoneIdToEntity.ContainsKey(info.ZoneId))
+                {
+                    var transportLine = m_TransportLineLookup[lineEntity];
+                    transportLine.m_VehicleRequest = Entity.Null;
+                    m_TransportLineLookup[lineEntity] = transportLine;
+
+                    toRemove.Add(lineEntity);
+                    if (EntityManager.Exists(info.RequestEntity))
+                        toDestroy.Add(info.RequestEntity);
+                    DebugLog($"[DepotZoneDispatch] Blocking removed: Zone {info.ZoneId} deleted, Line {lineEntity.Index} released");
+                    continue;
+                }
+
+                // Check 3: Per-Line restriction still enabled?
+                if (!m_LineZoneLookup.TryGetComponent(lineEntity, out var currentAssignment) ||
+                    !currentAssignment.IsRestrictionActive)
+                {
+                    // V401.40: Restriction disabled → release to native
+                    var transportLine = m_TransportLineLookup[lineEntity];
+                    transportLine.m_VehicleRequest = Entity.Null;
+                    m_TransportLineLookup[lineEntity] = transportLine;
+
+                    toRemove.Add(lineEntity);
+                    if (EntityManager.Exists(info.RequestEntity))
+                        toDestroy.Add(info.RequestEntity);
+                    DebugLog($"[DepotZoneDispatch] V401.40: Line {lineEntity.Index} restriction disabled, released to native");
+                    continue;
+                }
+
+                // Check 4: Zone assignment still matches?
+                if (currentAssignment.m_AssignedZoneId != info.ZoneId)
+                {
+                    // V401.40: Zone changed → update instead of destroy
+                    toRenewWithNewZone.Add(new ZoneRenewal
+                    {
+                        LineEntity = lineEntity,
+                        NewZoneId = currentAssignment.m_AssignedZoneId
+                    });
+                    DebugLog($"[DepotZoneDispatch] V401.40: Line {lineEntity.Index} zone changed from {info.ZoneId} to {currentAssignment.m_AssignedZoneId}");
+                    continue;
+                }
+            }
+            else
+            {
+                // NON-ZONE ENTRY (ZoneId == -1): Check for newly assigned zone
+                if (m_LineZoneLookup.TryGetComponent(lineEntity, out var currentAssignment) &&
+                    currentAssignment.IsRestrictionActive)
+                {
+                    // V401.40: Line got zone-assigned while in non-zone blocking
+                    toRenewWithNewZone.Add(new ZoneRenewal
+                    {
+                        LineEntity = lineEntity,
+                        NewZoneId = currentAssignment.m_AssignedZoneId
+                    });
+                    DebugLog($"[DepotZoneDispatch] V401.40: Line {lineEntity.Index} now zone-restricted, switching to zone {currentAssignment.m_AssignedZoneId}");
+                    continue;
+                }
+                // Otherwise: still unrestricted, keep searching for non-zone depot
+            }
+
+            // Check 5: Consistency - is our request still THE request?
+            var currentLine = m_TransportLineLookup[lineEntity];
+            if (currentLine.m_VehicleRequest != info.RequestEntity)
+            {
+                toRemove.Add(lineEntity);
+                if (EntityManager.Exists(info.RequestEntity))
+                    toDestroy.Add(info.RequestEntity);
+                DebugLog($"[DepotZoneDispatch] Blocking orphaned: Line {lineEntity.Index} has different request");
+                continue;
+            }
+
+            // V401.41 Check 5b: Does line still need vehicles?
+            // Disabled lines should be removed early, not wait until Phase C activation.
+            if ((currentLine.m_Flags & TransportLineFlags.RequireVehicles) == 0)
+            {
+                currentLine.m_VehicleRequest = Entity.Null;
+                m_TransportLineLookup[lineEntity] = currentLine;
+
+                toRemove.Add(lineEntity);
+                if (EntityManager.Exists(info.RequestEntity))
+                    toDestroy.Add(info.RequestEntity);
+                DebugLog($"[DepotZoneDispatch] V401.41: Blocking removed - Line {lineEntity.Index} disabled (RequireVehicles=0)");
+                continue;
+            }
+
+            // V401.19 Check 6: Timeout? → Queue for renewal (no modification during foreach!)
+            // User expects line to stay blocked, not get wrong depot!
+            if (currentFrame - info.CreatedFrame > BLOCKING_REQUEST_TIMEOUT_FRAMES)
+            {
+                toRenew.Add(lineEntity);
+                DebugLog($"[DepotZoneDispatch] Blocking RENEWAL QUEUED: Line {lineEntity.Index}, Zone {info.ZoneId}");
+                continue;
+            }
+
+            // Depot search (only every N frames for performance)
+            if (shouldCheckDepots)
+            {
+                reusableDepotSet.Clear();
+                // V401.40: Different search for zone vs non-zone entries
+                Entity depotEntity;
+                if (info.ZoneId == -1)
+                    depotEntity = FindNonZoneDepot(lineEntity, depots, reusableDepotSet);
+                else
+                    depotEntity = FindDepotInZone(lineEntity, info.ZoneId, depots, reusableDepotSet);
+
+                if (depotEntity != Entity.Null)
+                {
+                    toActivate.Add(new PendingActivation
+                    {
+                        LineEntity = lineEntity,
+                        DepotEntity = depotEntity,
+                        RequestEntity = info.RequestEntity,
+                        ZoneId = info.ZoneId
+                    });
+                }
+            }
+        }
+
+        // ═══════════════════════════════════════════════════════════════
+        // PHASE A.5: APPLY RENEWALS — modify map AFTER foreach completes
+        // V401.19: NativeHashMap cannot be modified during foreach iteration
+        // ═══════════════════════════════════════════════════════════════
+
+        for (int i = 0; i < toRenew.Length; i++)
+        {
+            Entity lineEntity = toRenew[i];
+            if (m_BlockingRequests.TryGetValue(lineEntity, out var existingInfo))
+            {
+                existingInfo.CreatedFrame = currentFrame;
+                m_BlockingRequests[lineEntity] = existingInfo;
+                DebugLog($"[DepotZoneDispatch] Blocking RENEWED: Line {lineEntity.Index}, Zone {existingInfo.ZoneId}");
+            }
+        }
+
+        // V401.40: Zone updates (line reassigned to different zone or became unrestricted)
+        for (int i = 0; i < toRenewWithNewZone.Length; i++)
+        {
+            var renewal = toRenewWithNewZone[i];
+            if (m_BlockingRequests.TryGetValue(renewal.LineEntity, out var existingInfo))
+            {
+                existingInfo.ZoneId = renewal.NewZoneId;
+                existingInfo.CreatedFrame = currentFrame;
+                m_BlockingRequests[renewal.LineEntity] = existingInfo;
+                DebugLog($"[DepotZoneDispatch] V401.40: Line {renewal.LineEntity.Index} zone updated to " +
+                         $"{(renewal.NewZoneId == -1 ? "non-zone" : $"zone {renewal.NewZoneId}")}");
+            }
+        }
+
+        // ═══════════════════════════════════════════════════════════════
+        // PHASE B: STRUCTURAL CHANGES — destroy collected entities.
+        // After DestroyEntity, all ComponentLookups become STALE!
+        // ═══════════════════════════════════════════════════════════════
+
+        // V401.39: Deferred destruction via ECB
+        if (toDestroy.Length > 0)
+        {
+            var ecb = m_EndFrameBarrier.CreateCommandBuffer();
+            for (int i = 0; i < toDestroy.Length; i++)
+            {
+                if (EntityManager.Exists(toDestroy[i]))
+                    ecb.DestroyEntity(toDestroy[i]);
+            }
+        }
+
+        // Remove invalidated entries from blocking map
+        for (int i = 0; i < toRemove.Length; i++)
+        {
+            m_BlockingRequests.Remove(toRemove[i]);
+        }
+
+        // V401.15→V401.39: Refresh lookups (ECB defers destruction, but retained for defense-in-depth)
+        if (toDestroy.Length > 0)
+            RefreshAllLookups();
+
+        // ═══════════════════════════════════════════════════════════════
+        // PHASE C: ACTIVATION — uses fresh lookups from Phase B.
+        // ═══════════════════════════════════════════════════════════════
+
+        for (int i = 0; i < toActivate.Length; i++)
+        {
+            var activation = toActivate[i];
+
+            // Already removed in Phase B?
+            if (!m_BlockingRequests.ContainsKey(activation.LineEntity))
+                continue;
+
+            // Verify request entity still exists
+            if (!EntityManager.Exists(activation.RequestEntity))
+            {
+                if (m_TransportLineLookup.TryGetComponent(activation.LineEntity, out var tl))
+                {
+                    tl.m_VehicleRequest = Entity.Null;
+                    m_TransportLineLookup[activation.LineEntity] = tl;
+                }
+                m_BlockingRequests.Remove(activation.LineEntity);
+                DebugLog($"[DepotZoneDispatch] Blocking orphaned: Line {activation.LineEntity.Index}, request externally deleted");
+                continue;
+            }
+
+            // Does line still need a vehicle?
+            if (!m_TransportLineLookup.TryGetComponent(activation.LineEntity, out var line))
+                continue;
+
+            if ((line.m_Flags & TransportLineFlags.RequireVehicles) == 0)
+            {
+                line.m_VehicleRequest = Entity.Null;
+                m_TransportLineLookup[activation.LineEntity] = line;
+
+                // V401.16: Deferred destruction (no DestroyEntity during for-loop!)
+                if (EntityManager.Exists(activation.RequestEntity))
+                    toDestroyInPhaseC.Add(activation.RequestEntity);
+
+                m_BlockingRequests.Remove(activation.LineEntity);
+                DebugLog($"[DepotZoneDispatch] Blocking removed: Line {activation.LineEntity.Index} no longer needs vehicle");
+                continue;
+            }
+
+            // Quick validity check on cached depot
+            if (!EntityManager.Exists(activation.DepotEntity) ||
+                !m_TransportDepotLookup.TryGetComponent(activation.DepotEntity, out var transportDepot))
+                continue; // Depot gone, keep waiting
+
+            // V401.40: Verify depot placement is still correct
+            if (activation.ZoneId == -1)
+            {
+                // Non-zone entry: depot must NOT be in a restrictive zone
+                if (m_DepotToZoneId.ContainsKey(activation.DepotEntity))
+                {
+                    // V401.43: Check if this zone-depot allows unrestricted lines
+                    if (!m_DepotsAllowingUnrestricted.Contains(activation.DepotEntity))
+                    {
+                        DebugLog($"[DepotZoneDispatch] V401.43: Depot {activation.DepotEntity.Index} in restrictive zone, keep waiting");
+                        continue;
+                    }
+                    // V401.43: Zone allows unrestricted - proceed with activation
+                    DebugLog($"[DepotZoneDispatch] V401.43: Depot {activation.DepotEntity.Index} in open zone, activation allowed");
+                }
+            }
+            else
+            {
+                // Zone entry: depot must be in the correct zone
+                if (!m_ZoneIdToEntity.TryGetValue(activation.ZoneId, out Entity currentZoneEntity) ||
+                    !m_DepotZoneSystem.IsDepotInZone(activation.DepotEntity, currentZoneEntity))
+                {
+                    DebugLog($"[DepotZoneDispatch] Blocking: Depot {activation.DepotEntity.Index} no longer in zone {activation.ZoneId}, keep waiting");
+                    continue;
+                }
+            }
+
+            // V401.11: Check if depot is still available (not claimed by someone else)
+            if (transportDepot.m_TargetRequest != Entity.Null &&
+                m_TransportVehicleRequestLookup.HasComponent(transportDepot.m_TargetRequest))
+            {
+                // V401.33: Reversed requests are not real claims — depot is still available!
+                var existingRequest = m_TransportVehicleRequestLookup[transportDepot.m_TargetRequest];
+                if (m_TransportLineLookup.HasComponent(existingRequest.m_Route))
+                {
+                    continue; // Normal request from a line — depot occupied, keep waiting
+                }
+                // Reversed request (m_Route = depot) — proceed with activation, we'll take over
+                // V401.41: Removed verbose "reversed request" log
+            }
+
+            // Activate!
+            transportDepot.m_TargetRequest = activation.RequestEntity;
+            m_TransportDepotLookup[activation.DepotEntity] = transportDepot;
+
+            if (EnqueuePathfinding(pathfindQueue, activation.RequestEntity, activation.LineEntity, activation.DepotEntity))
+            {
+                m_BlockingRequests.Remove(activation.LineEntity);
+                m_RequestsCreatedThisFrame++;
+                DebugLog($"[DepotZoneDispatch] Blocking ACTIVATED: Line {activation.LineEntity.Index} -> Depot {activation.DepotEntity.Index}, Zone {activation.ZoneId}");
+            }
+            else
+            {
+                transportDepot.m_TargetRequest = Entity.Null;
+                m_TransportDepotLookup[activation.DepotEntity] = transportDepot;
+            }
+        }
+
+        // ═══════════════════════════════════════════════════════════════
+        // PHASE D: FINAL CLEANUP — destroy entities collected in Phase C.
+        // ═══════════════════════════════════════════════════════════════
+
+        // V401.39: Deferred destruction via ECB
+        if (toDestroyInPhaseC.Length > 0)
+        {
+            var ecb = m_EndFrameBarrier.CreateCommandBuffer();
+            for (int i = 0; i < toDestroyInPhaseC.Length; i++)
+            {
+                if (EntityManager.Exists(toDestroyInPhaseC[i]))
+                    ecb.DestroyEntity(toDestroyInPhaseC[i]);
+            }
+        }
+
+        // V401.20→V401.39: Refresh lookups (ECB defers destruction, but retained for defense-in-depth)
+        if (toDestroyInPhaseC.Length > 0)
+            RefreshAllLookups();
+    }
+
+    // ═══════════════════════════════════════════════════════════════
+    // V401.24: ZONE-DEPOT PROTECTION ("Türsteher-Modus")
+    // ═══════════════════════════════════════════════════════════════
+
+    /// <summary>
+    /// V401.27: Build reverse lookup (depot → zoneId) from forward lookup.
+    /// Only rebuilds when dirty flag is set (zone created/deleted, depot built/demolished).
+    /// TIMING: Called AFTER EnsureZoneDepotCacheValid(), so zone-depot cache is always fresh.
+    /// </summary>
+    private void BuildDepotToZoneLookup()
+    {
+        // V401.27: Skip rebuild if not dirty
+        if (!m_DepotToZoneIdDirty)
+            return;
+
+        m_DepotToZoneId.Clear();
+        m_DepotsAllowingUnrestricted.Clear();  // V401.43: Clear unrestricted cache
+
+        var zoneIds = m_ZoneIdToEntity.GetKeyArray(Allocator.Temp);
+
+        try
+        {
+            foreach (var zoneId in zoneIds)
+            {
+                // V401.43: Check if this zone allows unrestricted lines
+                Entity zoneEntity = m_ZoneIdToEntity[zoneId];
+                bool allowUnrestricted = false;
+                if (m_DepotZoneDataLookup.TryGetComponent(zoneEntity, out var zoneData))
+                {
+                    allowUnrestricted = zoneData.m_AllowUnrestrictedLines;
+                }
+
+                if (m_DepotZoneSystem.TryGetCachedDepotsInZone(zoneId, out var depots) && depots.IsCreated)
+                {
+                    foreach (var depot in depots)
+                    {
+                        // V401.35: Defensive check - depot might have been destroyed since cache rebuild
+                        if (EntityManager.Exists(depot))
+                        {
+                            m_DepotToZoneId.TryAdd(depot, zoneId);
+
+                            // V401.43: Track depots that allow unrestricted lines
+                            if (allowUnrestricted)
+                            {
+                                m_DepotsAllowingUnrestricted.Add(depot);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        finally
+        {
+            zoneIds.Dispose();
+        }
+
+        m_DepotToZoneIdDirty = false;  // V401.27: Mark as clean
+
+        if (IsDebugLogging)
+            DebugLog($"[DepotZoneDispatch] V401.43: DepotToZoneId rebuilt ({m_DepotToZoneId.Count} entries, {m_DepotsAllowingUnrestricted.Count} allow unrestricted)");
+    }
+
+    /// <summary>
+    /// V401.27: Called by DepotZoneSystem when zone-depot cache is rebuilt.
+    /// Forces rebuild of depot-to-zone lookup on next access.
+    /// </summary>
+    public void InvalidateDepotToZoneLookup()
+    {
+        m_DepotToZoneIdDirty = true;
+    }
+
+    /// <summary>
+    /// V401.33: Called by DepotZoneSystem when zone active state changes.
+    /// Forces rebuild of zone cache on next frame.
+    /// </summary>
+    public void InvalidateZoneCache()
+    {
+        m_LastZoneCount = -1;  // Force rebuild
+        m_DepotToZoneIdDirty = true;
+        DebugLog("[DepotZoneDispatch] V401.33: Zone cache invalidated (external notification)");
+    }
+
+    /// <summary>
+    /// V401.37: Filter ServiceDispatch buffers on zone-depots.
+    /// Removes dispatch entries for lines that don't belong to the depot's zone.
+    /// Runs AFTER TransportVehicleDispatchSystem (m_Route is now the actual Line).
+    /// Returns true if any entities were destroyed via fallback (caller must RefreshAllLookups!).
+    ///
+    /// V401.40: REDIRECT PATTERN — Requests werden in die Blocking Queue umgeleitet statt zerstört.
+    /// Fallback (destroy) nur bei voller Queue oder verwaisten Requests.
+    /// Phase 1: ITERATE buffers, RemoveAt invalid entries, REDIRECT to blocking queue
+    /// Phase 2: CLEAN references — only for fallback entries
+    /// Phase 3: DESTROY batch — only for fallback entries
+    /// </summary>
+    private bool FilterServiceDispatches()
+    {
+        if (m_ZoneIdToEntity.Count == 0)
+            return false;
+
+        var zoneIds = m_ZoneIdToEntity.GetKeyArray(Allocator.Temp);
+        int totalFiltered = 0;
+
+        // Deferred destruction lists (V401.32 pattern)
+        using var requestsToDestroy = new NativeList<Entity>(Allocator.Temp);
+        using var depotsToClean = new NativeList<Entity>(Allocator.Temp);
+        using var linesToClean = new NativeList<Entity>(Allocator.Temp);
+
+        try
+        {
+            // ── Phase 1: ITERATE zone-depot buffers, RemoveAt invalid entries ──
+            foreach (var zoneId in zoneIds)
+            {
+                if (!m_DepotZoneSystem.TryGetCachedDepotsInZone(zoneId, out var depots) || !depots.IsCreated)
+                    continue;
+
+                foreach (var depot in depots)
+                {
+                    if (!EntityManager.Exists(depot))
+                        continue;
+
+                    if (!m_ServiceDispatchLookup.TryGetBuffer(depot, out var dispatchBuffer))
+                        continue;
+
+                    if (dispatchBuffer.Length == 0)
+                        continue;
+
+                    // Reverse iterate for safe RemoveAt
+                    for (int i = dispatchBuffer.Length - 1; i >= 0; i--)
+                    {
+                        Entity requestEntity = dispatchBuffer[i].m_Request;
+
+                        if (!m_TransportVehicleRequestLookup.TryGetComponent(requestEntity, out var request))
+                        {
+                            // Invalid request — remove stale entry
+                            dispatchBuffer.RemoveAt(i);
+                            totalFiltered++;
+                            continue;
+                        }
+
+                        Entity lineEntity = request.m_Route;
+
+                        // Reversed requests (m_Route = Depot) are OK — skip
+                        if (!m_TransportLineLookup.HasComponent(lineEntity))
+                            continue;
+
+                        // Check if line belongs to this zone
+                        bool isValidForZone = false;
+                        if (m_LineZoneLookup.TryGetComponent(lineEntity, out var lineZone))
+                        {
+                            if (lineZone.IsRestrictionActive && lineZone.m_AssignedZoneId == zoneId)
+                            {
+                                isValidForZone = true;
+                            }
+                            // V401.43: Line has assignment but for DIFFERENT zone → NOT valid
+                            // (even if this zone allows unrestricted - we don't want zone-stealing!)
+                        }
+                        else
+                        {
+                            // V401.43: No assignment = unrestricted line
+                            // Check if this zone-depot allows unrestricted lines
+                            if (m_DepotsAllowingUnrestricted.Contains(depot))
+                            {
+                                isValidForZone = true;
+                            }
+                        }
+
+                        if (isValidForZone)
+                            continue;
+
+                        // V401.40: REDIRECT PATTERN — Request umleiten statt zerstören
+                        dispatchBuffer.RemoveAt(i);
+                        totalFiltered++;
+
+                        // Check: Blocking Queue Kapazität
+                        if (m_BlockingRequests.Count >= MAX_BLOCKING_REQUESTS)
+                        {
+                            // Fallback: Release to native (nicht ideal, aber besser als Absturz)
+                            DebugLog($"[DepotZoneDispatch] V401.40 WARNING: Blocking queue full, " +
+                                     $"line {lineEntity.Index} released to native system");
+                            requestsToDestroy.Add(requestEntity);
+                            depotsToClean.Add(depot);
+                            linesToClean.Add(lineEntity);
+                            continue;
+                        }
+
+                        // Check: Line bereits in Blocking? (verhindert Duplikate)
+                        if (m_BlockingRequests.ContainsKey(lineEntity))
+                        {
+                            var existingBlockInfo = m_BlockingRequests[lineEntity];
+
+                            // Clean depot.m_TargetRequest
+                            if (m_TransportDepotLookup.TryGetComponent(depot, out var tdDup))
+                            {
+                                if (tdDup.m_TargetRequest == requestEntity)
+                                {
+                                    tdDup.m_TargetRequest = Entity.Null;
+                                    m_TransportDepotLookup[depot] = tdDup;
+                                }
+                            }
+
+                            // Orphaned request? (different from blocking entry)
+                            if (existingBlockInfo.RequestEntity != requestEntity)
+                            {
+                                // Destroy orphaned request via fallback
+                                // Phase 2 m_VehicleRequest check protects: tl.m_VehicleRequest != requestEntity
+                                requestsToDestroy.Add(requestEntity);
+                                depotsToClean.Add(depot);
+                                linesToClean.Add(lineEntity);
+                            }
+
+                            DebugLog($"[DepotZoneDispatch] V401.40: Line {lineEntity.Index} already in blocking, " +
+                                     $"cleaned zone-depot {depot.Index}");
+                            continue;
+                        }
+
+                        // Bestimme Ziel-Zone
+                        int targetZoneId;
+                        if (m_LineZoneLookup.TryGetComponent(lineEntity, out var lineAssignment) &&
+                            lineAssignment.IsRestrictionActive)
+                        {
+                            // Line hat Zone-Assignment, aber nicht für DIESES Depot
+                            targetZoneId = lineAssignment.m_AssignedZoneId;
+                        }
+                        else
+                        {
+                            // Unrestricted Line → Redirect zu Non-Zone-Depot
+                            targetZoneId = -1;
+                        }
+
+                        // Clean depot.m_TargetRequest (gibt Depot frei)
+                        if (m_TransportDepotLookup.TryGetComponent(depot, out var tdRedirect))
+                        {
+                            if (tdRedirect.m_TargetRequest == requestEntity)
+                            {
+                                tdRedirect.m_TargetRequest = Entity.Null;
+                                m_TransportDepotLookup[depot] = tdRedirect;
+                            }
+                        }
+
+                        // WICHTIG: line.m_VehicleRequest NICHT clearen! Blockiert natives System.
+
+                        // In Blocking Queue aufnehmen
+                        m_BlockingRequests[lineEntity] = new BlockingRequestInfo
+                        {
+                            RequestEntity = requestEntity,
+                            ZoneId = targetZoneId,
+                            CreatedFrame = m_SimulationSystem.frameIndex
+                        };
+
+                        DebugLog($"[DepotZoneDispatch] V401.40 REDIRECT: Line {lineEntity.Index} " +
+                                 $"from zone-depot {depot.Index} (zone {zoneId}) to blocking " +
+                                 $"(target: {(targetZoneId == -1 ? "non-zone" : $"zone {targetZoneId}")})");
+
+                    }
+                }
+            }
+        }
+        finally
+        {
+            zoneIds.Dispose();
+        }
+
+        // ── Phase 2: CLEAN references — V401.40: Only for fallback entries (queue full / orphaned) ──
+        for (int i = 0; i < requestsToDestroy.Length; i++)
+        {
+            // Clear depot.m_TargetRequest if it references the deleted request
+            if (m_TransportDepotLookup.TryGetComponent(depotsToClean[i], out var td))
+            {
+                if (td.m_TargetRequest == requestsToDestroy[i])
+                {
+                    td.m_TargetRequest = Entity.Null;
+                    m_TransportDepotLookup[depotsToClean[i]] = td;
+                }
+            }
+
+            // Clear line.m_VehicleRequest (only if it matches — protects blocking entries)
+            if (m_TransportLineLookup.TryGetComponent(linesToClean[i], out var tl))
+            {
+                if (tl.m_VehicleRequest == requestsToDestroy[i])
+                {
+                    tl.m_VehicleRequest = Entity.Null;
+                    m_TransportLineLookup[linesToClean[i]] = tl;
+                }
+            }
+        }
+
+        // ── Phase 3: DESTROY batch — V401.40: Only for fallback entries ──
+        if (requestsToDestroy.Length > 0)
+        {
+            var ecb = m_EndFrameBarrier.CreateCommandBuffer();
+            for (int i = 0; i < requestsToDestroy.Length; i++)
+            {
+                if (EntityManager.Exists(requestsToDestroy[i]))
+                    ecb.DestroyEntity(requestsToDestroy[i]);
+            }
+        }
+
+        if (totalFiltered > 0)
+        {
+            DebugLog($"[DepotZoneDispatch] V401.37: Filtered {totalFiltered} invalid dispatch(es) from zone-depot buffers");
+        }
+
+        return requestsToDestroy.Length > 0;
+    }
+
+    /// <summary>
+    /// V401.37: Protect zone-lines from non-zone depots.
+    /// V401.38: Also scans ServiceDispatch buffer for additional zone-line requests.
+    /// V401.40: REDIRECT PATTERN — Requests werden in die Blocking Queue umgeleitet statt zerstört.
+    /// Fallback (destroy) nur bei voller Queue oder verwaisten Requests.
+    /// Returns true if any entities were destroyed via fallback (caller must RefreshAllLookups!).
+    /// </summary>
+    private bool ProtectZoneLines(NativeArray<Entity> allDepots)
+    {
+        int protectedCount = 0;
+
+        // V401.32→V401.40: Fallback-only destruction lists
+        using var requestsToDelete = new NativeList<Entity>(Allocator.Temp);
+        using var depotsToClean = new NativeList<Entity>(Allocator.Temp);
+        using var linesToClean = new NativeList<Entity>(Allocator.Temp);
+
+        // ── Phase 1: COLLECT + REDIRECT ──
+        foreach (var depot in allDepots)
+        {
+            // Skip if this depot IS in a zone (handled by FilterServiceDispatches)
+            if (m_DepotToZoneId.ContainsKey(depot))
+                continue;
+
+            // This depot is NOT in any zone
+
+            // 1A: Check m_TargetRequest (V401.37 original logic)
+            if (m_TransportDepotLookup.TryGetComponent(depot, out var transportDepot) &&
+                transportDepot.m_TargetRequest != Entity.Null)
+            {
+                if (!m_TransportVehicleRequestLookup.HasComponent(transportDepot.m_TargetRequest))
+                {
+                    // Stale reference - clear it
+                    transportDepot.m_TargetRequest = Entity.Null;
+                    m_TransportDepotLookup[depot] = transportDepot;
+                }
+                else
+                {
+                    var request = m_TransportVehicleRequestLookup[transportDepot.m_TargetRequest];
+
+                    if (m_TransportLineLookup.HasComponent(request.m_Route) &&
+                        m_LineZoneLookup.TryGetComponent(request.m_Route, out var lineZone) &&
+                        lineZone.IsRestrictionActive)
+                    {
+                        Entity reqEntity = transportDepot.m_TargetRequest;
+                        Entity lineEntity = request.m_Route;
+
+                        // V401.40: Redirect instead of destroy
+                        if (m_BlockingRequests.Count < MAX_BLOCKING_REQUESTS &&
+                            !m_BlockingRequests.ContainsKey(lineEntity))
+                        {
+                            // Redirect to blocking queue
+                            m_BlockingRequests[lineEntity] = new BlockingRequestInfo
+                            {
+                                RequestEntity = reqEntity,
+                                ZoneId = lineZone.m_AssignedZoneId,
+                                CreatedFrame = m_SimulationSystem.frameIndex
+                            };
+
+                            // Clear depot.m_TargetRequest (free depot)
+                            transportDepot.m_TargetRequest = Entity.Null;
+                            m_TransportDepotLookup[depot] = transportDepot;
+
+                            // Remove from ServiceDispatch buffer
+                            if (m_ServiceDispatchLookup.TryGetBuffer(depot, out var sdBuf))
+                            {
+                                for (int k = sdBuf.Length - 1; k >= 0; k--)
+                                {
+                                    if (sdBuf[k].m_Request == reqEntity)
+                                    {
+                                        sdBuf.RemoveAt(k);
+                                        break;
+                                    }
+                                }
+                            }
+
+                            DebugLog($"[DepotZoneDispatch] V401.40 REDIRECT: Zone-line {lineEntity.Index} " +
+                                     $"from non-zone depot {depot.Index} to blocking (target: zone {lineZone.m_AssignedZoneId})");
+                            protectedCount++;
+                        }
+                        else
+                        {
+                            // Fallback: legacy destroy path
+                            requestsToDelete.Add(reqEntity);
+                            depotsToClean.Add(depot);
+                            linesToClean.Add(lineEntity);
+                            protectedCount++;
+
+                            if (m_BlockingRequests.ContainsKey(lineEntity))
+                            {
+                                DebugLog($"[DepotZoneDispatch] V401.40: Zone-line {lineEntity.Index} already in blocking, " +
+                                         $"fallback destroy from non-zone depot {depot.Index}");
+                            }
+                            else
+                            {
+                                DebugLog($"[DepotZoneDispatch] V401.40 WARNING: Blocking queue full, " +
+                                         $"zone-line {lineEntity.Index} fallback destroy from non-zone depot {depot.Index}");
+                            }
+                        }
+                    }
+                }
+            }
+
+            // 1B: V401.38→V401.40 — Scan ServiceDispatch buffer for additional zone-line requests
+            if (m_ServiceDispatchLookup.TryGetBuffer(depot, out var dispatchBuffer))
+            {
+                for (int j = dispatchBuffer.Length - 1; j >= 0; j--)
+                {
+                    Entity reqEntity = dispatchBuffer[j].m_Request;
+
+                    // Skip if already in fallback list (Phase 1A fallback)
+                    bool alreadyInFallback = false;
+                    for (int k = 0; k < requestsToDelete.Length; k++)
+                    {
+                        if (requestsToDelete[k] == reqEntity)
+                        {
+                            alreadyInFallback = true;
+                            break;
+                        }
+                    }
+                    if (alreadyInFallback)
+                    {
+                        dispatchBuffer.RemoveAt(j);
+                        continue;
+                    }
+
+                    if (!m_TransportVehicleRequestLookup.TryGetComponent(reqEntity, out var req))
+                    {
+                        // Stale entry - remove directly
+                        dispatchBuffer.RemoveAt(j);
+                        continue;
+                    }
+
+                    if (!m_TransportLineLookup.HasComponent(req.m_Route))
+                        continue;  // Reversed request - OK
+
+                    if (!m_LineZoneLookup.TryGetComponent(req.m_Route, out var lz))
+                        continue;  // No zone assignment - OK on non-zone depot
+
+                    if (!lz.IsRestrictionActive)
+                        continue;  // Restriction disabled - OK
+
+                    Entity bufLineEntity = req.m_Route;
+
+                    // V401.40: Check if already redirected (Phase 1A redirect or previous iteration)
+                    if (m_BlockingRequests.ContainsKey(bufLineEntity))
+                    {
+                        // Already in blocking — just clean buffer + depot
+                        dispatchBuffer.RemoveAt(j);
+                        if (m_TransportDepotLookup.TryGetComponent(depot, out var tdAlready))
+                        {
+                            if (tdAlready.m_TargetRequest == reqEntity)
+                            {
+                                tdAlready.m_TargetRequest = Entity.Null;
+                                m_TransportDepotLookup[depot] = tdAlready;
+                            }
+                        }
+                        continue;
+                    }
+
+                    // V401.40: Redirect instead of destroy
+                    dispatchBuffer.RemoveAt(j);
+
+                    if (m_BlockingRequests.Count < MAX_BLOCKING_REQUESTS)
+                    {
+                        // Redirect to blocking queue
+                        m_BlockingRequests[bufLineEntity] = new BlockingRequestInfo
+                        {
+                            RequestEntity = reqEntity,
+                            ZoneId = lz.m_AssignedZoneId,
+                            CreatedFrame = m_SimulationSystem.frameIndex
+                        };
+
+                        // Clean depot.m_TargetRequest if it matches
+                        if (m_TransportDepotLookup.TryGetComponent(depot, out var td1B))
+                        {
+                            if (td1B.m_TargetRequest == reqEntity)
+                            {
+                                td1B.m_TargetRequest = Entity.Null;
+                                m_TransportDepotLookup[depot] = td1B;
+                            }
+                        }
+
+                        DebugLog($"[DepotZoneDispatch] V401.40 REDIRECT: Zone-line {bufLineEntity.Index} buffer " +
+                                 $"from non-zone depot {depot.Index} to blocking (target: zone {lz.m_AssignedZoneId})");
+                        protectedCount++;
+                    }
+                    else
+                    {
+                        // Fallback: legacy destroy path
+                        requestsToDelete.Add(reqEntity);
+                        depotsToClean.Add(depot);
+                        linesToClean.Add(bufLineEntity);
+                        protectedCount++;
+                        DebugLog($"[DepotZoneDispatch] V401.40 WARNING: Blocking queue full, " +
+                                 $"zone-line {bufLineEntity.Index} buffer fallback destroy");
+                    }
+                }
+            }
+        }
+
+        // ── Phase 2: CLEAN references — V401.40: Only for fallback entries ──
+        for (int i = 0; i < requestsToDelete.Length; i++)
+        {
+            // Clear depot.m_TargetRequest if it matches (fallback entries only)
+            if (m_TransportDepotLookup.TryGetComponent(depotsToClean[i], out var td))
+            {
+                if (td.m_TargetRequest == requestsToDelete[i])
+                {
+                    td.m_TargetRequest = Entity.Null;
+                    m_TransportDepotLookup[depotsToClean[i]] = td;
+                }
+            }
+
+            // Clear line.m_VehicleRequest (only if matches — protects blocking entries)
+            if (m_TransportLineLookup.TryGetComponent(linesToClean[i], out var tl))
+            {
+                if (tl.m_VehicleRequest == requestsToDelete[i])
+                {
+                    tl.m_VehicleRequest = Entity.Null;
+                    m_TransportLineLookup[linesToClean[i]] = tl;
+                }
+            }
+
+            // Remove from ServiceDispatch buffer (fallback entries)
+            if (m_ServiceDispatchLookup.TryGetBuffer(depotsToClean[i], out var dispatchBuffer2))
+            {
+                for (int j = dispatchBuffer2.Length - 1; j >= 0; j--)
+                {
+                    if (dispatchBuffer2[j].m_Request == requestsToDelete[i])
+                    {
+                        dispatchBuffer2.RemoveAt(j);
+                        break;
+                    }
+                }
+            }
+        }
+
+        // ── Phase 3: DESTROY batch — V401.40: Only for fallback entries ──
+        if (requestsToDelete.Length > 0)
+        {
+            var ecb = m_EndFrameBarrier.CreateCommandBuffer();
+            for (int i = 0; i < requestsToDelete.Length; i++)
+            {
+                if (EntityManager.Exists(requestsToDelete[i]))
+                    ecb.DestroyEntity(requestsToDelete[i]);
+            }
+        }
+
+        if (protectedCount > 0)
+        {
+            DebugLog($"[DepotZoneDispatch] V401.40: Protected {protectedCount} zone-line(s) from non-zone depots");
+        }
+
+        return requestsToDelete.Length > 0;
+    }
+
+    // ═══════════════════════════════════════════════════════════════
+    // HELPER: Refresh all lookups
+    // ═══════════════════════════════════════════════════════════════
+
+    private void RefreshAllLookups()
+    {
+        m_TransportLineLookup = GetComponentLookup<TransportLine>(false);
+        m_LineZoneLookup = GetComponentLookup<LineDepotZoneAssignment>(true);
+        m_PrefabRefLookup = GetComponentLookup<PrefabRef>(true);
+        m_RouteConnectionLookup = GetComponentLookup<RouteConnectionData>(true);
+        m_TransportDepotLookup = GetComponentLookup<Game.Buildings.TransportDepot>(false);
+        m_TransportDepotDataLookup = GetComponentLookup<TransportDepotData>(true);
+        m_DepotZoneDataLookup = GetComponentLookup<DepotZoneData>(true);
+        m_TransportVehicleRequestLookup = GetComponentLookup<TransportVehicleRequest>(true);
+        m_ServiceDispatchLookup = GetBufferLookup<ServiceDispatch>(false);  // V401.37: Read-Write!
+    }
+
+    // ═══════════════════════════════════════════════════════════════
+    // PHASE 3: COLLECT
+    // ═══════════════════════════════════════════════════════════════
+
+    private void CollectPendingDispatches(NativeList<PendingDispatch> pendingDispatches, NativeArray<Entity> depots)
+    {
+        using var lines = m_ZoneRestrictedLineQuery.ToEntityArray(Allocator.Temp);
+        using var assignedDepotsThisFrame = new NativeHashSet<Entity>(8, Allocator.Temp);
+
+        for (int i = 0; i < lines.Length; i++)
+        {
+            Entity lineEntity = lines[i];
+
+            if (!ShouldCreateRequestForLine(lineEntity, out var assignment, out _))
+                continue;
+
+            // V401.8: Skip if this line already has a blocking request
+            if (m_BlockingRequests.ContainsKey(lineEntity))
+                continue;
+
+            Entity depotEntity = FindDepotInZone(
+                lineEntity,
+                assignment.m_AssignedZoneId,
+                depots,
+                assignedDepotsThisFrame
+            );
+
+            // V401.18: Check blocking limit BEFORE creating dispatch to prevent infinite loop!
+            // Without this, lines at limit would: create request → destroy → retry next frame → forever
+            if (depotEntity == Entity.Null && m_BlockingRequests.Count >= MAX_BLOCKING_REQUESTS)
+            {
+                DebugLog($"[DepotZoneDispatch] Blocking limit reached ({MAX_BLOCKING_REQUESTS}), Line {lineEntity.Index} skipped (will retry when slot frees)");
+                continue;
+            }
+
+            // V401.8: Even if no depot found, create a blocking request!
+            float priority = 0.5f;
+            if (depotEntity != Entity.Null)
+            {
+                assignedDepotsThisFrame.Add(depotEntity);
+
+                if (m_TransportDepotLookup.TryGetComponent(depotEntity, out var depotComp))
+                {
+                    priority = depotComp.m_AvailableVehicles > 0
+                        ? (float)depotComp.m_AvailableVehicles / 10f
+                        : 0.1f;
+                }
+            }
+
+            pendingDispatches.Add(new PendingDispatch
+            {
+                LineEntity = lineEntity,
+                DepotEntity = depotEntity,  // V401.8: May be Entity.Null!
+                ZoneId = assignment.m_AssignedZoneId,
+                Priority = priority
+            });
+        }
+    }
+
+    private bool ShouldCreateRequestForLine(
+        Entity lineEntity,
+        out LineDepotZoneAssignment assignment,
+        out TransportLine transportLine)
+    {
+        assignment = default;
+        transportLine = default;
+
+        if (!m_LineZoneLookup.TryGetComponent(lineEntity, out assignment))
+        {
+            // Kein Zone-Assignment - normal, nicht loggen
+            return false;
+        }
+
+        if (!assignment.IsRestrictionActive)
+        {
+            // V401.41: Removed verbose log (fires every frame for every unrestricted line)
+            return false;
+        }
+
+        if (!m_ZoneIdToEntity.ContainsKey(assignment.m_AssignedZoneId))
+        {
+            DebugLog($"[DepotZoneDispatch] Line {lineEntity.Index}: Zone {assignment.m_AssignedZoneId} not found/inactive");
+            return false;
+        }
+
+        if (!m_TransportLineLookup.TryGetComponent(lineEntity, out transportLine))
+        {
+            DebugLog($"[DepotZoneDispatch] Line {lineEntity.Index}: No TransportLine component");
+            return false;
+        }
+
+        if ((transportLine.m_Flags & TransportLineFlags.RequireVehicles) == 0)
+        {
+            // Line braucht kein Fahrzeug - normal, nicht loggen (würde spammen)
+            return false;
+        }
+
+        if (transportLine.m_VehicleRequest != Entity.Null)
+        {
+            if (m_TransportVehicleRequestLookup.HasComponent(transportLine.m_VehicleRequest))
+            {
+                // V401.41: Removed verbose log (fires every frame for every line with active request)
+                return false;
+            }
+        }
+
+        DebugLog($"[DepotZoneDispatch] Line {lineEntity.Index}: Needs vehicle, Zone {assignment.m_AssignedZoneId}");
+        return true;
+    }
+
+    // V401.14: Uses cached depot list instead of iterating all depots
+    private Entity FindDepotInZone(
+        Entity lineEntity,
+        int zoneId,
+        NativeArray<Entity> allDepots,  // V401.14: Fallback if cache miss
+        NativeHashSet<Entity> assignedDepotsThisFrame)
+    {
+        if (!m_ZoneIdToEntity.TryGetValue(zoneId, out Entity zoneEntity))
+            return Entity.Null;
+
+        if (!m_PrefabRefLookup.TryGetComponent(lineEntity, out var linePrefabRef))
+            return Entity.Null;
+
+        if (!m_RouteConnectionLookup.TryGetComponent(linePrefabRef.m_Prefab, out var routeConnection))
+            return Entity.Null;
+
+        TransportType requiredType = GetTransportTypeFromRouteConnection(routeConnection);
+        // V401.41: Removed verbose "Searching depot" log (fires every frame per blocking entry)
+
+        // V401.14: Try to use cached depot list first
+        if (m_DepotZoneSystem.TryGetCachedDepotsInZone(zoneId, out var cachedDepots) && cachedDepots.IsCreated)
+        {
+
+            for (int i = 0; i < cachedDepots.Length; i++)
+            {
+                Entity depot = cachedDepots[i];
+
+                // V401.3 FIX: Skip wenn bereits in diesem Frame zugewiesen
+                if (assignedDepotsThisFrame.Contains(depot))
+                {
+                    DebugLog($"[DepotZoneDispatch]   Depot {depot.Index}: Skip (already assigned this frame)");
+                    continue;
+                }
+
+                // Entity validation (could be destroyed since cache was built)
+                if (!EntityManager.Exists(depot))
+                    continue;
+
+                if (!m_TransportDepotLookup.TryGetComponent(depot, out var transportDepot))
+                    continue;
+
+                if ((transportDepot.m_Flags & TransportDepotFlags.HasAvailableVehicles) == 0)
+                {
+                    DebugLog($"[DepotZoneDispatch]   Depot {depot.Index}: Skip (no available vehicles)");
+                    continue;
+                }
+
+                // V401.23: Zone-Lines get PRIORITY for their zone-depots!
+                // V401.24c: Added reversed request check
+                if (transportDepot.m_TargetRequest != Entity.Null)
+                {
+                    if (m_TransportVehicleRequestLookup.HasComponent(transportDepot.m_TargetRequest))
+                    {
+                        var existingRequest = m_TransportVehicleRequestLookup[transportDepot.m_TargetRequest];
+
+                        // V401.24c: Check if m_Route is actually a TransportLine!
+                        // Reversed requests have m_Route = depot entity, not a line.
+                        if (!m_TransportLineLookup.HasComponent(existingRequest.m_Route))
+                        {
+                            // Reversed request (depot offering vehicles) — safe to take over
+                            // V401.41: Removed verbose "Taking over reversed request" log
+                        }
+                        else
+                        {
+                            // Normal request from a line - check if it's a zone-line of THIS zone
+                            bool existingIsZoneLine = false;
+                            if (m_LineZoneLookup.TryGetComponent(existingRequest.m_Route, out var existingLineZone))
+                            {
+                                // V401.36: Must check IsRestrictionActive too! (consistent with Fallback path)
+                                if (existingLineZone.IsRestrictionActive)
+                                {
+                                    existingIsZoneLine = (existingLineZone.m_AssignedZoneId == zoneId);
+                                }
+                                // If !IsRestrictionActive → existingIsZoneLine stays false → takeover allowed
+                            }
+
+                            if (existingIsZoneLine)
+                            {
+                                // Another zone-line already has this depot - skip
+                                DebugLog($"[DepotZoneDispatch]   Depot {depot.Index}: Skip (zone-line {existingRequest.m_Route.Index} already using)");
+                                continue;
+                            }
+
+                            // Non-zone-line or disabled restriction - we take priority!
+                            DebugLog($"[DepotZoneDispatch]   Depot {depot.Index}: Taking over from non-zone line {existingRequest.m_Route.Index}");
+                        }
+                        // Don't skip - we'll overwrite the request below
+                    }
+                }
+
+                if (!m_PrefabRefLookup.TryGetComponent(depot, out var depotPrefabRef))
+                    continue;
+
+                if (!m_TransportDepotDataLookup.TryGetComponent(depotPrefabRef.m_Prefab, out var depotData))
+                    continue;
+
+                if (depotData.m_TransportType != requiredType)
+                {
+                    DebugLog($"[DepotZoneDispatch]   Depot {depot.Index}: Skip (type {depotData.m_TransportType} != {requiredType})");
+                    continue;
+                }
+
+                // V401.14: No IsDepotInZone check needed - cache guarantees depot is in zone!
+                DebugLog($"[DepotZoneDispatch]   Depot {depot.Index}: FOUND! Available={transportDepot.m_AvailableVehicles}");
+                return depot;
+            }
+
+            DebugLog($"[DepotZoneDispatch] No available depot in zone {zoneId} (checked {cachedDepots.Length} cached depots)");
+            return Entity.Null;
+        }
+
+        // V401.14: Fallback to old method if cache miss (should be rare)
+        DebugLog($"[DepotZoneDispatch] Cache miss for zone {zoneId}, using fallback");
+        return FindDepotInZoneFallback(lineEntity, zoneId, zoneEntity, requiredType, allDepots, assignedDepotsThisFrame);
+    }
+
+    /// <summary>
+    /// V401.34: Fallback method when cache miss occurs. Uses old O(depots × polygon) approach.
+    /// Now includes full takeover logic (reversed requests, zone-line priority) matching cached path.
+    /// </summary>
+    private Entity FindDepotInZoneFallback(
+        Entity lineEntity,
+        int zoneId,
+        Entity zoneEntity,
+        TransportType requiredType,
+        NativeArray<Entity> depots,
+        NativeHashSet<Entity> assignedDepotsThisFrame)
+    {
+        int checkedCount = 0;
+        for (int i = 0; i < depots.Length; i++)
+        {
+            Entity depot = depots[i];
+            checkedCount++;
+
+            if (assignedDepotsThisFrame.Contains(depot))
+                continue;
+
+            if (!m_TransportDepotLookup.TryGetComponent(depot, out var transportDepot))
+                continue;
+
+            if ((transportDepot.m_Flags & TransportDepotFlags.HasAvailableVehicles) == 0)
+                continue;
+
+            // V401.34: Full takeover logic (same as cached path)
+            if (transportDepot.m_TargetRequest != Entity.Null)
+            {
+                if (m_TransportVehicleRequestLookup.HasComponent(transportDepot.m_TargetRequest))
+                {
+                    var existingRequest = m_TransportVehicleRequestLookup[transportDepot.m_TargetRequest];
+
+                    // Reversed request? → Takeover allowed
+                    if (!m_TransportLineLookup.HasComponent(existingRequest.m_Route))
+                    {
+                        // V401.41: Removed verbose "reversed request" log
+                    }
+                    else
+                    {
+                        // Normal request from a line - check if zone-line of SAME zone
+                        bool existingIsZoneLine = false;
+                        if (m_LineZoneLookup.TryGetComponent(existingRequest.m_Route, out var existingLineZone))
+                        {
+                            if (existingLineZone.IsRestrictionActive)
+                            {
+                                existingIsZoneLine = (existingLineZone.m_AssignedZoneId == zoneId);
+                            }
+                        }
+
+                        if (existingIsZoneLine)
+                        {
+                            // Another zone-line of THIS zone already has this depot - skip
+                            DebugLog($"[DepotZoneDispatch] Fallback: Depot {depot.Index} occupied by zone-line {existingRequest.m_Route.Index}");
+                            continue;
+                        }
+
+                        // Non-zone-line or different zone - takeover allowed!
+                        DebugLog($"[DepotZoneDispatch] Fallback: Depot {depot.Index} takeover from non-zone line {existingRequest.m_Route.Index}");
+                    }
+                }
+            }
+
+            if (!m_PrefabRefLookup.TryGetComponent(depot, out var depotPrefabRef))
+                continue;
+
+            if (!m_TransportDepotDataLookup.TryGetComponent(depotPrefabRef.m_Prefab, out var depotData))
+                continue;
+
+            if (depotData.m_TransportType != requiredType)
+                continue;
+
+            if (!m_DepotZoneSystem.IsDepotInZone(depot, zoneEntity))
+                continue;
+
+            DebugLog($"[DepotZoneDispatch] Fallback: Depot {depot.Index} FOUND!");
+            return depot;
+        }
+
+        DebugLog($"[DepotZoneDispatch] Fallback: No depot found (checked {checkedCount})");
+        return Entity.Null;
+    }
+
+    /// <summary>
+    /// V401.40: Find a depot that is NOT in any zone.
+    /// Inverse logic to FindDepotInZone() — searches for non-zone depot for unrestricted lines.
+    /// </summary>
+    private Entity FindNonZoneDepot(
+        Entity lineEntity,
+        NativeArray<Entity> allDepots,
+        NativeHashSet<Entity> assignedDepotsThisFrame)
+    {
+        if (!m_PrefabRefLookup.TryGetComponent(lineEntity, out var linePrefabRef))
+            return Entity.Null;
+
+        if (!m_RouteConnectionLookup.TryGetComponent(linePrefabRef.m_Prefab, out var routeConnection))
+            return Entity.Null;
+
+        TransportType requiredType = GetTransportTypeFromRouteConnection(routeConnection);
+        // V401.41: Removed verbose "Searching" log (fires every frame per blocking entry)
+
+        int checkedCount = 0;
+        for (int i = 0; i < allDepots.Length; i++)
+        {
+            Entity depot = allDepots[i];
+            checkedCount++;
+
+            // V401.43: Check if depot is in a zone
+            if (m_DepotToZoneId.ContainsKey(depot))
+            {
+                // Depot is in a zone - check if zone allows unrestricted lines
+                if (!m_DepotsAllowingUnrestricted.Contains(depot))
+                    continue;  // Skip restrictive zone-depot
+                // V401.43: Zone allows unrestricted - this depot is available!
+            }
+
+            // Skip if already assigned this frame
+            if (assignedDepotsThisFrame.Contains(depot))
+                continue;
+
+            if (!EntityManager.Exists(depot))
+                continue;
+
+            if (!m_TransportDepotLookup.TryGetComponent(depot, out var transportDepot))
+                continue;
+
+            if ((transportDepot.m_Flags & TransportDepotFlags.HasAvailableVehicles) == 0)
+                continue;
+
+            // Availability check (same takeover logic as FindDepotInZone)
+            if (transportDepot.m_TargetRequest != Entity.Null)
+            {
+                if (m_TransportVehicleRequestLookup.HasComponent(transportDepot.m_TargetRequest))
+                {
+                    var existingRequest = m_TransportVehicleRequestLookup[transportDepot.m_TargetRequest];
+
+                    // Reversed request? → Takeover allowed
+                    if (m_TransportLineLookup.HasComponent(existingRequest.m_Route))
+                    {
+                        // Normal request from a line — skip (don't steal from other lines)
+                        continue;
+                    }
+                    // V401.41: Removed verbose "reversed request" log
+                }
+            }
+
+            // Type check
+            if (!m_PrefabRefLookup.TryGetComponent(depot, out var depotPrefabRef))
+                continue;
+
+            if (!m_TransportDepotDataLookup.TryGetComponent(depotPrefabRef.m_Prefab, out var depotData))
+                continue;
+
+            if (depotData.m_TransportType != requiredType)
+                continue;
+
+            // V401.43: Log differently for zone-depots that allow unrestricted
+            bool isOpenZoneDepot = m_DepotToZoneId.ContainsKey(depot);
+            if (isOpenZoneDepot)
+            {
+                DebugLog($"[DepotZoneDispatch] V401.43: Open zone-depot {depot.Index} FOUND! Available={transportDepot.m_AvailableVehicles}");
+            }
+            else
+            {
+                DebugLog($"[DepotZoneDispatch] V401.40: Non-zone depot {depot.Index} FOUND! Available={transportDepot.m_AvailableVehicles}");
+            }
+            return depot;
+        }
+
+        DebugLog($"[DepotZoneDispatch] V401.40: No non-zone depot found (checked {checkedCount})");
+        return Entity.Null;
+    }
+
+    // ═══════════════════════════════════════════════════════════════
+    // PHASE 4: CREATE
+    // ═══════════════════════════════════════════════════════════════
+
+    private void CreateAllRequests(
+        NativeList<PendingDispatch> pendingDispatches,
+        NativeArray<Entity> createdRequests)
+    {
+        // Frame bucket: divides time into 8 buckets (>>4 = 16-frame groups, &7 = mod 8).
+        // Offset by 4 to avoid collision with native system's current bucket.
+        uint frameIndex = (m_SimulationSystem.frameIndex >> 4) & 7u;
+        uint targetFrame = (frameIndex + 4) & 7u;
+
+        for (int i = 0; i < pendingDispatches.Length; i++)
+        {
+            Entity request = EntityManager.CreateEntity(m_TransportVehicleRequestArchetype);
+
+            EntityManager.SetComponentData(request, new ServiceRequest(reversed: false));
+
+            // V401.3: Priority wurde bereits in Collect-Phase berechnet (Heisenbug-Fix!)
+            // Dort waren die Lookups noch gültig, hier sind sie nach CreateEntity stale.
+            EntityManager.SetComponentData(request, new TransportVehicleRequest(
+                pendingDispatches[i].LineEntity,
+                pendingDispatches[i].Priority
+            ));
+
+            // RequestGroup(8u) = "process in 8 update frames" — matches native system's group size
+            EntityManager.SetComponentData(request, new RequestGroup(8u));
+            EntityManager.AddSharedComponent(request, new UpdateFrame(targetFrame));
+
+            EntityManager.AddComponent<PathInformation>(request);
+            EntityManager.AddBuffer<PathElement>(request);
+
+            createdRequests[i] = request;
+        }
+    }
+
+    // ═══════════════════════════════════════════════════════════════
+    // PHASE 6: APPLY
+    // ═══════════════════════════════════════════════════════════════
+
+    private void ApplyDispatches(
+        NativeList<PendingDispatch> pendingDispatches,
+        NativeArray<Entity> createdRequests,
+        NativeQueue<SetupQueueItem> pathfindQueue)
+    {
+        uint currentFrame = m_SimulationSystem.frameIndex;
+
+        // V401.16: Deferred destruction — collect entities to destroy after loop
+        using var toDestroy = new NativeList<Entity>(Allocator.Temp);
+
+        // V401.32: Deferred destruction for old takeover requests
+        using var oldRequestsToDestroy = new NativeList<Entity>(Allocator.Temp);
+
+        for (int i = 0; i < pendingDispatches.Length; i++)
+        {
+            var dispatch = pendingDispatches[i];
+            Entity request = createdRequests[i];
+
+            // Entity validity check
+            if (!EntityManager.Exists(dispatch.LineEntity))
+            {
+                // V401.16: Deferred destruction
+                if (EntityManager.Exists(request))
+                    toDestroy.Add(request);
+                continue;
+            }
+
+            if (!m_TransportLineLookup.HasComponent(dispatch.LineEntity))
+            {
+                // V401.16: Deferred destruction
+                if (EntityManager.Exists(request))
+                    toDestroy.Add(request);
+                continue;
+            }
+
+            // Set Line.m_VehicleRequest (ALWAYS - blocks native system!)
+            var transportLine = m_TransportLineLookup[dispatch.LineEntity];
+            transportLine.m_VehicleRequest = request;
+            m_TransportLineLookup[dispatch.LineEntity] = transportLine;
+
+            // V401.8: Handle blocking request (no depot)
+            if (dispatch.IsBlocking)
+            {
+                // V401.10: Safety limit — don't create unbounded blocking requests
+                // V401.18: This should NEVER happen now (checked in CollectPendingDispatches)
+                if (m_BlockingRequests.Count >= MAX_BLOCKING_REQUESTS)
+                {
+                    // V401.18: Safety net only — CollectPendingDispatches should prevent this
+                    Mod.LogWarn($"[DepotZoneDispatch] V401.18 WARNING: Unexpected blocking limit reached in ApplyDispatches for Line {dispatch.LineEntity.Index}!");
+                    transportLine.m_VehicleRequest = Entity.Null;
+                    m_TransportLineLookup[dispatch.LineEntity] = transportLine;
+
+                    // V401.16: Deferred destruction
+                    if (EntityManager.Exists(request))
+                        toDestroy.Add(request);
+
+                    DebugLog($"[DepotZoneDispatch] Blocking limit reached ({MAX_BLOCKING_REQUESTS}), Line {dispatch.LineEntity.Index} released to native");
+                    continue;
+                }
+
+                // Store in blocking requests map for later processing
+                m_BlockingRequests[dispatch.LineEntity] = new BlockingRequestInfo
+                {
+                    RequestEntity = request,
+                    ZoneId = dispatch.ZoneId,
+                    CreatedFrame = currentFrame
+                };
+
+                DebugLog($"[DepotZoneDispatch] Blocking request created: Line {dispatch.LineEntity.Index}, Zone {dispatch.ZoneId} (waiting for depot)");
+                m_RequestsCreatedThisFrame++;
+                continue;
+            }
+
+            // Normal request with depot
+            if (!EntityManager.Exists(dispatch.DepotEntity) ||
+                !m_TransportDepotLookup.HasComponent(dispatch.DepotEntity))
+            {
+                // Depot gone - convert to blocking request
+                m_BlockingRequests[dispatch.LineEntity] = new BlockingRequestInfo
+                {
+                    RequestEntity = request,
+                    ZoneId = dispatch.ZoneId,
+                    CreatedFrame = currentFrame
+                };
+                DebugLog($"[DepotZoneDispatch] Depot disappeared, converted to blocking: Line {dispatch.LineEntity.Index}");
+                m_RequestsCreatedThisFrame++;
+                continue;
+            }
+
+            // V401.32: Take over depot, cleaning up any existing non-zone request (DEFERRED)
+            var transportDepot = m_TransportDepotLookup[dispatch.DepotEntity];
+
+            // IMPORTANT: Save old request entity BEFORE overwriting!
+            Entity oldRequestEntity = transportDepot.m_TargetRequest;
+
+            if (oldRequestEntity != Entity.Null &&
+                m_TransportVehicleRequestLookup.HasComponent(oldRequestEntity))
+            {
+                // There's an existing request - clean references now, destroy later
+                var oldRequest = m_TransportVehicleRequestLookup[oldRequestEntity];
+                Entity oldRoute = oldRequest.m_Route;
+
+                // V401.24c: Check if m_Route is a TransportLine or a reversed request
+                if (m_TransportLineLookup.HasComponent(oldRoute))
+                {
+                    // Normal request - clean up line reference
+                    DebugLog($"[DepotZoneDispatch]   Taking over depot from line {oldRoute.Index}");
+
+                    if (m_TransportLineLookup.TryGetComponent(oldRoute, out var oldLineData))
+                    {
+                        if (oldLineData.m_VehicleRequest == oldRequestEntity)
+                        {
+                            oldLineData.m_VehicleRequest = Entity.Null;
+                            m_TransportLineLookup[oldRoute] = oldLineData;
+                        }
+                    }
+                }
+                else
+                {
+                    // Reversed request - no line to clean up
+                }
+
+                // V401.38: Clean ServiceDispatch buffer entry for old request
+                if (m_ServiceDispatchLookup.TryGetBuffer(dispatch.DepotEntity, out var dispatchBuf))
+                {
+                    for (int j = dispatchBuf.Length - 1; j >= 0; j--)
+                    {
+                        if (dispatchBuf[j].m_Request == oldRequestEntity)
+                        {
+                            dispatchBuf.RemoveAt(j);
+                            DebugLog($"[DepotZoneDispatch]   V401.38: Removed stale ServiceDispatch entry for request {oldRequestEntity.Index}");
+                            break;
+                        }
+                    }
+                }
+
+                // V401.32: Deferred destruction — collect for batch destroy at end
+                oldRequestsToDestroy.Add(oldRequestEntity);
+                DebugLog($"[DepotZoneDispatch]   Queued old request {oldRequestEntity.Index} for deferred destruction");
+            }
+
+            transportDepot.m_TargetRequest = request;
+            m_TransportDepotLookup[dispatch.DepotEntity] = transportDepot;
+
+            // Pathfinding
+            if (!EnqueuePathfinding(pathfindQueue, request, dispatch.LineEntity, dispatch.DepotEntity))
+            {
+                DebugLog($"[DepotZoneDispatch] Pathfinding FAILED - converting to blocking request");
+
+                // Revert depot
+                transportDepot.m_TargetRequest = Entity.Null;
+                m_TransportDepotLookup[dispatch.DepotEntity] = transportDepot;
+
+                // Convert to blocking request
+                m_BlockingRequests[dispatch.LineEntity] = new BlockingRequestInfo
+                {
+                    RequestEntity = request,
+                    ZoneId = dispatch.ZoneId,
+                    CreatedFrame = currentFrame
+                };
+            }
+            else
+            {
+                DebugLog($"[DepotZoneDispatch] Request {i}: Line {dispatch.LineEntity.Index} -> Depot {dispatch.DepotEntity.Index}, Zone {dispatch.ZoneId}");
+                m_RequestsCreatedThisFrame++;
+            }
+        }
+
+        // V401.39: Deferred destruction via ECB
+        if (toDestroy.Length > 0 || oldRequestsToDestroy.Length > 0)
+        {
+            var ecb = m_EndFrameBarrier.CreateCommandBuffer();
+
+            // V401.16: Destroy all collected entities AFTER the loop
+            for (int j = 0; j < toDestroy.Length; j++)
+            {
+                if (EntityManager.Exists(toDestroy[j]))
+                    ecb.DestroyEntity(toDestroy[j]);
+            }
+
+            // V401.32: Destroy old takeover requests AFTER the loop
+            for (int j = 0; j < oldRequestsToDestroy.Length; j++)
+            {
+                if (EntityManager.Exists(oldRequestsToDestroy[j]))
+                    ecb.DestroyEntity(oldRequestsToDestroy[j]);
+            }
+        }
+    }
+
+    private bool EnqueuePathfinding(
+        NativeQueue<SetupQueueItem> pathfindQueue,
+        Entity request,
+        Entity lineEntity,
+        Entity depotEntity)
+    {
+        if (!m_PrefabRefLookup.TryGetComponent(lineEntity, out var linePrefabRef))
+            return false;
+
+        if (!m_RouteConnectionLookup.TryGetComponent(linePrefabRef.m_Prefab, out var routeConnection))
+            return false;
+
+        PathMethod pathMethods = RouteUtils.GetPathMethods(
+            routeConnection.m_RouteConnectionType,
+            RouteType.TransportLine,
+            routeConnection.m_RouteTrackType,
+            routeConnection.m_RouteRoadType,
+            routeConnection.m_RouteSizeClass
+        );
+
+        PathfindParameters parameters = new PathfindParameters
+        {
+            m_MaxSpeed = new float2(277.77777f, 277.77777f),
+            m_WalkSpeed = new float2(5.555556f, 5.555556f),
+            m_Weights = new PathfindWeights(1f, 1f, 1f, 1f),
+            m_Methods = pathMethods,
+            m_IgnoredRules = RuleFlags.ForbidCombustionEngines |
+                             RuleFlags.ForbidHeavyTraffic |
+                             RuleFlags.ForbidPrivateTraffic |
+                             RuleFlags.ForbidSlowTraffic |
+                             RuleFlags.AvoidBicycles,
+            m_PathfindFlags = PathfindFlags.IgnoreExtraEndAccessRequirements
+        };
+
+        SetupQueueTarget origin = new SetupQueueTarget
+        {
+            m_Type = SetupTargetType.CurrentLocation,
+            m_Methods = pathMethods,
+            m_TrackTypes = routeConnection.m_RouteTrackType,
+            m_RoadTypes = routeConnection.m_RouteRoadType,
+            m_Entity = depotEntity
+        };
+
+        SetupQueueTarget destination = new SetupQueueTarget
+        {
+            m_Type = SetupTargetType.RouteWaypoints,
+            m_Methods = pathMethods,
+            m_TrackTypes = routeConnection.m_RouteTrackType,
+            m_RoadTypes = routeConnection.m_RouteRoadType,
+            m_Entity = lineEntity
+        };
+
+        pathfindQueue.Enqueue(new SetupQueueItem(request, parameters, origin, destination));
+
+        return true;
+    }
+
+    // ═══════════════════════════════════════════════════════════════
+    // HELPERS
+    // ═══════════════════════════════════════════════════════════════
+
+    private TransportType GetTransportTypeFromRouteConnection(RouteConnectionData routeConnection)
+    {
+        if (routeConnection.m_RouteTrackType == TrackTypes.Train)
+            return TransportType.Train;
+        if (routeConnection.m_RouteTrackType == TrackTypes.Tram)
+            return TransportType.Tram;
+        if (routeConnection.m_RouteTrackType == TrackTypes.Subway)
+            return TransportType.Subway;
+        if (routeConnection.m_RouteRoadType == RoadTypes.Watercraft)
+            return TransportType.Ship;
+        if (routeConnection.m_RouteRoadType == RoadTypes.Airplane)
+            return TransportType.Airplane;
+        if (routeConnection.m_RouteRoadType == RoadTypes.Helicopter)
+            return TransportType.Helicopter;
+
+        return TransportType.Bus;
+    }
+
+    private void RefreshZoneCacheIfNeeded()
+    {
+        int currentCount = m_ZoneQuery.CalculateEntityCount();
+
+        // V401.11: Force refresh periodically to catch edge cases (e.g. zone deleted while paused)
+        m_ZoneCacheForceRefreshCounter++;
+        bool forceRefresh = m_ZoneCacheForceRefreshCounter >= ZONE_CACHE_FORCE_REFRESH_INTERVAL;
+
+        if (currentCount == m_LastZoneCount && !forceRefresh)
+            return;
+
+        if (forceRefresh)
+            m_ZoneCacheForceRefreshCounter = 0;
+
+        m_LastZoneCount = currentCount;
+        m_ZoneIdToEntity.Clear();
+        m_DepotToZoneIdDirty = true;  // V401.27: Invalidate depot lookup when zone cache changes
+
+        if (currentCount == 0)
+            return;
+
+        using var zones = m_ZoneQuery.ToEntityArray(Allocator.Temp);
+
+        for (int i = 0; i < zones.Length; i++)
+        {
+            Entity zone = zones[i];
+
+            if (m_DepotZoneDataLookup.TryGetComponent(zone, out var data) && data.m_IsActive)
+            {
+                m_ZoneIdToEntity[data.m_ZoneId] = zone;
+            }
+        }
+    }
+}

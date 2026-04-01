@@ -1,0 +1,131 @@
+using Colossal.Serialization.Entities;
+using Unity.Entities;
+using Unity.Collections;
+
+namespace C2VM.TrafficToolEssentials.Components
+{
+    /// <summary>
+    /// V418.95: ECS-konformer Speicher für ÖPNV-History.
+    /// Singleton-Komponente auf dedizierter Entity.
+    ///
+    /// Timing: 48 Datenpunkte × 30 Spielminuten = 24h Spielzeit-History
+    /// Pattern: Identisch zu VehicleStatsHistoryComponent
+    /// </summary>
+    public struct TransitStatsHistoryComponent : IComponentData, ISerializable
+    {
+        private const ushort CURRENT_SCHEMA = 1;
+
+        public const int HISTORY_SIZE = 48;
+        public const float SAMPLE_INTERVAL = 0.0208333f;  // 30 Spielminuten = 30/1440
+
+        // Ring-Buffer Histories
+        public FixedList128Bytes<ushort> PassengerHistory;
+        public FixedList128Bytes<ushort> VehicleHistory;
+
+        // Timing-State
+        public float LastSampleTime;
+        public byte WriteIndex;
+        public byte Count;
+        public byte Initialized;
+
+        public bool ShouldSample(float currentNormalizedTime)
+        {
+            if (Initialized == 0) return true;
+            if (LastSampleTime <= 0f) return true;
+
+            float timeDelta = currentNormalizedTime - LastSampleTime;
+            if (timeDelta < 0f) timeDelta += 1f;  // Day wrap-around
+
+            return timeDelta >= SAMPLE_INTERVAL;
+        }
+
+        public void AddSamples(int passengers, int vehicles, float normalizedTime)
+        {
+            AddToHistory(ref PassengerHistory, (ushort)Unity.Mathematics.math.clamp(passengers, 0, 65535));
+            AddToHistory(ref VehicleHistory, (ushort)Unity.Mathematics.math.clamp(vehicles, 0, 65535));
+
+            LastSampleTime = normalizedTime;
+            WriteIndex = (byte)((WriteIndex + 1) % HISTORY_SIZE);
+            if (Count < HISTORY_SIZE) Count++;
+            Initialized = 1;
+        }
+
+        private void AddToHistory(ref FixedList128Bytes<ushort> history, ushort value)
+        {
+            if (history.Length < HISTORY_SIZE)
+                history.Add(value);
+            else
+                history[WriteIndex] = value;
+        }
+
+        public int[] ToIntArray(ref FixedList128Bytes<ushort> source, ref int[] cache)
+        {
+            if (Count == 0)
+                return System.Array.Empty<int>();
+
+            if (cache == null || cache.Length != Count)
+                cache = new int[Count];
+
+            int readIndex = (WriteIndex - Count + HISTORY_SIZE) % HISTORY_SIZE;
+
+            for (int i = 0; i < Count; i++)
+            {
+                int idx = (readIndex + i) % HISTORY_SIZE;
+                cache[i] = idx < source.Length ? source[idx] : 0;
+            }
+
+            return cache;
+        }
+
+        // === SERIALIZATION ===
+
+        public void Serialize<TWriter>(TWriter writer) where TWriter : IWriter
+        {
+            writer.Write(CURRENT_SCHEMA);
+            writer.Write(LastSampleTime);
+            writer.Write(WriteIndex);
+            writer.Write(Count);
+            writer.Write(Initialized);
+            SerializeHistory(writer, PassengerHistory);
+            SerializeHistory(writer, VehicleHistory);
+        }
+
+        public void Deserialize<TReader>(TReader reader) where TReader : IReader
+        {
+            reader.Read(out ushort _);
+            reader.Read(out LastSampleTime);
+            reader.Read(out WriteIndex);
+            reader.Read(out Count);
+            reader.Read(out Initialized);
+            PassengerHistory = DeserializeHistory(reader);
+            VehicleHistory = DeserializeHistory(reader);
+
+            // Sanity checks für korrupte Savegames
+            if (WriteIndex >= HISTORY_SIZE) WriteIndex = 0;
+            if (Count > HISTORY_SIZE) Count = HISTORY_SIZE;
+            if (LastSampleTime < 0f || LastSampleTime > 1f || float.IsNaN(LastSampleTime))
+                LastSampleTime = 0f;
+        }
+
+        private static void SerializeHistory<TWriter>(TWriter writer, FixedList128Bytes<ushort> history)
+            where TWriter : IWriter
+        {
+            writer.Write((byte)history.Length);
+            for (int i = 0; i < history.Length; i++)
+                writer.Write(history[i]);
+        }
+
+        private static FixedList128Bytes<ushort> DeserializeHistory<TReader>(TReader reader)
+            where TReader : IReader
+        {
+            var history = new FixedList128Bytes<ushort>();
+            reader.Read(out byte len);
+            for (int i = 0; i < len && i < HISTORY_SIZE; i++)
+            {
+                reader.Read(out ushort val);
+                history.Add(val);
+            }
+            return history;
+        }
+    }
+}

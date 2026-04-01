@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+﻿import { useCallback, useEffect, useMemo, useState } from 'react';
 import styled from 'styled-components';
 
 import engine from 'cohtml/cohtml';
@@ -8,11 +8,19 @@ import { MainPanelState } from '@/constants';
 
 import Header from './header';
 import Content from './content';
+import TrafficPanel from '@/components/traffic-panel';
 
 import FloatingButton from '@/components/common/floating-button';
 import CustomPhaseMainPanel from '@/components/custom-phase-tool/main-panel';
 import FunctionSelection from '@/components/function-selection';
+import JunctionSelection from '@/components/junction-selection';
 import GreenWavePanel from '@/components/custom-phase-tool/main-panel/GreenWavePanel';
+import MobilityHubPanel from '@/components/mobility-hub';
+import TransitOperationsPanel from '@/components/transit-operations';
+import DepotZonesPanel from '@/components/depot-zones';
+
+// Import TTE icon - webpack resolves to actual path
+import tteIconPath from '@/assets/tte-icon.svg';
 
 const defaultPanel = {
   title: "",
@@ -24,10 +32,13 @@ const defaultPanel = {
   items: []
 };
 
+// V402.3.1 FE-C1: bindValue() auf Module-Ebene — verhindert Memory Leak durch neue Subscription pro Render
+const mainPanel$ = bindValue<string>("C2VM.TLE", "GetMainPanel", "{}");
+
 const useMainPanel = () => {
   const [panel, setPanel] = useState<MainPanel>(defaultPanel);
 
-  const result = useValue(bindValue("C2VM.TLE", "GetMainPanel", "{}"));
+  const result = useValue(mainPanel$);
 
   useEffect(() => {
     const newPanel = JSON.parse(result);
@@ -48,7 +59,7 @@ const useMainPanel = () => {
 // Wrapper für Side-by-Side Layout (Phase Editor + GreenWave)
 const ToolWrapper = styled.div`
   position: absolute;
-  top: calc(10rem + var(--floatingToggleSize));
+  top: 50rem; /* V402.3.1 FE-C4: calc() nicht CS2-kompatibel — 10rem + ~40rem floatingToggleSize */
   left: 0rem;
   display: flex;
   flex-direction: row;
@@ -67,13 +78,55 @@ const MainContainer = styled.div`
 const GreenWaveContainer = styled.div`
   border-radius: 4rem;
   overflow: hidden;
-  max-height: inherit;
+  max-height: 100%;
 `;
+
+// V401.76: Game Load Counter — reagiert auf Save/Load Events
+const gameLoadedCounter$ = bindValue<number>('C2VM.TLE', 'tle.gameLoadedCounter', 0);
 
 export default function MainPanel() {
   const [showFloatingButton, setShowFloatingButton] = useState(false);
   const [showPanel, setShowPanel] = useState(false);
   const [showGreenWavePanel, setShowGreenWavePanel] = useState(false);
+  const [showMobilityHubPanel, setShowMobilityHubPanel] = useState(false);
+  const [showTransitPanel, setShowTransitPanel] = useState(false);
+
+  // V400.35: Depot Zones Panel state
+  const [showDepotZonesPanel, setShowDepotZonesPanel] = useState(false);
+  const [depotZonesLineId, setDepotZonesLineId] = useState<number | null>(null);
+  const [depotZonesLineName, setDepotZonesLineName] = useState<string>('');
+  // V400.59: Track when Transit Panel should be hidden (drawing OR zones tab)
+  const [hideTransitPanel, setHideTransitPanel] = useState(false);
+  // V400.59: Remember expanded line when Transit Panel is temporarily hidden
+  // V418.59: Multi-Expand — mehrere Karten gleichzeitig offen
+  const [transitExpandedLines, setTransitExpandedLines] = useState<Set<number>>(new Set());
+
+  // V401.76: Track game loads to reset UI state
+  const gameLoadedCounter = useValue(gameLoadedCounter$);
+
+  // V401.76: Reset all panel states when game is loaded
+  // Verhindert stale entity references nach Save/Load
+  useEffect(() => {
+    // Skip initial mount (counter starts at 0, first load sets it to 1)
+    if (gameLoadedCounter === 0) return;
+
+    // Reset Depot Zones Panel
+    setShowDepotZonesPanel(false);
+    setDepotZonesLineId(null);
+    setDepotZonesLineName('');
+    setHideTransitPanel(false);
+
+    // Reset Transit Panel
+    setShowTransitPanel(false);
+    setTransitExpandedLines(new Set());
+
+    // Reset andere Panels
+    setShowGreenWavePanel(false);
+    setShowMobilityHubPanel(false);
+
+    // Dragging state auch resetten
+    setDragging(false);
+  }, [gameLoadedCounter]);
 
   const [top, setTop] = useState(-999999);
   const [left, setLeft] = useState(-999999);
@@ -102,6 +155,21 @@ export default function MainPanel() {
       setShowGreenWavePanel(false);
     }
   }, [panel.showPanel, panel.state]);
+
+  // V419.28: Schließe Sub-Panels bei State-Wechsel zu Empty/CustomPhase/Hidden
+  // Verhindert dass Transit/DepotZones Panel neben JunctionSelection angezeigt wird
+  useEffect(() => {
+    if (panel.state === MainPanelState.Empty ||
+        panel.state === MainPanelState.CustomPhase ||
+        panel.state === MainPanelState.Hidden) {
+      setShowTransitPanel(false);
+      setShowDepotZonesPanel(false);
+      setDepotZonesLineId(null);
+      setDepotZonesLineName('');
+      setHideTransitPanel(false);
+      setShowMobilityHubPanel(false);
+    }
+  }, [panel.state]);
 
   // Save everything when the panel is closed
   useEffect(() => {
@@ -180,12 +248,36 @@ export default function MainPanel() {
   // Handlers für GreenWavePanel
   const handleOpenGreenWave = useCallback(() => setShowGreenWavePanel(true), []);
   const handleCloseGreenWave = useCallback(() => setShowGreenWavePanel(false), []);
+  // V380: TCZ frozen - MobilityHub panel disabled
+  const handleOpenMobilityHub = useCallback(() => {}, []); // V380: disabled
+  const handleCloseMobilityHub = useCallback(() => setShowMobilityHubPanel(false), []);
+  // V383: Transit Operations Dashboard
+  const handleOpenTransitOps = useCallback(() => setShowTransitPanel(true), []);
+  const handleCloseTransitOps = useCallback(() => setShowTransitPanel(false), []);
+
+  // V400.35: Depot Zones handlers
+  const handleOpenDepotZones = useCallback((lineId?: number, lineName?: string) => {
+    setDepotZonesLineId(lineId ?? null);
+    setDepotZonesLineName(lineName ?? '');
+    setShowDepotZonesPanel(true);
+  }, []);
+  const handleCloseDepotZones = useCallback(() => {
+    // V400.47: Reset drawing state when panel closes
+    setHideTransitPanel(false);
+    setShowDepotZonesPanel(false);
+    setDepotZonesLineId(null);
+    setDepotZonesLineName('');
+  }, []);
+  // V400.59: Called by DepotZonesPanel when transit panel should be hidden/shown
+  const handleHideTransitPanel = useCallback((hide: boolean) => {
+    setHideTransitPanel(hide);
+  }, []);
 
   return (
     <>
       <FloatingButton
         show={showFloatingButton}
-        src="Media/Game/Icons/TrafficLights.svg"
+        src={tteIconPath}
         tooltip={panel.title}
         onClick={floatingButtonClickHandler}
       />
@@ -195,12 +287,27 @@ export default function MainPanel() {
       >
         {/* MAIN CONTAINER - Phase Editor */}
         <MainContainer>
-          {/* V233: Header für alle States AUSSER CustomPhase (der hat eigenen Header) */}
-          {panel.state != MainPanelState.CustomPhase && <Header title={panel.title} image={panel.image} onMouseDown={mouseDownHandler} />}
-          {/* FUNCTION SELECTION - V233: Now uses standard Header */}
-          {panel.state == MainPanelState.FunctionSelection && <FunctionSelection />}
-          {/* CONTENT - Für Empty und Main States */}
-          {panel.state != MainPanelState.CustomPhase && panel.state != MainPanelState.FunctionSelection && <Content items={panel.items} onOpenGreenWave={handleOpenGreenWave} />}
+          {/* V420.3: Header nur für IntersectionMonitor — TrafficPanel hat eigenen Header */}
+          {panel.state == MainPanelState.IntersectionMonitor && <Header title={panel.title} image={tteIconPath} onMouseDown={mouseDownHandler} />}
+
+          {/* FUNCTION SELECTION */}
+          {panel.state == MainPanelState.FunctionSelection && <FunctionSelection onOpenMobilityHub={handleOpenMobilityHub} onOpenTransitOps={handleOpenTransitOps} />}
+
+          {/* V419.27: JUNCTION SELECTION - Neues Panel für Empty State */}
+          {panel.state == MainPanelState.Empty && <JunctionSelection />}
+
+          {/* V420.3: TRAFFIC PANEL - Neues Design für Main State */}
+          {panel.state == MainPanelState.Main && (
+            <TrafficPanel
+              items={panel.items}
+              onOpenGreenWave={handleOpenGreenWave}
+            />
+          )}
+
+          {/* CONTENT - Legacy für IntersectionMonitor State */}
+          {panel.state == MainPanelState.IntersectionMonitor && (
+            <Content items={panel.items} onOpenGreenWave={handleOpenGreenWave} />
+          )}
           {/* CUSTOM PHASE EDITOR */}
           {panel.state == MainPanelState.CustomPhase && (
             <CustomPhaseMainPanel 
@@ -211,10 +318,42 @@ export default function MainPanel() {
           )}
         </MainContainer>
         
-        {/* GREENWAVE CONTAINER - Only when CustomPhase is active */}
-        {panel.state == MainPanelState.CustomPhase && showGreenWavePanel && (
+        {/* GREENWAVE CONTAINER - Available in Main, IntersectionMonitor and CustomPhase states */}
+        {(panel.state == MainPanelState.Main || panel.state == MainPanelState.IntersectionMonitor || panel.state == MainPanelState.CustomPhase) && showGreenWavePanel && (
           <GreenWaveContainer>
             <GreenWavePanel onClose={handleCloseGreenWave} />
+          </GreenWaveContainer>
+        )}
+      
+        
+        {/* MOBILITY HUB PANEL - V307 */}
+        {showMobilityHubPanel && (
+          <GreenWaveContainer>
+            <MobilityHubPanel onClose={handleCloseMobilityHub} />
+          </GreenWaveContainer>
+        )}
+
+        {/* TRANSIT OPERATIONS DASHBOARD - V383 (V400.59: hide during zones tab or drawing) */}
+        {showTransitPanel && !hideTransitPanel && (
+          <GreenWaveContainer>
+            <TransitOperationsPanel
+              onClose={handleCloseTransitOps}
+              onOpenDepotZones={handleOpenDepotZones}
+              expandedLines={transitExpandedLines}
+              onExpandedLinesChange={setTransitExpandedLines}
+            />
+          </GreenWaveContainer>
+        )}
+
+        {/* V400.35: DEPOT ZONES PANEL */}
+        {showDepotZonesPanel && (
+          <GreenWaveContainer>
+            <DepotZonesPanel
+              onClose={handleCloseDepotZones}
+              selectedLineId={depotZonesLineId}
+              selectedLineName={depotZonesLineName}
+              onHideTransitPanel={handleHideTransitPanel}
+            />
           </GreenWaveContainer>
         )}
       </ToolWrapper>

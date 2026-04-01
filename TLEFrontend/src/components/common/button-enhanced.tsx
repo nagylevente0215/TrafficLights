@@ -49,8 +49,8 @@ const getVariantStyles = (variant: ButtonVariant) => {
         
         /* V232: COHTML doesn't support :not(:disabled), use separate hover */
         &:hover {
+          background: linear-gradient(135deg, #1AEBFF 0%, #33F5FF 100%);
           box-shadow: 0 6rem 12rem rgba(0, 0, 0, 0.4), 0 0 20rem rgba(0, 213, 228, 0.5);
-          filter: brightness(1.15);
         }
       `;
     
@@ -78,8 +78,8 @@ const getVariantStyles = (variant: ButtonVariant) => {
         
         /* V232: COHTML doesn't support :not(:disabled), use separate hover */
         &:hover {
+          background: linear-gradient(135deg, #FF8550 0%, #FFA35C 100%);
           box-shadow: 0 6rem 12rem rgba(0, 0, 0, 0.4), 0 0 20rem rgba(255, 107, 53, 0.5);
-          filter: brightness(1.15);
         }
       `;
   }
@@ -119,13 +119,11 @@ const StyledButton = styled.button<ButtonStyledProps>`
   gap: 8rem;
   
   font-weight: 600;
-  font-family: inherit;
+  font-family: Arial, sans-serif;
   text-align: center;
   cursor: pointer;
   user-select: none;
-  
-  transition: all 0.2s ease;
-  
+
   /* Variant Styles */
   ${props => getVariantStyles(props.$variant)}
   

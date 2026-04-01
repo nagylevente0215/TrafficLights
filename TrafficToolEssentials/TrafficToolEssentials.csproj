@@ -8,7 +8,7 @@
 
         <AssemblyName>C2VM.TrafficToolEssentials</AssemblyName>
         <RootNamespace>C2VM.TrafficToolEssentials</RootNamespace>
-        <Version>2.2.2</Version>
+        <Version>3.0.0</Version>
 
         <!--The file where mod information which is required for publishing mod on PDX mods are stored-->
         <PublishConfigurationPath>Properties\PublishConfiguration.xml</PublishConfigurationPath>

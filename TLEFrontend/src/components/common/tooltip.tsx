@@ -1,150 +1,109 @@
 /**
- * V281 COHTML-SAFE Tooltip
- * 
- * Removed all transform CSS - uses direct positioning instead
- * V257: Increased z-index to ensure tooltips are always on top
- * V281: Added vertical boundary checking to prevent tooltips going off-screen
+ * V420.48 Tooltip Component (uses global context)
+ *
+ * COHTML-KRITISCH:
+ * - Cohtml default: display:flex, flex-direction:column, flex-shrink:0
+ * - Ein div ohne explizite Styles schrumpft auf 0!
+ * - Container MUSS immer flex-row sein für korrektes Layout
+ *
+ * Features:
+ * - delay prop: 0 für Icons, 300-400ms für Kacheln
+ * - Rendert über globalen Context (kein overflow-Problem)
+ * - TTE Snowdrop Design
  */
 
 import { CSSProperties, useCallback, useEffect, useRef, useState } from "react";
-import styled from "styled-components";
+import { useTooltip } from "@/tooltip-context";
 
-// V257: Container wraps both children and tooltip
-const Container = styled.div`
-  display: inline-block;
-  position: relative;
-`;
+type Position = "bottom" | "bottom-start" | "right-start" | "right" | "top" | "top-start" | "left" | "left-start";
 
-// V257: Tooltip styles - very high z-index to appear above everything
-const tooltipBaseStyle: CSSProperties = {
-  position: 'fixed',
-  fontSize: 'var(--fontSizeS)',
-  color: 'rgba(255, 255, 255, 0.95)',
-  background: 'rgba(20, 30, 45, 0.98)',
-  border: '1rem solid rgba(100, 180, 255, 0.4)',
-  borderRadius: '6rem',
-  padding: '10rem 14rem',
-  margin: 0,
-  textAlign: 'left',
-  zIndex: 9999999,
-  maxWidth: '280rem',
-  wordWrap: 'break-word',
-  pointerEvents: 'none',
-};
+interface TooltipProps {
+  position: Position;
+  tooltip: React.ReactNode;
+  delay?: number;
+  tooltipStyle?: CSSProperties;
+  containerStyle?: CSSProperties;
+  children?: React.ReactNode;
+}
 
-// V253: Position offsets - NO transform
-const bottomOffset = { marginTop: 5 };
-const rightOffset = { marginLeft: 5 };
-
-// V253/V281: Minimum padding from screen edges
-const EDGE_PADDING = 10;
-
-export default function Tooltip(props: {position: "bottom" | "bottom-start" | "right-start" | "right", tooltip: React.ReactNode, tooltipStyle?: CSSProperties, children?: React.ReactNode}) {
+export default function Tooltip({ position, tooltip, delay = 0, tooltipStyle, containerStyle, children }: TooltipProps) {
   const containerRef = useRef<HTMLDivElement>(null);
-  const tooltipRef = useRef<HTMLDivElement>(null);
-  const [show, setShow] = useState(false);
-  const [left, setLeft] = useState(0);
-  const [top, setTop] = useState(0);
+  const timeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const [isHovering, setIsHovering] = useState(false);
+  const { show, hide } = useTooltip();
 
   const showTooltip = useCallback(() => {
-    if (containerRef.current && !show) {
-      const element = containerRef.current;
-      const rect = element.getBoundingClientRect();
-      
-      // V253: Calculate position directly, no transform needed
-      if (props.position == "bottom") {
-        // Center below: use rect center, adjust after tooltip renders
-        setLeft(rect.left + rect.width / 2);
-        setTop(rect.bottom + bottomOffset.marginTop);
-      } else if (props.position == "bottom-start") {
-        setLeft(rect.left);
-        setTop(rect.bottom + bottomOffset.marginTop);
-      } else if (props.position == "right-start") {
-        setLeft(rect.right + rightOffset.marginLeft);
-        setTop(rect.top);
-      } else if (props.position == "right") {
-        setLeft(rect.right + rightOffset.marginLeft);
-        setTop(rect.top + rect.height / 2);
+    setIsHovering(true);
+    if (containerRef.current) {
+      const rect = containerRef.current.getBoundingClientRect();
+
+      if (delay > 0) {
+        timeoutRef.current = setTimeout(() => {
+          show(tooltip, rect, position, tooltipStyle);
+        }, delay);
+      } else {
+        show(tooltip, rect, position, tooltipStyle);
       }
-      setShow(true);
     }
-  }, [containerRef, show, props.position]);
+  }, [tooltip, position, tooltipStyle, delay, show]);
 
   const hideTooltip = useCallback(() => {
-    setShow(false);
-  }, []);
-
-  // V253/V281: Adjust position after render to center tooltip and apply boundaries
-  useEffect(() => {
-    if (show && tooltipRef.current) {
-      const timeoutId = setTimeout(() => {
-        if (tooltipRef.current) {
-          const tooltipRect = tooltipRef.current.getBoundingClientRect();
-          const screenWidth = window.innerWidth;
-          const screenHeight = window.innerHeight;
-          
-          // Center adjustment for "bottom" and "right" positions
-          if (props.position === "bottom") {
-            setLeft(prev => prev - tooltipRect.width / 2);
-          } else if (props.position === "right") {
-            setTop(prev => prev - tooltipRect.height / 2);
-          }
-          
-          // V281: Horizontal boundary check
-          if (tooltipRect.left < EDGE_PADDING) {
-            setLeft(EDGE_PADDING);
-          }
-          else if (tooltipRect.right > screenWidth - EDGE_PADDING) {
-            setLeft(screenWidth - EDGE_PADDING - tooltipRect.width);
-          }
-          
-          // V281: Vertical boundary check - NEW!
-          if (tooltipRect.top < EDGE_PADDING) {
-            setTop(EDGE_PADDING);
-          }
-          else if (tooltipRect.bottom > screenHeight - EDGE_PADDING) {
-            setTop(screenHeight - EDGE_PADDING - tooltipRect.height);
-          }
-        }
-      }, 10);
-      
-      return () => clearTimeout(timeoutId);
+    setIsHovering(false);
+    if (timeoutRef.current) {
+      clearTimeout(timeoutRef.current);
+      timeoutRef.current = null;
     }
-  }, [show, props.position]);
+    hide();
+  }, [hide]);
 
-  // Workaround for mouseleave not firing reliably
+  // Cleanup on unmount
   useEffect(() => {
-    if (containerRef.current && show) {
-      const mouseMoveHandler = (e: MouseEvent) => {
-        if (containerRef.current) {
-          const rect = containerRef.current.getBoundingClientRect();
-          if (e.clientX < rect.left || e.clientX > rect.right || e.clientY < rect.top || e.clientY > rect.bottom) {
-            hideTooltip();
-          }
-        }
-      };
-      document.body.addEventListener("mousemove", mouseMoveHandler);
-      return () => document.body.removeEventListener("mousemove", mouseMoveHandler);
-    }
-  }, [containerRef, show, hideTooltip]);
+    return () => {
+      if (timeoutRef.current) {
+        clearTimeout(timeoutRef.current);
+      }
+      hide();
+    };
+  }, [hide]);
 
-  // V253: Tooltip is a CHILD of Container with position:fixed
+  // Mouseleave fallback - nur wenn hovering
+  useEffect(() => {
+    if (!isHovering) return;
+
+    const mouseMoveHandler = (e: MouseEvent) => {
+      if (containerRef.current) {
+        const rect = containerRef.current.getBoundingClientRect();
+        if (e.clientX < rect.left || e.clientX > rect.right || e.clientY < rect.top || e.clientY > rect.bottom) {
+          hideTooltip();
+        }
+      }
+    };
+    document.body.addEventListener("mousemove", mouseMoveHandler);
+    return () => document.body.removeEventListener("mousemove", mouseMoveHandler);
+  }, [isHovering, hideTooltip]);
+
+  // V420.49: Minimaler Container — übernimmt Kind-Größe
+  const baseStyle: CSSProperties = {
+    display: 'flex',
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+  };
+
+  // containerStyle überschreibt baseStyle
+  const finalStyle: CSSProperties = {
+    ...baseStyle,
+    ...containerStyle,
+  };
+
   return (
-    <Container ref={containerRef} onMouseEnter={showTooltip} onMouseLeave={hideTooltip}>
-      {props.children}
-      {show && (
-        <div 
-          ref={tooltipRef} 
-          style={{
-            ...tooltipBaseStyle,
-            left,
-            top,
-            ...props.tooltipStyle
-          }}
-        >
-          {props.tooltip}
-        </div>
-      )}
-    </Container>
+    <div
+      ref={containerRef}
+      style={finalStyle}
+      onMouseEnter={showTooltip}
+      onMouseLeave={hideTooltip}
+    >
+      {children}
+    </div>
   );
 }

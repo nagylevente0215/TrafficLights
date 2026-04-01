@@ -27,8 +27,7 @@ const IconContainer = styled.div<{disabled?: boolean}>`
   margin-left: 0.25em;
   border-radius: 0.2em;
   &:hover {
-    filter: ${props => props.disabled ? "none" : "brightness(1.2) contrast(1.2)"};
-    background: ${props => props.disabled ? "transparent" : "rgba(0, 0, 0, 0.1)"};
+    background: ${props => props.disabled ? "transparent" : "rgba(255, 255, 255, 0.12)"};
   }
 `;
 

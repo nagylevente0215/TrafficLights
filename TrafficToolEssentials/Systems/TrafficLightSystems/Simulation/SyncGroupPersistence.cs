@@ -75,7 +75,7 @@ public static class SyncGroupPersistence
         {
             var data = new SyncGroupsFile
             {
-                Version = 1,
+                Version = 2,  // V418.88: Match SyncGroupsFile default version
                 NextGroupId = nextGroupId,
                 Groups = groups,
                 LastSaved = DateTime.Now

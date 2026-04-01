@@ -12,7 +12,7 @@ interface IconProps extends SVGProps<SVGSVGElement> {
   color?: string;
 }
 
-export default function IconMonitor({ size = '1.5rem', color = 'currentColor', className, ...props }: IconProps) {
+export default function IconMonitor({ size = '1.5rem', color = 'rgba(255, 255, 255, 0.9)', className, ...props }: IconProps) {
   return (
     <svg
       xmlns="http://www.w3.org/2000/svg"

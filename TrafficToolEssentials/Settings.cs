@@ -11,7 +11,7 @@ namespace C2VM.TrafficToolEssentials;
 
 [FileLocation("ModsSettings/C2VM.TrafficToolEssentials/Settings")]
 [SettingsUITabOrder(kTabGeneral, kTabKeyBindings)]
-[SettingsUIGroupOrder(kGroupGeneral, kGroupDefault, kGroupVersion, kGroupMainPanel, kGroupKeyBindingReset)]
+[SettingsUIGroupOrder(kGroupGeneral, kGroupDefault, kGroupDepotZones, kGroupVersion, kGroupMainPanel, kGroupKeyBindingReset)]
 [SettingsUIShowGroupName]
 public class Settings : ModSetting
 {
@@ -30,6 +30,9 @@ public class Settings : ModSetting
     public const string kGroupMainPanel = "GroupMainPanel";
 
     public const string kGroupKeyBindingReset = "GroupKeyBindingReset";
+
+    // V400.55: Depot Zones Settings Group
+    public const string kGroupDepotZones = "GroupDepotZones";
 
     public const string kKeyboardBindingMainPanelToggle = "KeyboardBindingMainPanelToggle";
 
@@ -115,6 +118,11 @@ public class Settings : ModSetting
     [SettingsUISection(kTabGeneral, kGroupDefault)]
     [SettingsUIHideByCondition(typeof(Settings), "IsCompatibilityMode")]
     public bool m_DebugLogging { get; set; }
+
+    // V400.55: Depot Zones Global Toggle — eigene Gruppe in Settings UI
+    [SettingsUISection(kTabGeneral, kGroupDepotZones)]
+    [SettingsUIHideByCondition(typeof(Settings), "IsCompatibilityMode")]
+    public bool m_DepotZonesEnabled { get; set; }
 
     [SettingsUISection(kTabGeneral, kGroupDefault)]
     [SettingsUIButton]
@@ -242,6 +250,7 @@ public class Settings : ModSetting
         m_DefaultAlwaysGreenKerbsideTurn = false;
         m_DefaultExclusivePedestrian = false;
         m_DebugLogging = false;  // V130: Default off for performance
+        m_DepotZonesEnabled = true;  // V418.68: Depot Zones default ON — feature works immediately when zones are created
         m_SuppressCanaryWarningVersion = "";
     }
 

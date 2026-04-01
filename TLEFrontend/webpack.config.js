@@ -63,11 +63,16 @@ module.exports = {
         ],
       },
       {
-        test: /\.(png|jpe?g|gif|svg)$/i,
+        test: /\.(png|jpe?g|gif)$/i,
         type: "asset/resource",
         generator: {
           filename: "images/[name][ext][query]",
         },
+      },
+      {
+        // V419.25: SVG inline als data-URI (vermeidet coui:// Pfadprobleme)
+        test: /\.svg$/i,
+        type: "asset/inline",
       },
     ],
   },
@@ -103,6 +108,10 @@ module.exports = {
   },
   experiments: {
     outputModule: true,
+  },
+  // V413.13b: Disable performance hints (irrelevant for CS2 mods)
+  performance: {
+    hints: false,
   },
   plugins: [
     new MiniCssExtractPlugin(),

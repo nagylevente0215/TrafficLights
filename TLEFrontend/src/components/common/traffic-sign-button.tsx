@@ -8,7 +8,7 @@ const Button = styled.div`
   width: 30rem;
   height: 30rem;
   &:hover {
-    filter: brightness(1.2) contrast(1.2);
+    transform: scale(1.08);
   }
 `;
 

@@ -1,0 +1,1055 @@
+﻿using System;
+using System.Collections.Generic;
+using System.Globalization;
+using System.Text;
+using Unity.Entities;
+using Game.UI;
+using Colossal.UI.Binding;
+using C2VM.TrafficToolEssentials.Components;
+using C2VM.TrafficToolEssentials.Systems.Transit;
+using C2VM.TrafficToolEssentials.Utils;  // V418.70: Backend Localization
+
+namespace C2VM.TrafficToolEssentials.Systems.UI
+{
+    /// <summary>
+    /// V382: Transit Operations UI Bindings
+    /// V400.87: Cached m_DepotZoneDataQuery to avoid CreateEntityQuery in binding callback
+    /// V400.89: Added depotCount per zone to JSON output
+    /// V400.95: Cached m_TransportLineQuery, added FindLineEntityByIndex helper,
+    ///          refactored 3 methods to eliminate CreateEntityQuery memory leaks
+    /// V400.97: Added lineCount per zone to JSON
+    /// V400.97-fix: Replaced per-zone CountLinesAssignedToZone with single-pass BuildLineCountMap
+    /// V400.105: Added tle.getLineTransportType binding for dynamic frontend icons
+    /// V401.45: Added m_AvailableDepotZonesBinding.Update() after SetLineDepotZone and
+    ///          SetLineDepotZoneEnabled for immediate lineCount UI refresh.
+    /// V401.46: Extended zone JSON with activeVehicles, maxVehicles, activityHistory array.
+    /// </summary>
+    public partial class UISystem
+    {
+        // Transit Systems
+        private TransitOperationsSystem m_TransitOperationsSystem;
+        private VehicleStatsSystem m_VehicleStatsSystem;
+
+        // Cached JSON builders
+        // V400.4: Separate StringBuilders to prevent reentrancy issues
+        private StringBuilder m_TransitJsonBuilder = new StringBuilder(8192);
+        private StringBuilder m_VehicleStatsJsonBuilder = new StringBuilder(4096);
+
+        // V418.38: Binding-Referenzen für manuelles Update
+        private GetterValueBinding<string> m_VehicleStatsBinding;
+        private GetterValueBinding<string> m_TransitDataBinding;
+        private StringBuilder m_LinesByTypeJsonBuilder = new StringBuilder(16384);
+
+        // V400.32: Depot Zones JSON builder
+        private StringBuilder m_DepotZonesJsonBuilder = new StringBuilder(2048);
+
+        // V401.56: Reusable dictionary to avoid allocation per UI refresh
+        // Best Practice: Clear() behält Kapazität, new Dictionary() allokiert neu
+        private Dictionary<int, int> m_LineCountMap = new Dictionary<int, int>();
+
+        // V400.43: Binding field for manual .Update() from DepotZoneBindings
+        private GetterValueBinding<string> m_AvailableDepotZonesBinding;
+
+        // V400.54: Binding field for manual .Update() after toggle
+        private GetterValueBinding<bool> m_DepotZonesEnabledBinding;
+
+        // V400.87: Cached query for depot zones (avoid CreateEntityQuery in binding callback)
+        private EntityQuery m_DepotZoneDataQuery;
+
+        // V400.95: Cached query for transport lines (avoid CreateEntityQuery in methods)
+        private EntityQuery m_TransportLineQuery;
+
+        // V399.17: Cached JSON strings to avoid ToString() allocation every frame
+        private string m_CachedTransitDataJson = "{}";
+        private int m_LastTransitDataHash = 0;
+        private string m_CachedVehicleStatsJson = "{}";
+        private int m_LastVehicleStatsHash = 0;
+
+        // V399.18: Cached Lines JSON per transit type — avoid full rebuild every call
+        private Dictionary<int, string> m_CachedLinesJson = new Dictionary<int, string>();
+        private Dictionary<int, int> m_CachedLinesHash = new Dictionary<int, int>();
+
+        // V399.18: Panel visibility — skip expensive operations when panel is closed
+        private bool m_TransitPanelVisible = false;
+        public void SetTransitPanelVisible(bool visible)
+        {
+            m_TransitPanelVisible = visible;
+            m_TransitOperationsSystem?.SetPanelVisible(visible);
+            m_VehicleStatsSystem?.SetPanelVisible(visible);
+        }
+
+        /// <summary>
+        /// V418.60: Reset all Transit caches on game load.
+        /// Ensures fresh data (including colors) after loading a savegame.
+        /// </summary>
+        public void ResetTransitCaches()
+        {
+            m_CachedTransitDataJson = "{}";
+            m_LastTransitDataHash = 0;
+            m_CachedVehicleStatsJson = "{}";
+            m_LastVehicleStatsHash = 0;
+            m_CachedLinesJson.Clear();
+            m_CachedLinesHash.Clear();
+            Mod.LogDebug("[UISystem.Transit] V418.60: Transit caches reset for game load");
+        }
+
+        /// <summary>
+        /// Initialize transit bindings - call from OnCreate
+        /// </summary>
+        private void InitializeTransitBindings()
+        {
+            m_TransitOperationsSystem = World.GetOrCreateSystemManaged<TransitOperationsSystem>();
+            m_VehicleStatsSystem = World.GetOrCreateSystemManaged<VehicleStatsSystem>();
+
+            Mod.m_Log.Info("V382: Transit bindings initialized");
+        }
+
+        /// <summary>
+        /// Add transit bindings - call from AddUIBindings
+        /// </summary>
+        private void AddTransitBindings()
+        {
+            // V400.87: Cache query for depot zones binding (performance)
+            m_DepotZoneDataQuery = EntityManager.CreateEntityQuery(
+                ComponentType.ReadOnly<DepotZoneData>());
+
+            // V400.95: Cache query for transport lines (used by multiple methods)
+            m_TransportLineQuery = EntityManager.CreateEntityQuery(
+                ComponentType.ReadOnly<Game.Routes.TransportLine>());
+
+            // Main transit data (summary)
+            // V418.38: Bindings speichern für manuelles Update
+            m_TransitDataBinding = new GetterValueBinding<string>(
+                "C2VM.TLE",
+                "tle.transitData",
+                () => GetTransitDataJson()
+            );
+            AddBinding(m_TransitDataBinding);
+
+            // Vehicle statistics (individual traffic)
+            m_VehicleStatsBinding = new GetterValueBinding<string>(
+                "C2VM.TLE",
+                "tle.vehicleStats",
+                () => GetVehicleStatsJson()
+            );
+            AddBinding(m_VehicleStatsBinding);
+
+            // Transit lines by type (callable)
+            AddBinding(new CallBinding<int, string>(
+                "C2VM.TLE",
+                "tle.transitLines",
+                (typeId) => GetTransitLinesByTypeJson(typeId)
+            ));
+
+            // V398.6: Current game hour for chart time labels
+            AddBinding(new GetterValueBinding<int>(
+                "C2VM.TLE",
+                "tle.gameHour",
+                () => GetCurrentGameHour()
+            ));
+
+            // V399.11: Set custom line number (TTE internal)
+            AddBinding(new CallBinding<int, string, bool>(
+                "C2VM.TLE",
+                "tle.setLineNumber",
+                (entityIndex, customNumber) => SetLineNumber(entityIndex, customNumber)
+            ));
+
+            // V399.11: Set line name (via game's NameSystem)
+            AddBinding(new CallBinding<int, string, bool>(
+                "C2VM.TLE",
+                "tle.setLineName",
+                (entityIndex, newName) => SetLineName(entityIndex, newName)
+            ));
+
+            // V399.18: Panel visibility trigger from frontend
+            AddBinding(new TriggerBinding<bool>(
+                "C2VM.TLE",
+                "tle.setTransitPanelVisible",
+                (visible) => SetTransitPanelVisible(visible)
+            ));
+
+            // V400.32: Depot Zone Assignment - Get assigned zone for a line
+            AddBinding(new CallBinding<int, int>(
+                "C2VM.TLE",
+                "tle.getLineDepotZone",
+                (entityIndex) => GetLineDepotZoneId(entityIndex)
+            ));
+
+            // V400.32: Depot Zone Assignment - Set zone for a line
+            AddBinding(new CallBinding<int, int, bool>(
+                "C2VM.TLE",
+                "tle.setLineDepotZone",
+                (entityIndex, zoneId) => SetLineDepotZone(entityIndex, zoneId)
+            ));
+
+            // V400.105: Get transport type for a line (returns string for frontend icon)
+            AddBinding(new CallBinding<int, string>(
+                "C2VM.TLE",
+                "tle.getLineTransportType",
+                (entityIndex) => GetLineTransportType(entityIndex)
+            ));
+
+            // V400.43: Get available depot zones for dropdown (saved as field for manual .Update())
+            m_AvailableDepotZonesBinding = new GetterValueBinding<string>(
+                "C2VM.TLE",
+                "tle.availableDepotZones",
+                () => GetAvailableDepotZonesJson()
+            );
+            AddBinding(m_AvailableDepotZonesBinding);
+
+            // V400.42: Depot Zones Feature Toggle (V400.54: saved as field for .Update())
+            m_DepotZonesEnabledBinding = new GetterValueBinding<bool>(
+                "C2VM.TLE",
+                "tle.depotZonesEnabled",
+                () => m_TransitOperationsSystem?.IsDepotZonesEnabled() ?? false
+            );
+            AddBinding(m_DepotZonesEnabledBinding);
+
+            AddBinding(new TriggerBinding<bool>(
+                "C2VM.TLE",
+                "tle.setDepotZonesEnabled",
+                (enabled) => {
+                    m_TransitOperationsSystem?.SetDepotZonesEnabled(enabled);
+                    m_DepotZonesEnabledBinding?.Update();
+                }
+            ));
+
+            // V401.43: Toggle "allow unrestricted lines" for a zone
+            AddBinding(new TriggerBinding<int, bool>(
+                "C2VM.TLE",
+                "tle.setZoneAllowUnrestricted",
+                (zoneId, allow) =>
+                {
+                    var zoneEntity = m_DepotZoneSystem?.GetZoneById(zoneId) ?? Entity.Null;
+                    if (zoneEntity != Entity.Null)
+                    {
+                        m_DepotZoneSystem?.SetZoneAllowUnrestrictedLines(zoneEntity, allow);
+                        m_AvailableDepotZonesBinding?.Update();  // Refresh UI
+                    }
+                }
+            ));
+
+            // V400.56: Per-line depot zone toggle
+            AddBinding(new CallBinding<int, bool, bool>(
+                "C2VM.TLE",
+                "tle.setLineDepotZoneEnabled",
+                (entityIndex, enabled) => SetLineDepotZoneEnabled(entityIndex, enabled)
+            ));
+
+            Mod.m_Log.Info("V382: Transit bindings added");
+        }
+
+        /// <summary>
+        /// V398.6: Get current game hour (0-23)
+        /// </summary>
+        private int GetCurrentGameHour()
+        {
+            if (m_TimeSystem == null) return 12;
+            float normalizedTime = m_TimeSystem.normalizedTime;
+            int hour = (int)(normalizedTime * 24f) % 24;
+            return hour;
+        }
+
+        /// <summary>
+        /// Update transit bindings - call from OnUpdate
+        /// </summary>
+        // V418.38: Counter für Update-Throttling (nicht jeden Frame)
+        private int m_TransitUpdateCounter = 0;
+        private const int TRANSIT_UPDATE_INTERVAL = 120; // ~2 Sekunden bei 60 FPS
+
+        private void UpdateTransitBindings()
+        {
+            // V418.38: Bindings nur alle ~2 Sekunden updaten (nicht jeden Frame)
+            m_TransitUpdateCounter++;
+            if (m_TransitUpdateCounter < TRANSIT_UPDATE_INTERVAL)
+                return;
+
+            m_TransitUpdateCounter = 0;
+
+            // V418.38: Bindings manuell updaten — GetterValueBinding pushed NICHT automatisch!
+            m_VehicleStatsBinding?.Update();
+            m_TransitDataBinding?.Update();
+        }
+
+        // ========================================
+        // JSON Serialization Methods
+        // ========================================
+
+        // V393: Debug logging removed (was V384a counters)
+
+        private string GetTransitDataJson()
+        {
+            var summary = m_TransitOperationsSystem?.GetSummary();
+
+            if (summary == null)
+                return "{}";
+
+            // V399.17: Quick hash to detect changes — avoid ToString() allocation when data unchanged
+            // V418.95: Hash um History-Längen UND letzte Werte erweitert
+            // WICHTIG: Nur Länge reicht nicht — bei gleichbleibenden Zahlen
+            // würde der Hash gleich bleiben obwohl neue Samples hinzukamen!
+            int paxHistLen = summary.PassengerHistory?.Length ?? 0;
+            int paxHistLast = (paxHistLen > 0) ? summary.PassengerHistory[paxHistLen - 1] : 0;
+            int vehHistLen = summary.VehicleHistory?.Length ?? 0;
+            int vehHistLast = (vehHistLen > 0) ? summary.VehicleHistory[vehHistLen - 1] : 0;
+
+            int hash = HashCode.Combine(
+                HashCode.Combine(summary.TotalLines, summary.TotalVehicles, summary.TotalPassengers, summary.TotalCapacity),
+                paxHistLen, paxHistLast, vehHistLen, vehHistLast
+            );
+
+            if (hash == m_LastTransitDataHash)
+                return m_CachedTransitDataJson;
+
+            m_LastTransitDataHash = hash;
+
+            // V399.17: Append() instead of AppendFormat() — avoids boxing of int values
+            m_TransitJsonBuilder.Clear();
+            m_TransitJsonBuilder.Append("{\"totalLines\":");
+            m_TransitJsonBuilder.Append(summary.TotalLines);
+            m_TransitJsonBuilder.Append(",\"totalVehicles\":");
+            m_TransitJsonBuilder.Append(summary.TotalVehicles);
+            m_TransitJsonBuilder.Append(",\"totalPassengers\":");
+            m_TransitJsonBuilder.Append(summary.TotalPassengers);
+            m_TransitJsonBuilder.Append(",\"totalCapacity\":");
+            m_TransitJsonBuilder.Append(summary.TotalCapacity);
+            m_TransitJsonBuilder.Append(",\"occupancyPercent\":");
+            m_TransitJsonBuilder.AppendFormat(CultureInfo.InvariantCulture, "{0:F1}", summary.TotalOccupancyPercent);
+            m_TransitJsonBuilder.Append(",\"busLines\":");
+            m_TransitJsonBuilder.Append(summary.BusLines);
+            m_TransitJsonBuilder.Append(",\"tramLines\":");
+            m_TransitJsonBuilder.Append(summary.TramLines);
+            m_TransitJsonBuilder.Append(",\"subwayLines\":");
+            m_TransitJsonBuilder.Append(summary.SubwayLines);
+            m_TransitJsonBuilder.Append(",\"trainLines\":");
+            m_TransitJsonBuilder.Append(summary.TrainLines);
+            m_TransitJsonBuilder.Append(",\"shipLines\":");
+            m_TransitJsonBuilder.Append(summary.ShipLines);
+            m_TransitJsonBuilder.Append(",\"airLines\":");
+            m_TransitJsonBuilder.Append(summary.AirLines);
+
+            // V418.95: History Arrays für Übersicht-Tab Graphen
+            m_TransitJsonBuilder.Append(',');
+            AppendHistoryArray(m_TransitJsonBuilder, "passengerHistory", summary.PassengerHistory);
+            m_TransitJsonBuilder.Append(',');
+            AppendHistoryArray(m_TransitJsonBuilder, "vehicleHistory", summary.VehicleHistory);
+
+            m_TransitJsonBuilder.Append('}');
+
+            m_CachedTransitDataJson = m_TransitJsonBuilder.ToString();
+            return m_CachedTransitDataJson;
+        }
+
+        private string GetVehicleStatsJson()
+        {
+            var stats = m_VehicleStatsSystem?.GetStats();
+
+            if (stats == null)
+                return "{}";
+
+            // V418.45: Hash erweitert um Fleet Size Felder
+            int hash = HashCode.Combine(
+                HashCode.Combine(stats.TotalActive, stats.PersonalCars, stats.Taxis, stats.Trucks),
+                HashCode.Combine(stats.ServiceVehicles, stats.PostVans, stats.Ambulances, stats.Hearses),
+                HashCode.Combine(stats.GarbageTrucks, stats.MaintenanceVehicles, stats.PoliceCars, stats.FireEngines),
+                HashCode.Combine(stats.ParkedVehicles, stats.ParkedPersonalCars, stats.TrucksImport, stats.TrucksExport),
+                HashCode.Combine(stats.TrucksIntern, stats.PassengersEnRoute, stats.CargoLoad, stats.RoadCondition),
+                HashCode.Combine(stats.AmbulanceFleet, stats.HearseFleet, stats.PoliceFleet, stats.FireFleet),
+                HashCode.Combine(stats.GarbageFleet, stats.MaintenanceFleet, stats.PostFleet, stats.ActiveBicycles)
+            );
+
+            if (hash == m_LastVehicleStatsHash)
+                return m_CachedVehicleStatsJson;
+
+            m_LastVehicleStatsHash = hash;
+
+            // V400.4: Use dedicated VehicleStats StringBuilder
+            m_VehicleStatsJsonBuilder.Clear();
+            m_VehicleStatsJsonBuilder.Append("{\"totalActive\":");
+            m_VehicleStatsJsonBuilder.Append(stats.TotalActive);
+            m_VehicleStatsJsonBuilder.Append(",\"personalCars\":");
+            m_VehicleStatsJsonBuilder.Append(stats.PersonalCars);
+            m_VehicleStatsJsonBuilder.Append(",\"taxis\":");
+            m_VehicleStatsJsonBuilder.Append(stats.Taxis);
+            m_VehicleStatsJsonBuilder.Append(",\"trucks\":");
+            m_VehicleStatsJsonBuilder.Append(stats.Trucks);
+            m_VehicleStatsJsonBuilder.Append(",\"serviceVehicles\":");
+            m_VehicleStatsJsonBuilder.Append(stats.ServiceVehicles);
+
+            // Percentages (float — must use InvariantCulture)
+            m_VehicleStatsJsonBuilder.Append(",\"personalCarPercent\":");
+            m_VehicleStatsJsonBuilder.AppendFormat(CultureInfo.InvariantCulture, "{0:F1}", stats.PersonalCarPercent);
+            m_VehicleStatsJsonBuilder.Append(",\"taxiPercent\":");
+            m_VehicleStatsJsonBuilder.AppendFormat(CultureInfo.InvariantCulture, "{0:F1}", stats.TaxiPercent);
+            m_VehicleStatsJsonBuilder.Append(",\"truckPercent\":");
+            m_VehicleStatsJsonBuilder.AppendFormat(CultureInfo.InvariantCulture, "{0:F1}", stats.TruckPercent);
+            m_VehicleStatsJsonBuilder.Append(",\"servicePercent\":");
+            m_VehicleStatsJsonBuilder.AppendFormat(CultureInfo.InvariantCulture, "{0:F1}", stats.ServicePercent);
+
+            // V397: Trend percentages
+            m_VehicleStatsJsonBuilder.Append(",\"totalTrend\":");
+            m_VehicleStatsJsonBuilder.AppendFormat(CultureInfo.InvariantCulture, "{0:F1}", stats.TotalTrend);
+            m_VehicleStatsJsonBuilder.Append(",\"personalCarTrend\":");
+            m_VehicleStatsJsonBuilder.AppendFormat(CultureInfo.InvariantCulture, "{0:F1}", stats.PersonalCarTrend);
+            m_VehicleStatsJsonBuilder.Append(",\"truckTrend\":");
+            m_VehicleStatsJsonBuilder.AppendFormat(CultureInfo.InvariantCulture, "{0:F1}", stats.TruckTrend);
+
+            // V414.0: Additional trends
+            m_VehicleStatsJsonBuilder.Append(",\"taxiTrend\":");
+            m_VehicleStatsJsonBuilder.AppendFormat(CultureInfo.InvariantCulture, "{0:F1}", stats.TaxiTrend);
+            m_VehicleStatsJsonBuilder.Append(",\"serviceTrend\":");
+            m_VehicleStatsJsonBuilder.AppendFormat(CultureInfo.InvariantCulture, "{0:F1}", stats.ServiceTrend);
+
+            // V414.0: Individual service vehicle counts
+            m_VehicleStatsJsonBuilder.Append(",\"ambulances\":");
+            m_VehicleStatsJsonBuilder.Append(stats.Ambulances);
+            m_VehicleStatsJsonBuilder.Append(",\"hearses\":");
+            m_VehicleStatsJsonBuilder.Append(stats.Hearses);
+            m_VehicleStatsJsonBuilder.Append(",\"garbageTrucks\":");
+            m_VehicleStatsJsonBuilder.Append(stats.GarbageTrucks);
+            m_VehicleStatsJsonBuilder.Append(",\"maintenanceVehicles\":");
+            m_VehicleStatsJsonBuilder.Append(stats.MaintenanceVehicles);
+            m_VehicleStatsJsonBuilder.Append(",\"policeCars\":");
+            m_VehicleStatsJsonBuilder.Append(stats.PoliceCars);
+            m_VehicleStatsJsonBuilder.Append(",\"fireEngines\":");
+            m_VehicleStatsJsonBuilder.Append(stats.FireEngines);
+            m_VehicleStatsJsonBuilder.Append(",\"postVans\":");
+            m_VehicleStatsJsonBuilder.Append(stats.PostVans);
+            m_VehicleStatsJsonBuilder.Append(",\"postVanPercent\":");
+            m_VehicleStatsJsonBuilder.AppendFormat(CultureInfo.InvariantCulture, "{0:F1}", stats.PostVanPercent);
+
+            // V416.0: Parked vehicles
+            m_VehicleStatsJsonBuilder.Append(",\"parkedVehicles\":");
+            m_VehicleStatsJsonBuilder.Append(stats.ParkedVehicles);
+            // V418.36: Parked PKW only
+            m_VehicleStatsJsonBuilder.Append(",\"parkedPersonalCars\":");
+            m_VehicleStatsJsonBuilder.Append(stats.ParkedPersonalCars);
+
+            // V416.0: LKW Split
+            m_VehicleStatsJsonBuilder.Append(",\"trucksImport\":");
+            m_VehicleStatsJsonBuilder.Append(stats.TrucksImport);
+            m_VehicleStatsJsonBuilder.Append(",\"trucksExport\":");
+            m_VehicleStatsJsonBuilder.Append(stats.TrucksExport);
+            m_VehicleStatsJsonBuilder.Append(",\"trucksIntern\":");
+            m_VehicleStatsJsonBuilder.Append(stats.TrucksIntern);
+
+            // V418.32: Passengers and Cargo
+            m_VehicleStatsJsonBuilder.Append(",\"passengersEnRoute\":");
+            m_VehicleStatsJsonBuilder.Append(stats.PassengersEnRoute);
+            m_VehicleStatsJsonBuilder.Append(",\"cargoLoad\":");
+            m_VehicleStatsJsonBuilder.Append(stats.CargoLoad);
+
+            // V418.48: Road Condition
+            m_VehicleStatsJsonBuilder.Append(",\"roadCondition\":");
+            m_VehicleStatsJsonBuilder.Append(stats.RoadCondition);
+
+            // V418.93: Bicycles + E-Scooters
+            m_VehicleStatsJsonBuilder.Append(",\"activeBicycles\":");
+            m_VehicleStatsJsonBuilder.Append(stats.ActiveBicycles);
+
+            // V418.45: Fleet Sizes (echte Kapazitäten aus Service-Gebäuden)
+            m_VehicleStatsJsonBuilder.Append(",\"ambulanceFleet\":");
+            m_VehicleStatsJsonBuilder.Append(stats.AmbulanceFleet);
+            m_VehicleStatsJsonBuilder.Append(",\"hearseFleet\":");
+            m_VehicleStatsJsonBuilder.Append(stats.HearseFleet);
+            m_VehicleStatsJsonBuilder.Append(",\"policeFleet\":");
+            m_VehicleStatsJsonBuilder.Append(stats.PoliceFleet);
+            m_VehicleStatsJsonBuilder.Append(",\"fireFleet\":");
+            m_VehicleStatsJsonBuilder.Append(stats.FireFleet);
+            m_VehicleStatsJsonBuilder.Append(",\"garbageFleet\":");
+            m_VehicleStatsJsonBuilder.Append(stats.GarbageFleet);
+            m_VehicleStatsJsonBuilder.Append(",\"maintenanceFleet\":");
+            m_VehicleStatsJsonBuilder.Append(stats.MaintenanceFleet);
+            m_VehicleStatsJsonBuilder.Append(",\"postFleet\":");
+            m_VehicleStatsJsonBuilder.Append(stats.PostFleet);
+
+            m_VehicleStatsJsonBuilder.Append(',');
+
+            // Total history array
+            AppendHistoryArray(m_VehicleStatsJsonBuilder, "history", stats.History);
+            m_VehicleStatsJsonBuilder.Append(',');
+
+            // V397: Per-category history arrays
+            AppendHistoryArray(m_VehicleStatsJsonBuilder, "personalCarHistory", stats.PersonalCarHistory);
+            m_VehicleStatsJsonBuilder.Append(',');
+
+            AppendHistoryArray(m_VehicleStatsJsonBuilder, "truckHistory", stats.TruckHistory);
+            m_VehicleStatsJsonBuilder.Append(',');
+
+            // V414.0: Additional history arrays
+            AppendHistoryArray(m_VehicleStatsJsonBuilder, "taxiHistory", stats.TaxiHistory);
+            m_VehicleStatsJsonBuilder.Append(',');
+
+            AppendHistoryArray(m_VehicleStatsJsonBuilder, "serviceHistory", stats.ServiceHistory);
+
+            m_VehicleStatsJsonBuilder.Append('}');
+
+            m_CachedVehicleStatsJson = m_VehicleStatsJsonBuilder.ToString();
+            return m_CachedVehicleStatsJson;
+        }
+
+        /// <summary>
+        /// V400.4: Helper to append a named int[] as a JSON array to any StringBuilder.
+        /// </summary>
+        private void AppendHistoryArray(StringBuilder sb, string name, int[] data)
+        {
+            sb.Append('"');
+            sb.Append(name);
+            sb.Append("\":[");
+            if (data != null && data.Length > 0)
+            {
+                for (int i = 0; i < data.Length; i++)
+                {
+                    if (i > 0) sb.Append(',');
+                    sb.Append(data[i]);
+                }
+            }
+            sb.Append(']');
+        }
+
+        private string GetTransitLinesByTypeJson(int typeId)
+        {
+            // V399.22: REMOVED panel visibility check — causes race condition!
+            // Frontend: trigger('setTransitPanelVisible') is async
+            // Frontend: call('transitLines') is sync and doesn't wait
+            // Result: m_TransitPanelVisible is still false → empty list returned
+
+            var transitType = (TransitType)typeId;
+            var lines = m_TransitOperationsSystem?.GetLinesByType(transitType);
+
+            if (lines == null || lines.Count == 0)
+                return "[]";
+
+            // V399.26: Quick hash — includes history lengths AND last values!
+            // V418.67: Added Name, CustomLineNumber, StopCount, Capacity, DepotZone fields
+            int hash = lines.Count;
+            for (int li = 0; li < lines.Count; li++)
+            {
+                var line = lines[li];
+                // Primary data (V418.58: Color hinzugefügt für Stale-Fix)
+                hash = HashCode.Combine(hash,
+                    line.CurrentPassengers,
+                    line.WaitingPassengers,
+                    line.VehicleCount,
+                    line.Color);
+
+                // V418.67: Zusätzliche Felder für vollständige Invalidierung
+                hash = HashCode.Combine(hash,
+                    line.Name?.GetHashCode() ?? 0,
+                    line.CustomLineNumber?.GetHashCode() ?? 0,
+                    line.StopCount,
+                    line.Capacity);
+
+                // V418.67: Depot Zone Felder
+                hash = HashCode.Combine(hash,
+                    line.AssignedDepotZoneId,
+                    line.IsDepotZoneEnabled ? 1 : 0);
+
+                // V399.26: History lengths + last values (detects ANY change)
+                int miniLen = line.MiniHistory?.Length ?? 0;
+                int miniLast = miniLen > 0 ? line.MiniHistory[miniLen - 1] : 0;
+                int waitLen = line.WaitingMiniHistory?.Length ?? 0;
+                int waitLast = waitLen > 0 ? line.WaitingMiniHistory[waitLen - 1] : 0;
+                int histLen = line.PassengerHistory?.Length ?? 0;
+                int histLast = histLen > 0 ? line.PassengerHistory[histLen - 1] : 0;
+
+                hash = HashCode.Combine(hash, miniLen, miniLast, waitLen, waitLast, histLen, histLast);
+            }
+
+            if (m_CachedLinesHash.TryGetValue(typeId, out var lastHash) && lastHash == hash)
+            {
+                return m_CachedLinesJson.TryGetValue(typeId, out var cachedJson) ? cachedJson : "[]";
+            }
+
+            m_CachedLinesHash[typeId] = hash;
+
+            // V400.4: Use dedicated LinesByType StringBuilder
+            m_LinesByTypeJsonBuilder.Clear();
+            m_LinesByTypeJsonBuilder.Append('[');
+
+            bool first = true;
+            foreach (var line in lines)
+            {
+                if (!first) m_LinesByTypeJsonBuilder.Append(',');
+                first = false;
+
+                m_LinesByTypeJsonBuilder.Append("{\"id\":");
+                m_LinesByTypeJsonBuilder.Append(line.Entity.Index);
+                m_LinesByTypeJsonBuilder.Append(",\"name\":\"");
+                m_LinesByTypeJsonBuilder.Append(EscapeJson(line.Name));
+                m_LinesByTypeJsonBuilder.Append("\",\"lineNumber\":");
+                m_LinesByTypeJsonBuilder.Append(line.LineNumber);
+                // V399.11: Custom line number
+                if (!string.IsNullOrEmpty(line.CustomLineNumber))
+                {
+                    m_LinesByTypeJsonBuilder.Append(",\"customLineNumber\":\"");
+                    m_LinesByTypeJsonBuilder.Append(EscapeJson(line.CustomLineNumber));
+                    m_LinesByTypeJsonBuilder.Append('"');
+                }
+                m_LinesByTypeJsonBuilder.Append(",\"type\":");
+                m_LinesByTypeJsonBuilder.Append((int)line.Type);
+                m_LinesByTypeJsonBuilder.Append(",\"color\":\"#");
+                m_LinesByTypeJsonBuilder.AppendFormat("{0:X6}", line.Color);
+                m_LinesByTypeJsonBuilder.Append("\",\"vehicles\":");
+                m_LinesByTypeJsonBuilder.Append(line.VehicleCount);
+                m_LinesByTypeJsonBuilder.Append(",\"passengers\":");
+                m_LinesByTypeJsonBuilder.Append(line.CurrentPassengers);
+                m_LinesByTypeJsonBuilder.Append(",\"waitingPassengers\":");
+                m_LinesByTypeJsonBuilder.Append(line.WaitingPassengers);
+                m_LinesByTypeJsonBuilder.Append(",\"capacity\":");
+                m_LinesByTypeJsonBuilder.Append(line.Capacity);
+                m_LinesByTypeJsonBuilder.Append(",\"occupancy\":");
+                m_LinesByTypeJsonBuilder.AppendFormat(CultureInfo.InvariantCulture, "{0:F1}", line.OccupancyPercent);
+                m_LinesByTypeJsonBuilder.Append(",\"maxOccupancy24h\":");
+                m_LinesByTypeJsonBuilder.Append(line.MaxOccupancy24h);
+                m_LinesByTypeJsonBuilder.Append(",\"stops\":");
+                m_LinesByTypeJsonBuilder.Append(line.StopCount);
+                m_LinesByTypeJsonBuilder.Append(",\"passengerTrend\":");
+                m_LinesByTypeJsonBuilder.AppendFormat(CultureInfo.InvariantCulture, "{0:F1}", line.PassengerTrend);
+                m_LinesByTypeJsonBuilder.Append(",\"oneHourTrend\":");
+                m_LinesByTypeJsonBuilder.AppendFormat(CultureInfo.InvariantCulture, "{0:F1}", line.OneHourTrend);
+
+                // V400.32: Depot zone assignment
+                m_LinesByTypeJsonBuilder.Append(",\"depotZoneId\":");
+                m_LinesByTypeJsonBuilder.Append(line.AssignedDepotZoneId);
+
+                // V400.56: Per-line depot zone enabled flag
+                m_LinesByTypeJsonBuilder.Append(",\"depotZoneEnabled\":");
+                m_LinesByTypeJsonBuilder.Append(line.IsDepotZoneEnabled ? "true" : "false");
+
+                // History array
+                m_LinesByTypeJsonBuilder.Append(",");
+                AppendHistoryArray(m_LinesByTypeJsonBuilder, "history", line.PassengerHistory);
+                m_LinesByTypeJsonBuilder.Append(",");
+
+                // V398.8: Mini history array (60-minute, 5-min intervals)
+                AppendHistoryArray(m_LinesByTypeJsonBuilder, "miniHistory", line.MiniHistory);
+                m_LinesByTypeJsonBuilder.Append(",");
+
+                // V399.11: Waiting passengers mini history array
+                AppendHistoryArray(m_LinesByTypeJsonBuilder, "waitingMiniHistory", line.WaitingMiniHistory);
+
+                m_LinesByTypeJsonBuilder.Append('}');
+            }
+
+            m_LinesByTypeJsonBuilder.Append(']');
+
+            var result = m_LinesByTypeJsonBuilder.ToString();
+            m_CachedLinesJson[typeId] = result;
+            return result;
+        }
+
+        /// <summary>
+        /// V399.11: Set custom line number for TTE display
+        /// </summary>
+        private bool SetLineNumber(int entityIndex, string customNumber)
+        {
+            try
+            {
+                foreach (var line in m_TransitOperationsSystem.GetAllLines())
+                {
+                    if (line.Entity.Index == entityIndex)
+                    {
+                        m_TransitOperationsSystem.SetCustomLineNumber(line.Entity, customNumber);
+                        // V418.67: Invalidate cache to ensure UI refresh
+                        m_CachedLinesHash.Clear();
+                        return true;
+                    }
+                }
+                return false;
+            }
+            catch (Exception ex)
+            {
+                Mod.m_Log.Warn($"V399.11: SetLineNumber failed: {ex.Message}");
+                return false;
+            }
+        }
+
+        /// <summary>
+        /// V399.11: Set line name via game's NameSystem
+        /// </summary>
+        private bool SetLineName(int entityIndex, string newName)
+        {
+            try
+            {
+                foreach (var line in m_TransitOperationsSystem.GetAllLines())
+                {
+                    if (line.Entity.Index == entityIndex)
+                    {
+                        bool success = m_TransitOperationsSystem.SetLineName(line.Entity, newName);
+                        if (success)
+                        {
+                            // V418.67: Invalidate cache to ensure UI refresh
+                            m_CachedLinesHash.Clear();
+                        }
+                        return success;
+                    }
+                }
+                return false;
+            }
+            catch (Exception ex)
+            {
+                Mod.m_Log.Warn($"V399.11: SetLineName failed: {ex.Message}");
+                return false;
+            }
+        }
+
+        /// <summary>
+        /// V418.75: RFC 8259 compliant JSON string escaping.
+        /// Escapes all required characters: quotation mark, reverse solidus,
+        /// and ALL control characters (U+0000 through U+001F).
+        /// </summary>
+        private string EscapeJson(string input)
+        {
+            if (string.IsNullOrEmpty(input))
+                return "";
+
+            var sb = new StringBuilder(input.Length);
+            foreach (char c in input)
+            {
+                switch (c)
+                {
+                    // Required escapes per RFC 8259
+                    case '\\': sb.Append("\\\\"); break;
+                    case '"': sb.Append("\\\""); break;
+                    // Named escape sequences for common control characters
+                    case '\n': sb.Append("\\n"); break;  // U+000A Line Feed
+                    case '\r': sb.Append("\\r"); break;  // U+000D Carriage Return
+                    case '\t': sb.Append("\\t"); break;  // U+0009 Tab
+                    case '\b': sb.Append("\\b"); break;  // U+0008 Backspace
+                    case '\f': sb.Append("\\f"); break;  // U+000C Form Feed
+                    default:
+                        // Unicode escape for other control characters (U+0000-U+001F)
+                        if (c < 0x20)
+                            sb.AppendFormat("\\u{0:X4}", (int)c);
+                        else
+                            sb.Append(c);
+                        break;
+                }
+            }
+            return sb.ToString();
+        }
+
+        // =========================================================================
+        // V400.95: HELPER METHODS
+        // =========================================================================
+
+        /// <summary>
+        /// V400.95: Finds a transport line entity by its index.
+        /// Uses cached query to avoid memory leaks.
+        /// </summary>
+        /// <param name="entityIndex">The Entity.Index to search for</param>
+        /// <returns>The matching Entity, or Entity.Null if not found</returns>
+        private Entity FindLineEntityByIndex(int entityIndex)
+        {
+            using var entities = m_TransportLineQuery.ToEntityArray(Unity.Collections.Allocator.Temp);
+            foreach (var e in entities)
+            {
+                if (e.Index == entityIndex)
+                    return e;
+            }
+            return Entity.Null;
+        }
+
+        // =========================================================================
+        // V400.32: DEPOT ZONE ASSIGNMENT METHODS
+        // =========================================================================
+
+        /// <summary>
+        /// Gets the assigned depot zone ID for a transport line.
+        /// Returns 0 if no zone assigned.
+        /// V400.95: Refactored to use cached query via FindLineEntityByIndex.
+        /// </summary>
+        private int GetLineDepotZoneId(int entityIndex)
+        {
+            try
+            {
+                Entity foundEntity = FindLineEntityByIndex(entityIndex);
+                if (foundEntity == Entity.Null)
+                    return 0;
+
+                if (EntityManager.HasComponent<LineDepotZoneAssignment>(foundEntity))
+                {
+                    var assignment = EntityManager.GetComponentData<LineDepotZoneAssignment>(foundEntity);
+                    return assignment.m_AssignedZoneId;
+                }
+
+                return 0;
+            }
+            catch (Exception ex)
+            {
+                Mod.m_Log.Warn($"V400.95: GetLineDepotZoneId failed: {ex.Message}");
+                return 0;
+            }
+        }
+
+        /// <summary>
+        /// V400.105: Get transport type string for frontend icon display.
+        /// Returns: 'bus', 'tram', 'metro', 'train', 'ferry', 'airplane', or 'transit' (fallback)
+        /// PERFORMANCE: Uses cached TransitLineData from TransitOperationsSystem - NO new queries!
+        /// </summary>
+        private string GetLineTransportType(int entityIndex)
+        {
+            try
+            {
+                // Step 1: Find entity by index (uses cached m_TransportLineQuery)
+                Entity foundEntity = FindLineEntityByIndex(entityIndex);
+                if (foundEntity == Entity.Null)
+                    return "transit";
+
+                // Step 2: Get cached line data from TransitOperationsSystem (NO ECS query!)
+                var lineData = m_TransitOperationsSystem?.GetLine(foundEntity);
+                if (lineData == null)
+                    return "transit";
+
+                // Step 3: Map TransitType enum to frontend string
+                return lineData.Type switch
+                {
+                    TransitType.Bus => "bus",
+                    TransitType.Tram => "tram",
+                    TransitType.Subway => "metro",
+                    TransitType.Train => "train",
+                    TransitType.Ship => "ferry",
+                    TransitType.Airplane => "airplane",
+                    _ => "transit"
+                };
+            }
+            catch (Exception ex)
+            {
+                Mod.m_Log.Warn($"V400.105: GetLineTransportType failed: {ex.Message}");
+                return "transit";
+            }
+        }
+
+        /// <summary>
+        /// Sets the depot zone assignment for a transport line.
+        /// zoneId = 0 clears the assignment.
+        /// V400.95: Refactored to use cached queries.
+        /// </summary>
+        private bool SetLineDepotZone(int entityIndex, int zoneId)
+        {
+            try
+            {
+                Entity foundEntity = FindLineEntityByIndex(entityIndex);
+                if (foundEntity == Entity.Null)
+                {
+                    Mod.m_Log.Warn($"V400.95: SetLineDepotZone - Line entity not found: {entityIndex}");
+                    return false;
+                }
+
+                // Ensure component exists
+                if (!EntityManager.HasComponent<LineDepotZoneAssignment>(foundEntity))
+                {
+                    EntityManager.AddComponent<LineDepotZoneAssignment>(foundEntity);
+                }
+
+                // V401.6 FIX: Factory Method verwenden - setzt m_IsEnabled = true!
+                var assignment = LineDepotZoneAssignment.CreateAssigned(zoneId);
+
+                // V400.95: Use cached DepotZoneData query instead of CreateEntityQuery
+                if (zoneId > 0)
+                {
+                    using var zoneEntities = m_DepotZoneDataQuery.ToEntityArray(Unity.Collections.Allocator.Temp);
+                    foreach (var ze in zoneEntities)
+                    {
+                        var zoneData = EntityManager.GetComponentData<DepotZoneData>(ze);
+                        if (zoneData.m_ZoneId == zoneId)
+                        {
+                            assignment.m_CachedZoneEntity = ze;
+                            break;
+                        }
+                    }
+                }
+
+                EntityManager.SetComponentData(foundEntity, assignment);
+                // V418.67: Update TransitOperationsSystem cache immediately to avoid 3s stale window
+                m_TransitOperationsSystem.UpdateLineDepotZoneInCache(foundEntity, zoneId, true);
+                // V418.67: Invalidate lines cache to ensure UI refresh
+                m_CachedLinesHash.Clear();
+                m_AvailableDepotZonesBinding?.Update();  // V401.45: Sofortiges UI-Update für lineCount
+                Mod.m_Log.Info($"V400.95: Set depot zone {zoneId} for line entity {entityIndex}");
+                return true;
+            }
+            catch (Exception ex)
+            {
+                Mod.m_Log.Error($"V400.95: SetLineDepotZone failed: {ex.Message}");
+                return false;
+            }
+        }
+
+        /// <summary>
+        /// V400.56: Sets the per-line depot zone enabled state.
+        /// Toggles whether this line's zone restriction is active.
+        /// V400.95: Refactored to use cached query via FindLineEntityByIndex.
+        /// </summary>
+        private bool SetLineDepotZoneEnabled(int entityIndex, bool enabled)
+        {
+            try
+            {
+                Entity foundEntity = FindLineEntityByIndex(entityIndex);
+                if (foundEntity == Entity.Null)
+                {
+                    Mod.m_Log.Warn($"V400.95: SetLineDepotZoneEnabled - Line entity not found: {entityIndex}");
+                    return false;
+                }
+
+                if (!EntityManager.HasComponent<LineDepotZoneAssignment>(foundEntity))
+                {
+                    Mod.m_Log.Warn($"V400.95: SetLineDepotZoneEnabled - No assignment for entity: {entityIndex}");
+                    return false;
+                }
+
+                var assignment = EntityManager.GetComponentData<LineDepotZoneAssignment>(foundEntity);
+                assignment.SetEnabled(enabled);
+                EntityManager.SetComponentData(foundEntity, assignment);
+                // V418.67: Update TransitOperationsSystem cache immediately to avoid 3s stale window
+                m_TransitOperationsSystem.UpdateLineDepotZoneInCache(foundEntity, assignment.m_AssignedZoneId, enabled);
+                // V418.67: Invalidate lines cache to ensure UI refresh
+                m_CachedLinesHash.Clear();
+                m_AvailableDepotZonesBinding?.Update();  // V401.45: Sofortiges UI-Update für lineCount
+
+                Mod.m_Log.Info($"V400.95: Line {entityIndex} depot zone enabled={enabled}");
+                return true;
+            }
+            catch (Exception ex)
+            {
+                Mod.m_Log.Error($"V400.95: SetLineDepotZoneEnabled failed: {ex.Message}");
+                return false;
+            }
+        }
+
+        /// <summary>
+        /// V400.43: Gets available depot zones for dropdown.
+        /// Reads from DepotZoneData (EIGENSTAENDIG — kein TCZ-Bezug!).
+        /// Returns JSON: [{"id":1,"name":"Zone 1","color":"#3B82F6","active":true},...]
+        /// </summary>
+        private string GetAvailableDepotZonesJson()
+        {
+            m_DepotZonesJsonBuilder.Clear();
+            m_DepotZonesJsonBuilder.Append('[');
+
+            try
+            {
+                // V401.27: Ensure cache is valid BEFORE reading (UI might run before DispatchSystem)
+                m_DepotZoneSystem?.EnsureZoneDepotCacheValid();
+
+                // V400.97-fix: Build line count map ONCE (O(lines) statt O(zones × lines))
+                var lineCountByZone = BuildLineCountMap();
+
+                // V400.94: using für automatisches Dispose (auch bei Exception)
+                using var entities = m_DepotZoneDataQuery.ToEntityArray(Unity.Collections.Allocator.Temp);
+
+                bool first = true;
+                foreach (var entity in entities)
+                {
+                    var zoneData = EntityManager.GetComponentData<DepotZoneData>(entity);
+                    // V401.27: Use cached depot count with fallback
+                    int depotCount = 0;
+                    if (m_DepotZoneSystem != null)
+                    {
+                        if (m_DepotZoneSystem.TryGetCachedDepotsInZone(zoneData.m_ZoneId, out var cachedDepots) && cachedDepots.IsCreated)
+                        {
+                            depotCount = cachedDepots.Length;
+                        }
+                        else
+                        {
+                            // V401.27: Fallback to full calculation if cache miss (should rarely happen)
+                            depotCount = m_DepotZoneSystem.CountDepotsInZone(entity);
+                        }
+                    }
+                    if (!first) m_DepotZonesJsonBuilder.Append(',');
+                    first = false;
+
+                    // Extract color as hex
+                    uint c = zoneData.m_Color;
+                    byte r = (byte)((c >> 24) & 0xFF);
+                    byte g = (byte)((c >> 16) & 0xFF);
+                    byte b = (byte)((c >> 8) & 0xFF);
+                    string colorHex = $"#{r:X2}{g:X2}{b:X2}";
+
+                    string zoneName = zoneData.m_ZoneName.ToString();
+                    if (string.IsNullOrEmpty(zoneName))
+                        zoneName = $"{LocalisationUtils.GetActiveString("DepotZoneFallbackName")} {zoneData.m_ZoneId}";
+
+                    // V400.97-fix: Lookup from pre-built map (O(1))
+                    lineCountByZone.TryGetValue(zoneData.m_ZoneId, out int lineCount);
+
+                    // V401.46/V401.53b: Get vehicle stats for this zone (GC-free)
+                    int activeVehicles = 0;
+                    int maxVehicles = 0;
+                    if (m_DepotZoneSystem != null)
+                    {
+                        var stats = m_DepotZoneSystem.GetZoneVehicleStats(zoneData.m_ZoneId);
+                        activeVehicles = stats.active;
+                        maxVehicles = stats.max;
+                    }
+
+                    m_DepotZonesJsonBuilder.Append('{');
+                    m_DepotZonesJsonBuilder.Append($"\"id\":{zoneData.m_ZoneId},");
+                    m_DepotZonesJsonBuilder.Append($"\"name\":\"{EscapeJson(zoneName)}\",");
+                    m_DepotZonesJsonBuilder.Append($"\"color\":\"{colorHex}\",");
+                    m_DepotZonesJsonBuilder.Append($"\"active\":{(zoneData.m_IsActive ? "true" : "false")},");
+                    m_DepotZonesJsonBuilder.Append($"\"depotCount\":{depotCount},");
+                    m_DepotZonesJsonBuilder.Append($"\"lineCount\":{lineCount},");
+                    m_DepotZonesJsonBuilder.Append($"\"activeVehicles\":{activeVehicles},");
+                    m_DepotZonesJsonBuilder.Append($"\"maxVehicles\":{maxVehicles},");
+
+                    // V401.53b: Activity history as JSON array (GC-free via StringBuilder)
+                    m_DepotZonesJsonBuilder.Append("\"activityHistory\":[");
+                    m_DepotZoneSystem?.WriteZoneActivityHistoryTo(zoneData.m_ZoneId, m_DepotZonesJsonBuilder);
+                    m_DepotZonesJsonBuilder.Append("],");
+
+                    m_DepotZonesJsonBuilder.Append($"\"allowUnrestrictedLines\":{(zoneData.m_AllowUnrestrictedLines ? "true" : "false")}");
+                    m_DepotZonesJsonBuilder.Append('}');
+                }
+            }
+            catch (Exception ex)
+            {
+                Mod.m_Log.Warn($"V400.43: GetAvailableDepotZonesJson failed: {ex.Message}");
+            }
+
+            m_DepotZonesJsonBuilder.Append(']');
+            return m_DepotZonesJsonBuilder.ToString();
+        }
+
+        /// <summary>
+        /// V400.97-fix: Build a map of zoneId → lineCount in a single pass.
+        /// V401.56: Reuses m_LineCountMap dictionary to avoid GC allocation.
+        /// </summary>
+        private Dictionary<int, int> BuildLineCountMap()
+        {
+            m_LineCountMap.Clear();  // V401.56: Reuse instead of new - keeps capacity, avoids GC
+            try
+            {
+                using var entities = m_TransportLineQuery.ToEntityArray(Unity.Collections.Allocator.Temp);
+                foreach (var e in entities)
+                {
+                    if (EntityManager.HasComponent<LineDepotZoneAssignment>(e))
+                    {
+                        var assignment = EntityManager.GetComponentData<LineDepotZoneAssignment>(e);
+                        if (assignment.m_IsEnabled && assignment.m_AssignedZoneId > 0)
+                        {
+                            m_LineCountMap.TryGetValue(assignment.m_AssignedZoneId, out int count);
+                            m_LineCountMap[assignment.m_AssignedZoneId] = count + 1;
+                        }
+                    }
+                }
+            }
+            catch (Exception ex)
+            {
+                Mod.m_Log.Warn($"V400.97-fix: BuildLineCountMap failed: {ex.Message}");
+            }
+            return m_LineCountMap;
+        }
+
+        /// <summary>
+        /// V400.43: Manually refresh the available depot zones binding.
+        /// Called from UISystem.DepotZoneBindings after Create/Delete/Rename/Color/Active changes.
+        /// </summary>
+        internal void RefreshAvailableDepotZones()
+        {
+            m_AvailableDepotZonesBinding?.Update();
+        }
+    }
+}
