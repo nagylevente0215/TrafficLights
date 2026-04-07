@@ -59,9 +59,13 @@ namespace C2VM.TrafficToolEssentials.Systems.TrafficLightSystems.Simulation
                 customTrafficLights.m_Timer++;
                 CustomPhaseData phase = customPhaseDataBuffer[currentSignalIndex];
                 
+                // V421.01: Green Wave Check — BEIDE Bedingungen müssen erfüllt sein
+                // Nur neutralisieren wenn Kreuzung tatsächlich in einer aktiven Gruppe ist
+                bool isGreenWaveActive = customTrafficLights.m_UseSyncedCycle && customTrafficLights.m_SyncGroupId > 0;
+
                 // V113: Bei Green Wave den TargetDurationMultiplier neutralisieren
                 // User-Einstellung wird ignoriert damit Sync-Timing vorhersagbar bleibt
-                float effectiveTargetDurationMultiplier = customTrafficLights.m_UseSyncedCycle ? 1.0f : phase.m_TargetDurationMultiplier;
+                float effectiveTargetDurationMultiplier = isGreenWaveActive ? 1.0f : phase.m_TargetDurationMultiplier;
                 float targetDuration = 10f * (phase.AverageCarFlow() + (float)(phase.m_TrackLaneOccupied * 0.5)) * effectiveTargetDurationMultiplier;
                 bool preferChange = false;
                 phase.m_TargetDuration = targetDuration;
@@ -379,10 +383,14 @@ namespace C2VM.TrafficToolEssentials.Systems.TrafficLightSystems.Simulation
             {
                 CustomPhaseData phase = customPhaseDataBuffer[i];
                 
+                // V421.01: Green Wave Check — BEIDE Bedingungen müssen erfüllt sein
+                // Nur neutralisieren wenn Kreuzung tatsächlich in einer aktiven Gruppe ist
+                bool isGreenWaveActive = customTrafficLights.m_UseSyncedCycle && customTrafficLights.m_SyncGroupId > 0;
+
                 // V113: Bei Green Wave die Multiplikatoren neutralisieren
                 // User-Einstellungen werden ignoriert damit Sync-Timing vorhersagbar bleibt
-                float effectiveLaneOccupiedMultiplier = customTrafficLights.m_UseSyncedCycle ? 1.0f : phase.m_LaneOccupiedMultiplier;
-                float effectiveIntervalExponent = customTrafficLights.m_UseSyncedCycle ? 2.0f : phase.m_IntervalExponent;
+                float effectiveLaneOccupiedMultiplier = isGreenWaveActive ? 1.0f : phase.m_LaneOccupiedMultiplier;
+                float effectiveIntervalExponent = isGreenWaveActive ? 2.0f : phase.m_IntervalExponent;
                 
                 float weightedWaiting = ((float)phase.TotalLaneOccupied()) * effectiveLaneOccupiedMultiplier * math.pow((float)phase.m_TurnsSinceLastRun / (float)customPhaseDataBuffer.Length, effectiveIntervalExponent);
                 if (phase.m_Priority > maxPriority)

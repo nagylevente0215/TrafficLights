@@ -274,7 +274,8 @@ namespace C2VM.TrafficToolEssentials.Systems.Overlay
 
         public void AddBezier(Bezier4x3 bezier, Color color, float length = 1f, float thickness = 0.25f)
         {
-            int segmentCount = (int)math.min(math.max(4f, length * 2f), 16f);
+            // V421.07: Mehr Segmente für glattere Kurven (6-28 statt 4-16)
+            int segmentCount = (int)math.min(math.max(6f, length * 3f), 28f);
             int maxSegmentIndex = segmentCount - 1;
             int verticesCount = m_LineVertices.Count;
             Vector3 p1 = new(), p2 = new(), v1 = new(), v2 = new();
@@ -284,10 +285,16 @@ namespace C2VM.TrafficToolEssentials.Systems.Overlay
                 p2 = MathUtils.Position(bezier, (float)(i + 1) / maxSegmentIndex);
                 v1 = Quaternion.AngleAxis(-90, Vector3.up) * (p2 - p1).normalized * thickness;
                 v2 = v1 * -1.0f;
-                // V421.01: Kleiner Y-Offset verhindert Z-Fighting, bleibt aber auf Straßenniveau
-                // (V420.99 war falsch: SampleTerrainHeight() = Terrain + 2m, Straße liegt dazwischen!)
-                p1.y += 0.15f;
-                p2.y += 0.15f;
+                // V421.05: Terrain-Following für Bezier-Kurven
+                // Problem: Bei steilen Hängen kann Bezier-Interpolation unter Terrain liegen
+                // Lösung: Anheben auf Terrain-Niveau, aber maximal 0.5m über Bezier-Y
+                // Das verhindert sowohl Verschwinden im Terrain als auch Schweben in der Luft
+                float terrain1 = SampleRawTerrainHeight(p1);
+                float terrain2 = SampleRawTerrainHeight(p2);
+                float corrected1 = math.min(math.max(p1.y, terrain1), p1.y + 0.5f);
+                float corrected2 = math.min(math.max(p2.y, terrain2), p2.y + 0.5f);
+                p1.y = corrected1 + 0.15f;
+                p2.y = corrected2 + 0.15f;
                 m_LineVertices.Add(p1 + v1);
                 m_LineVertices.Add(p1 + v2);
                 m_LineColors.Add(color);
@@ -644,6 +651,28 @@ namespace C2VM.TrafficToolEssentials.Systems.Overlay
                 // V402.4.2: Fallback bei Terrain-Sampling-Fehler
                 // Kann passieren bei: Terrain-Grenzen, ungeladenen Chunks, korrupten Daten
                 return position.y + OVERLAY_HEIGHT;
+            }
+        }
+
+        /// <summary>
+        /// V421.05: Sample raw terrain height WITHOUT OVERLAY_HEIGHT offset.
+        /// Used for Bezier curves that need to stay close to road surface.
+        /// </summary>
+        private float SampleRawTerrainHeight(float3 position)
+        {
+            EnsureHeightDataCached();
+            if (!m_HeightDataCached)
+            {
+                return position.y;  // Fallback: use original Y
+            }
+
+            try
+            {
+                return TerrainUtils.SampleHeight(ref m_HeightData, position);
+            }
+            catch
+            {
+                return position.y;  // Fallback: use original Y
             }
         }
 

@@ -911,8 +911,7 @@ public partial class PatchedTrafficLightInitializationSystem : Game.GameSystemBa
 
     private ModificationBarrier4B m_ModificationBarrier;
 
-    // V420.90: Post-Load Entity Recovery
-    private bool m_HasRecoveredAfterLoad = false;
+    // V421.16: m_HasRecoveredAfterLoad entfernt — Recovery passiert jetzt einmalig in OnGameLoadingComplete
 
     [Preserve]
     protected override void OnCreate()
@@ -928,27 +927,24 @@ public partial class PatchedTrafficLightInitializationSystem : Game.GameSystemBa
         RequireForUpdate(m_TrafficLightsQuery);
     }
 
-    // V420.90: Trigger ValidateBuffer for all traffic lights after game load
+    // V421.16: Entity Recovery direkt in OnGameLoadingComplete
+    // KRITISCH: OnUpdate wird durch RequireForUpdate blockiert wenn keine "Updated" Entities existieren!
+    // Daher muss die Recovery HIER passieren, nicht im OnUpdate.
     protected override void OnGameLoadingComplete(Purpose purpose, GameMode mode)
     {
         base.OnGameLoadingComplete(purpose, mode);
 
         if (purpose == Purpose.LoadGame || purpose == Purpose.NewGame)
         {
-            m_HasRecoveredAfterLoad = false;
-            Mod.LogInfo($"[V420.90] OnGameLoadingComplete: Scheduling entity recovery (Purpose={purpose})");
+            Mod.LogInfo($"[V421.16] OnGameLoadingComplete: Starting entity recovery (Purpose={purpose})");
+            RecoverEntityReferencesAfterLoad();
         }
     }
 
     [Preserve]
     protected override void OnUpdate()
     {
-        // V420.90: Post-Load Entity Recovery - add Updated component to trigger ValidateBuffer
-        if (!m_HasRecoveredAfterLoad)
-        {
-            m_HasRecoveredAfterLoad = true;
-            RecoverEntityReferencesAfterLoad();
-        }
+        // V421.16: Recovery jetzt in OnGameLoadingComplete (war hier nie erreichbar wegen RequireForUpdate!)
 
         m_ExtraTypeHandle.Update(ref base.CheckedStateRef);
         JobHandle dependency = JobChunkExtensions.ScheduleParallel(new InitializeTrafficLightsJob
@@ -1030,11 +1026,21 @@ public partial class PatchedTrafficLightInitializationSystem : Game.GameSystemBa
         );
 
         var entities = query.ToEntityArray(Unity.Collections.Allocator.Temp);
+        int totalCount = entities.Length;
         int recoveredCount = 0;
+        int skippedCount = 0;  // V421.17: Zähler für ungültige Entities
 
         for (int i = 0; i < entities.Length; i++)
         {
             var entity = entities[i];
+
+            // V421.17: Defensive Check — Entity könnte in Edge Cases ungültig sein
+            if (!EntityManager.Exists(entity))
+            {
+                skippedCount++;
+                continue;
+            }
+
             if (!EntityManager.HasComponent<Updated>(entity))
             {
                 EntityManager.AddComponent<Updated>(entity);
@@ -1044,10 +1050,12 @@ public partial class PatchedTrafficLightInitializationSystem : Game.GameSystemBa
 
         entities.Dispose();
 
-        if (recoveredCount > 0)
+        // V421.17: Erweitertes Logging mit skippedCount
+        if (skippedCount > 0)
         {
-            Mod.LogInfo($"[V420.90] Entity recovery: Added 'Updated' to {recoveredCount} traffic lights for ValidateBuffer");
+            Mod.LogWarn($"[V421.17] Entity recovery: {skippedCount} invalid entities skipped!");
         }
+        Mod.LogInfo($"[V421.17] Entity recovery: Added 'Updated' to {recoveredCount} of {totalCount} traffic lights for ValidateBuffer");
     }
 
     protected override void OnCreateForCompiler()

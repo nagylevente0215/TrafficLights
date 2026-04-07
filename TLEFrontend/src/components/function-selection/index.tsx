@@ -219,7 +219,7 @@ const Badge = styled.span`
 
 // TTE Logo — C6a Radar Design (V419.27)
 const TTEIcon = () => (
-  <svg width="24" height="24" viewBox="0 0 100 100" fill="none">
+  <svg width="32" height="32" viewBox="0 0 100 100" fill="none">
     {/* Radar-Ring */}
     <circle cx="50" cy="50" r="44" fill="none" stroke="rgba(255,255,255,0.3)" strokeWidth="1.5"/>
     {/* Tick-Marks */}

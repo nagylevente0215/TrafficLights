@@ -202,6 +202,8 @@ public partial class UISystem : UISystemBase
         if (m_WorldPositionList.Count > 0 && !m_CameraPosition.Equals(m_CameraUpdateSystem.position))
         {
             m_CameraPosition = m_CameraUpdateSystem.position;
+
+            // V421.14: Jeden Frame updaten — Position-Registry (V421.10) macht das performant
             m_ScreenPointBinding.Update();
         }
         
@@ -322,6 +324,14 @@ public partial class UISystem : UISystemBase
 
         // V418.60: Reset Transit caches — alte Farben/Daten invalidieren
         ResetTransitCaches();
+
+        // V421.02: Reset EdgeInfo cache — Entity-Keys werden ungültig nach Load
+        // WICHTIG: ClearEdgeInfo() disposed NativeArrays korrekt vor Clear!
+        ClearEdgeInfo();
+        Mod.LogDebug("[UISystem] V421.02: EdgeInfo cache cleared for savegame hot reload");
+
+        // V421.02: Reset UIBindings caches (History, EMA stats)
+        ResetUIBindingsCaches();
 
         // V401.76: Notify frontend about game load
         // Frontend reagiert auf Counter-Aenderung und schliesst alle Panels

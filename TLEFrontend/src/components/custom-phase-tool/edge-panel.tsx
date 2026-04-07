@@ -1,4 +1,5 @@
 import { useCallback, useContext, useEffect, useRef } from 'react';
+import { registerPanel, unregisterPanel } from './positionRegistry';
 import styled from 'styled-components';
 
 import { call } from 'cs2/api';
@@ -10,30 +11,45 @@ import { EdgeGroupMaskOptions } from "@/constants";
 import Lane from './lane';
 import LinkVariantOff from '@/components/common/icons/link-variant-off';
 
+// V421.11: Werder-Grün Design Tokens — TTE Markenidentität
+const WERDER_BORDER = 'rgba(30, 144, 83, 0.50)';   // V421.15: Rahmen kenntlicher (0.35 → 0.50)
+const WERDER_GLOW = 'rgba(30, 144, 83, 0.12)';     // Inner Glow
+const WERDER_DIVIDER = 'rgba(30, 144, 83, 0.30)';  // Trenner
+const WERDER_HOVER = 'rgba(30, 144, 83, 0.20)';    // Hover-Highlight
+
+// V421.11: Container mit CSS Variable für Zoom-Scale
+// V421.12: --panel-scale Default hier setzen (Cohtml ignoriert var()-Fallbacks!)
+// V421.18: pointer-events: none — verhindert Hit-Testing auf freier Fläche (Performance)
 const Container = styled.div`
+  --panel-scale: 1;
   position: fixed;
-  transform: translate(-50%);
+  transform: translate(-50%) scale(var(--panel-scale));
   margin: -10rem 0 0 -10rem;
   z-index: -1;
+  pointer-events: none;
 `;
 
+// V421.11: Content mit Werder-Grün Rahmen und Inner Glow
 const Content = styled.div`
-  border-radius: 4rem;
   background-color: var(--panelColorNormal);
   backdrop-filter: var(--panelBlur);
   color: var(--textColor);
   flex: 1;
   position: relative;
-  padding: 6rem;
+  padding: 8rem;
+  border: 1px solid ${WERDER_BORDER};
+  box-shadow: inset 0 0 0 1px ${WERDER_GLOW};
 `;
 
+// V421.18: pointer-events: auto — Lanes müssen klickbar bleiben
 const LaneContainer = styled.div`
   display: flex;
   flex-direction: row;
   justify-content: center;
   align-items: flex-start;
   align-content: center;
-  margin: 0 0 6rem 0;
+  margin: 0 0 8rem 0;
+  pointer-events: auto;
 `;
 
 const Column = styled.div`
@@ -42,30 +58,45 @@ const Column = styled.div`
   flex: 0 1 auto;
 `;
 
+// V421.11: Vertikaler Trenner — dashed, Werder-Grün
 const Divider = styled.div`
   height: 100%;
-  width: 0rem;
-  border: 1rem solid rgba(255, 255, 255, 0.1);
-  margin: 0 6rem;
+  width: 0;
+  border-left: 1px dashed ${WERDER_DIVIDER};
+  margin: 0 8rem;
 `;
 
+// V421.11: Horizontaler Trenner — solid, Werder-Grün
 const HorizontalDivider = styled.div`
-  height: 2px;
+  height: 0;
   width: auto;
-  border: 2px solid rgba(255, 255, 255, 0.1);
-  margin: 6rem -6rem;
+  border-top: 1px solid ${WERDER_DIVIDER};
+  margin: 8rem -8rem;
 `;
 
+// V421.11: Unlink-Button mit Werder-Grün Hover
+// V421.18: pointer-events: auto — Button muss klickbar bleiben
 const IconContainer = styled.div`
+  display: flex;
+  justify-content: center;
+  align-items: center;
+  padding: 4rem 12rem;
+  background: ${WERDER_GLOW};
+  transition: background 0.15s ease;
+  pointer-events: auto;
   &:hover {
-    background: rgba(255, 255, 255, 0.1);
+    background: ${WERDER_HOVER};
+  }
+  &:active {
+    background: ${WERDER_DIVIDER};
   }
 `;
 
+// V421.15: Link-Icon 20% kleiner (24 → 20rem)
 const IconStyle = {
   color: "var(--textColorDim)",
-  width: "24rem",
-  height: "24rem",
+  width: "16rem",
+  height: "16rem",
   margin: "3rem"
 };
 
@@ -135,7 +166,8 @@ function SetBit(input: number, index: number, value: number) {
     return ((input & (~(1 << index))) | (value << index));
 }
 
-export default function EdgePanel(props: {data: EdgeInfo, index: number, position: ScreenPoint}) {
+// V421.10: position entfernt - wird via positionRegistry direkt aktualisiert
+export default function EdgePanel(props: {data: EdgeInfo, index: number}) {
   const clickHandler = useCallback((index: number, type: CustomPhaseLaneType, direction: CustomPhaseLaneDirection, currentSignal: CustomPhaseSignalState) => {
     let newSignal = currentSignal == "stop" ? "go" : (currentSignal == "go" ? "yield" : "stop");
     const newGroupMask: EdgeGroupMask = JSON.parse(JSON.stringify(props.data.m_EdgeGroupMask));
@@ -231,14 +263,16 @@ export default function EdgePanel(props: {data: EdgeInfo, index: number, positio
   const bicycleLaneCount = 0;
   const containerRef = useRef(null);
 
+  // V421.10: Registriere Panel für direkte Position-Updates via positionRegistry
   useEffect(() => {
-    if (containerRef != null && containerRef.current != null && props.position) {
-      // @ts-expect-error: cohtml specific extension
-      containerRef.current.style.leftPX = props.position.left;
-      // @ts-expect-error: cohtml specific extension
-      containerRef.current.style.topPX = props.position.top;
+    const key = props.data.m_Position.key;
+    if (containerRef.current) {
+      registerPanel(key, containerRef.current);
     }
-  }, [containerRef, props.position]);
+    return () => {
+      unregisterPanel(key);
+    };
+  }, [props.data.m_Position.key]);
 
   if (carLaneCount + publicCarLaneCount + trackLaneCount + bicycleLaneCount + props.data.m_PedestrianLaneStopLineCount + props.data.m_PedestrianLaneNonStopLineCount <= 0) {
     return <></>;

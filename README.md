@@ -2,13 +2,25 @@
 
 A comprehensive traffic management mod for Cities: Skylines II.
 
-## Version 3.0.0 "Snowdrop"
+## Version 3.0.1 "Snowdrop" - Hotfix
 
-Major update with complete frontend redesign, new Traffic Control Center, and Green Wave system overhaul!
+Stability and performance fixes following the 3.0.0 release.
+
+### Bug Fixes
+- Fixed Phase Toolbar sometimes not appearing when selecting intersections
+- Fixed MinimumDuration slider limited to 30s - now supports up to 90s
+- Fixed Bezier curve lane overlays sinking into terrain on hills
+- Fixed UI hover performance issue causing FPS drops
+- Fixed entity reference recovery after loading savegames
+- Added defensive entity validation
+
+### UI Improvements
+- Adjusted TTE toolbar icon size
+- Adjusted link icons in phase editor
 
 ## Features
 
-### Traffic Control Center (NEW!)
+### Traffic Control Center
 - City-wide traffic overview dashboard
 - Vehicle statistics: cars, trucks, cargo, bicycles, service vehicles
 - Trend graphs with sparkline visualizations

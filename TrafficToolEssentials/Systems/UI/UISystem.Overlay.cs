@@ -64,14 +64,15 @@ public partial class UISystem : UISystemBase
                     }
                     if (EntityManager.TryGetComponent<LaneSignal>(subLaneEntity, out var laneSignal) && EntityManager.TryGetComponent<Curve>(subLaneEntity, out var curve))
                     {
-                        Color color = Color.green;
+                        // V421.07: TTE-Farben statt Unity Standard (matt, modern)
+                        Color color = new Color(0.118f, 0.565f, 0.325f, 0.9f);  // WERDER_GREEN 90%
                         if (EntityManager.TryGetComponent<ExtraLaneSignal>(subLaneEntity, out var extraLaneSignal) && (extraLaneSignal.m_YieldGroupMask & 1 << displayIndex) != 0)
                         {
-                            color = Color.blue;
+                            color = new Color(0.392f, 0.549f, 0.784f, 0.9f);  // SIGNAL_BLUE 90%
                         }
                         if ((laneSignal.m_GroupMask & 1 << displayIndex) != 0)
                         {
-                            m_RenderSystem.AddBezier(curve.m_Bezier, color, curve.m_Length, 0.25f);
+                            m_RenderSystem.AddBezier(curve.m_Bezier, color, curve.m_Length, 0.20f);
                         }
                     }
                 }

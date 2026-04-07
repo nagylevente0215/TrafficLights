@@ -446,7 +446,7 @@ const PhaseTitle = styled.div<{ $isActive: boolean }>`
 
 
 const BulkDeleteOverlay = styled.div`
-  position: fixed;
+  position: absolute;
   top: 0;
   left: 0;
   right: 0;
@@ -458,19 +458,23 @@ const BulkDeleteOverlay = styled.div`
   z-index: 9999;
 `;
 
+// V421.22: Bessere visuelle Abgrenzung mit Warning-Akzent
 const BulkDeleteDialog = styled.div`
-  background: var(--panelColorNormal);
-  border: 1rem solid rgba(255, 255, 255, 0.15);
-  padding: 16rem;
-  min-width: 280rem;
-  max-width: 340rem;
+  background: rgba(25, 30, 40, 0.98);
+  border: 2rem solid rgba(255, 255, 255, 0.12);
+  border-top: 3rem solid rgba(220, 160, 60, 0.9);
+  padding: 20rem;
+  min-width: 300rem;
+  max-width: 360rem;
+  box-shadow: 0 8rem 32rem rgba(0, 0, 0, 0.5);
 `;
 
+// V421.22: Größer, Warning-Akzent-Farbe
 const BulkDeleteTitle = styled.div`
-  color: ${TEXT_PRIMARY};
-  font-size: 14rem;
+  color: rgba(255, 200, 100, 1);
+  font-size: 15rem;
   font-weight: 600;
-  margin-bottom: 12rem;
+  margin-bottom: 14rem;
   display: flex;
   align-items: center;
 `;
@@ -487,16 +491,18 @@ const BulkDeleteButtons = styled.div`
   justify-content: flex-end;
 `;
 
+// V421.22: Deutlichere Buttons mit besserem Kontrast
 const BulkDeleteBtn = styled.div<{ $danger?: boolean }>`
-  padding: 8rem 16rem;
+  padding: 10rem 20rem;
   font-size: 12rem;
+  font-weight: 500;
   cursor: pointer;
-  margin-left: 8rem;
-  background: ${p => p.$danger ? 'rgba(220, 80, 80, 0.8)' : 'rgba(255, 255, 255, 0.1)'};
-  border: 1rem solid ${p => p.$danger ? 'rgba(220, 80, 80, 0.9)' : 'rgba(255, 255, 255, 0.2)'};
+  margin-left: 10rem;
+  background: ${p => p.$danger ? 'rgba(200, 60, 60, 0.85)' : 'rgba(80, 90, 100, 0.6)'};
+  border: 2rem solid ${p => p.$danger ? 'rgba(220, 80, 80, 0.9)' : 'rgba(255, 255, 255, 0.15)'};
   color: ${TEXT_PRIMARY};
   &:hover {
-    background: ${p => p.$danger ? 'rgba(220, 80, 80, 1)' : 'rgba(255, 255, 255, 0.2)'};
+    background: ${p => p.$danger ? 'rgba(220, 70, 70, 1)' : 'rgba(100, 110, 120, 0.8)'};
   }
 `;
 
@@ -527,11 +533,12 @@ const MinusIcon = () => (
   </svg>
 );
 
+// V421.22: Warning-Farbe (Orange/Gelb) für bessere Sichtbarkeit
 const WarningIcon = () => (
-  <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
+  <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="rgba(220, 160, 60, 1)" strokeWidth="2">
     <path d="M12 3L2 20h20L12 3z" />
     <line x1="12" y1="10" x2="12" y2="14" />
-    <circle cx="12" cy="17" r="0.5" fill="currentColor" />
+    <circle cx="12" cy="17" r="1" fill="rgba(220, 160, 60, 1)" />
   </svg>
 );
 
@@ -731,6 +738,25 @@ const PhaseSliderValue = styled.div`
   color: ${TEXT_PRIMARY};
   white-space: nowrap;
   text-align: right;
+  cursor: pointer;
+  padding: 2rem 4rem;
+  margin: -2rem -4rem;
+  &:hover {
+    background: rgba(255, 255, 255, 0.1);
+  }
+`;
+
+// V421.04: Input für numerische Eingabe (Cohtml-safe: kein :focus)
+const PhaseSliderInput = styled.input`
+  font-size: 11rem;
+  font-weight: 600;
+  color: ${TEXT_PRIMARY};
+  background: rgba(0, 0, 0, 0.3);
+  border: 1rem solid ${WERDER_GREEN_LIGHT};
+  padding: 2rem 4rem;
+  width: 50rem;
+  text-align: right;
+  outline: none;
 `;
 
 const PhaseSliderTrack = styled.div`
@@ -1011,6 +1037,7 @@ const m = (...styles: (CSSProperties | false | undefined)[]): CSSProperties =>
 const S: Record<string, CSSProperties> = {
   // --- PANEL SHELL ---
   panel: {
+    position: 'relative',
     width: '420rem',
     maxHeight: '800rem',
     backgroundColor: 'var(--panelColorNormal)',
@@ -1042,8 +1069,8 @@ const S: Record<string, CSSProperties> = {
     flex: '1 1 0%',
   },
   headerIconBox: {
-    width: '32rem',
-    height: '32rem',
+    width: '36rem',   // V421.22: Konsistent mit main-panel/junction-selection/function-selection
+    height: '36rem',  // V421.22: Konsistent mit anderen Headern
     display: 'flex',
     alignItems: 'center',
     justifyContent: 'center',
@@ -1427,7 +1454,7 @@ const S: Record<string, CSSProperties> = {
 // =============================================================================
 
 const TTEIcon = () => (
-  <svg width="22" height="22" viewBox="0 0 100 100" fill="none">
+  <svg width="32" height="32" viewBox="0 0 100 100" fill="none">
     <circle cx="50" cy="50" r="44" fill="none" stroke="rgba(255,255,255,0.3)" strokeWidth="1.5"/>
     <line x1="50" y1="6" x2="50" y2="12" stroke="rgba(255,255,255,0.5)" strokeWidth="2"/>
     <line x1="94" y1="50" x2="88" y2="50" stroke="rgba(255,255,255,0.5)" strokeWidth="2"/>
@@ -1648,13 +1675,24 @@ interface PhaseSliderProps {
 function PhaseSlider({ index, label, value, min, max, step, keyName, suffix = '', tooltip, onChange, t, isGreenWaveForced = false, greenWaveAffected = false, onInfoHover, onInfoLeave }: PhaseSliderProps) {
   const [dragging, setDragging] = useState(false);
   const [localValue, setLocalValue] = useState(value);
+  const [isEditing, setIsEditing] = useState(false);  // V421.04: Numerische Eingabe
+  const [editValue, setEditValue] = useState('');     // V421.04: Input-Wert
   const trackRef = useRef<HTMLDivElement>(null);
+  const inputRef = useRef<HTMLInputElement>(null);    // V421.04: Input-Ref für Focus
 
   useEffect(() => {
-    if (!dragging) {
+    if (!dragging && !isEditing) {
       setLocalValue(value);
     }
-  }, [value, dragging]);
+  }, [value, dragging, isEditing]);
+
+  // V421.04: Focus Input wenn Edit-Modus startet
+  useEffect(() => {
+    if (isEditing && inputRef.current) {
+      inputRef.current.focus();
+      inputRef.current.select();
+    }
+  }, [isEditing]);
 
   const calculateValue = useCallback((clientX: number): number => {
     if (!trackRef.current) return min;
@@ -1668,10 +1706,14 @@ function PhaseSlider({ index, label, value, min, max, step, keyName, suffix = ''
 
   const handleMouseDown = useCallback((e: React.MouseEvent<HTMLDivElement>) => {
     e.preventDefault();
+    // V421.08: Input schließen bei Slider-Interaktion (verhindert Konflikt)
+    if (isEditing) {
+      setIsEditing(false);
+    }
     setDragging(true);
     const newValue = calculateValue(e.clientX);
     setLocalValue(newValue);
-  }, [calculateValue]);
+  }, [calculateValue, isEditing]);
 
   const handleMouseMove = useCallback((e: MouseEvent) => {
     if (!dragging) return;
@@ -1698,6 +1740,42 @@ function PhaseSlider({ index, label, value, min, max, step, keyName, suffix = ''
     }
   }, [dragging, handleMouseMove, handleMouseUp]);
 
+  // V421.04: Numerische Eingabe - Klick auf Wert öffnet Input
+  const handleValueClick = useCallback(() => {
+    setEditValue(String(step < 1 ? localValue.toFixed(1) : Math.round(localValue)));
+    setIsEditing(true);
+  }, [localValue, step]);
+
+  // V421.04: Input-Änderung
+  const handleInputChange = useCallback((e: React.ChangeEvent<HTMLInputElement>) => {
+    // Nur Zahlen, Punkt und Minus erlauben
+    const val = e.target.value.replace(/[^0-9.\-]/g, '');
+    setEditValue(val);
+  }, []);
+
+  // V421.04: Input bestätigen (Enter oder Blur)
+  const handleInputConfirm = useCallback(() => {
+    const parsed = parseFloat(editValue);
+    if (!isNaN(parsed)) {
+      const clamped = Math.max(min, Math.min(max, parsed));
+      const snapped = Math.round(clamped / step) * step;
+      const decimals = step < 1 ? 1 : 0;
+      const finalValue = Number(snapped.toFixed(decimals));
+      setLocalValue(finalValue);
+      onChange(index, keyName, finalValue);
+    }
+    setIsEditing(false);
+  }, [editValue, min, max, step, onChange, index, keyName]);
+
+  // V421.04: Input abbrechen (Escape)
+  const handleInputKeyDown = useCallback((e: React.KeyboardEvent) => {
+    if (e.key === 'Enter') {
+      handleInputConfirm();
+    } else if (e.key === 'Escape') {
+      setIsEditing(false);
+    }
+  }, [handleInputConfirm]);
+
   const percent = ((localValue - min) / (max - min)) * 100;
   const displayValue = step < 1 ? localValue.toFixed(1) : Math.round(localValue);
 
@@ -1715,7 +1793,21 @@ function PhaseSlider({ index, label, value, min, max, step, keyName, suffix = ''
           {tooltipContent && <TooltipInfoIcon tooltip={tooltipContent} inline={true} style={{ marginRight: '4rem' }} onHoverStart={onInfoHover} onHoverEnd={onInfoLeave} />}
           <PhaseSliderLabel>{t(label, label)}</PhaseSliderLabel>
         </PhaseSliderLabelRow>
-        <PhaseSliderValue>{`${displayValue}${suffix}`}</PhaseSliderValue>
+        {/* V421.04: Klickbarer Wert oder Input-Feld */}
+        {isEditing ? (
+          <PhaseSliderInput
+            ref={inputRef}
+            type="text"
+            value={editValue}
+            onChange={handleInputChange}
+            onBlur={handleInputConfirm}
+            onKeyDown={handleInputKeyDown}
+          />
+        ) : (
+          <PhaseSliderValue onClick={handleValueClick}>
+            {`${displayValue}${suffix}`}
+          </PhaseSliderValue>
+        )}
       </PhaseSliderHeader>
       <PhaseSliderTrack ref={trackRef} onMouseDown={handleMouseDown}>
         <PhaseSliderFill $percent={percent} />
@@ -2374,8 +2466,8 @@ export default function TrafficPanel({ items, onOpenGreenWave }: TrafficPanelPro
               <div style={S.card}>
                 <div style={S.cardTitle}>{t('PhasesEditor', 'Phases Editor')}</div>
 
-                {/* V420.27: Copy/Paste Toolbar */}
-                {isCustomPhase && customPhases.length > 0 && (
+                {/* V420.27: Copy/Paste Toolbar — V421.03: Immer sichtbar für Paste-Funktion */}
+                {isCustomPhase && (
                   <PhaseToolbar>
                     <ToolbarCheckbox $checked={allPhasesSelected} $indeterminate={somePhasesSelected} onClick={handleSelectAllPhases}>
                       {allPhasesSelected && <CheckmarkIcon />}
@@ -2410,8 +2502,8 @@ export default function TrafficPanel({ items, onOpenGreenWave }: TrafficPanelPro
                   </PhaseToolbar>
                 )}
 
-                {/* V420.27.3: Trenner nach Toolbar */}
-                {isCustomPhase && customPhases.length > 0 && (
+                {/* V420.27.3: Trenner nach Toolbar — V421.03: Immer sichtbar */}
+                {isCustomPhase && (
                   <ToolbarDivider />
                 )}
 
@@ -2512,7 +2604,7 @@ export default function TrafficPanel({ items, onOpenGreenWave }: TrafficPanelPro
                             <PhaseControlsTitle>{t('Adjustments', 'Adjustments')}</PhaseControlsTitle>
 
                             {/* V420.57b: Min/Max haben KEIN greenWaveAffected - diese werden nicht ersetzt */}
-                            <PhaseSlider index={idx} label="MinimumDuration" value={phase.minimumDuration} min={0} max={30} step={1} keyName="MinimumDuration" suffix="s" tooltip={t('MinimumDurationTooltip', '')} onChange={handlePhaseParameterChange} t={t} onInfoHover={handleInfoHover} onInfoLeave={handleInfoLeave} />
+                            <PhaseSlider index={idx} label="MinimumDuration" value={phase.minimumDuration} min={0} max={90} step={1} keyName="MinimumDuration" suffix="s" tooltip={t('MinimumDurationTooltip', '')} onChange={handlePhaseParameterChange} t={t} onInfoHover={handleInfoHover} onInfoLeave={handleInfoLeave} />
                             <PhaseSlider index={idx} label="MaximumDuration" value={phase.maximumDuration} min={5} max={300} step={5} keyName="MaximumDuration" suffix="s" tooltip={t('MaximumDurationTooltip', '')} onChange={handlePhaseParameterChange} t={t} onInfoHover={handleInfoHover} onInfoLeave={handleInfoLeave} />
                             {/* V420.57b: Diese 3 Slider werden von GreenWave überschrieben */}
                             <PhaseSlider index={idx} label="TargetDurationMultiplier" value={phase.targetDurationMultiplier} min={0.1} max={10} step={0.1} keyName="TargetDurationMultiplier" suffix="x" tooltip={t('TargetDurationMultiplierTooltip', '')} onChange={handlePhaseParameterChange} t={t} isGreenWaveForced={isGreenWaveForced} greenWaveAffected={true} onInfoHover={handleInfoHover} onInfoLeave={handleInfoLeave} />

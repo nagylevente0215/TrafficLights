@@ -95,7 +95,7 @@ const CloseButton = styled.div`
 
 // TTE Logo — C6a Radar Design
 const TTEIcon = () => (
-  <svg width="28" height="28" viewBox="0 0 100 100" fill="none">
+  <svg width="32" height="32" viewBox="0 0 100 100" fill="none">
     <circle cx="50" cy="50" r="44" fill="none" stroke="rgba(255,255,255,0.3)" strokeWidth="1.5"/>
     <line x1="50" y1="6" x2="50" y2="12" stroke="rgba(255,255,255,0.5)" strokeWidth="2"/>
     <line x1="94" y1="50" x2="88" y2="50" stroke="rgba(255,255,255,0.5)" strokeWidth="2"/>

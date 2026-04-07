@@ -275,22 +275,45 @@ public static class UITypes
         }
     }
 
+    // V421.11: Zoom-basierte Panel-Skalierung
+    // scale = sqrt(BASE_HEIGHT / cameraHeight), geclampt auf [MIN_SCALE, MAX_SCALE]
+    // - Bei weitem Zoom (300m+): Panels 25% kleiner → weniger Verdeckung
+    // - Bei Standard (120m): 1.0x
+    // - Bei nahem Zoom (60m): max 5% größer → bessere Klickbarkeit
     public struct ScreenPoint : System.IEquatable<ScreenPoint>, IJsonWritable
     {
+        private const float BASE_HEIGHT = 120f;  // Typische Arbeitshöhe
+        private const float MIN_SCALE = 0.75f;   // Weit weg: 25% kleiner
+        private const float MAX_SCALE = 1.05f;   // Nah: max 5% größer
+
         public int top;
 
         public int left;
+
+        public float scale;
 
         public ScreenPoint(int topPos, int leftPos)
         {
             left = leftPos;
             top = topPos;
+            scale = 1f;
         }
 
         public ScreenPoint(UnityEngine.Vector3 pos, int screenHeight)
         {
             left = (int)pos.x;
             top = (int)(screenHeight - pos.y);
+            scale = 1f;
+        }
+
+        // V421.11: Neuer Konstruktor mit Kamerahöhe für Zoom-Scale
+        public ScreenPoint(UnityEngine.Vector3 pos, int screenHeight, float cameraHeight)
+        {
+            left = (int)pos.x;
+            top = (int)(screenHeight - pos.y);
+            // sqrt für sanfteren Übergang, clamp auf [0.75, 1.05]
+            float rawScale = (float)System.Math.Sqrt(BASE_HEIGHT / System.Math.Max(cameraHeight, 30f));
+            scale = System.Math.Clamp(rawScale, MIN_SCALE, MAX_SCALE);
         }
 
         public void Write(IJsonWriter writer)
@@ -300,6 +323,12 @@ public static class UITypes
             writer.Write(top);
             writer.PropertyName("left");
             writer.Write(left);
+            // V421.11: Scale nur schreiben wenn signifikant != 1.0 (Bandbreite sparen)
+            if (System.Math.Abs(scale - 1f) > 0.01f)
+            {
+                writer.PropertyName("scale");
+                writer.Write(scale);
+            }
             writer.TypeEnd();
         }
 
@@ -313,10 +342,11 @@ public static class UITypes
 
         public bool Equals(ScreenPoint other)
         {
-            return other.top == top && other.left == left;
+            // V421.11: Scale mit Toleranz vergleichen (0.02 = ~2% Änderung)
+            return other.top == top && other.left == left && System.Math.Abs(other.scale - scale) < 0.02f;
         }
 
-        public override int GetHashCode() => (top, left).GetHashCode();
+        public override int GetHashCode() => (top, left, (int)(scale * 100)).GetHashCode();
     }
 
     public struct ToolTooltipMessage : IJsonWritable

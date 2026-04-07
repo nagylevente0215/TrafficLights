@@ -35,6 +35,7 @@ const IconContainer = styled.div`
 `;
 
 // V130: Combined icon container for Car+Bicycle (shows bicycles follow car signals)
+// V421.06: gap entfernt (Cohtml-Inkompatibilität) - marginRight wird inline gesetzt
 const CombinedIconContainer = styled.div`
   display: flex;
   flex-direction: row;
@@ -42,7 +43,6 @@ const CombinedIconContainer = styled.div`
   align-items: center;
   width: 30rem;
   height: 30rem;
-  gap: 2rem;
 `;
 
 const HalfIcon = styled.div`
@@ -109,9 +109,10 @@ export default function Lane(props: {
         {/* V134: Combined Car+Bicycle icon - CS2 does NOT support separate bicycle signals!
             Bicycles automatically follow car signals (hardcoded in game).
             This combined icon clearly shows users that bicycle timing = car timing. */}
+        {/* V421.06: marginRight inline statt gap (Cohtml-Inkompatibilität) */}
         {props.data.type == "carLane" && props.showIcon && <Box>
           <CombinedIconContainer>
-            <HalfIcon><Car style={{color: "var(--textColor)"}} /></HalfIcon>
+            <HalfIcon style={{marginRight: '2rem'}}><Car style={{color: "var(--textColor)"}} /></HalfIcon>
             <HalfIcon><Bicycle style={{color: "var(--textColor)"}} /></HalfIcon>
           </CombinedIconContainer>
         </Box>}

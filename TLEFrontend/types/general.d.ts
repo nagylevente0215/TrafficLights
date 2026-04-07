@@ -138,7 +138,8 @@ interface WorldPosition {
 
 interface ScreenPoint {
   left: number,
-  top: number
+  top: number,
+  scale?: number  // V421.11: Zoom-basierte Skalierung (0.75 - 1.05)
 }
 
 interface ScreenPointMap {

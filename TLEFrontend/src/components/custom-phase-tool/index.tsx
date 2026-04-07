@@ -6,6 +6,7 @@ import { EdgeGroupMaskOptions } from "@/constants";
 
 import EdgePanel from "./edge-panel";
 import SubLanePanel from "./sublane-panel";
+import PositionSynchronizer from "./PositionSynchronizer";
 
 export default function CustomPhaseTool() {
   const activeEditingCustomPhaseIndex = useValue(bindValue("C2VM.TLE", "GetActiveEditingCustomPhaseIndex", -1));
@@ -22,12 +23,16 @@ export default function CustomPhaseTool() {
     };
   }, [edgeInfoList]);
 
-  const screenPointMap = useValue<ScreenPointMap>(bindValue("C2VM.TLE", "GetScreenPoint", {}));
+  // V421.10: screenPointMap wird NICHT mehr hier subscribed!
+  // PositionSynchronizer macht das separat und updated DOM direkt
+  // CustomPhaseTool re-rendert nur noch bei edgeInfoList/activeEditingCustomPhaseIndex Änderungen
 
   return (
     <>
-      {activeEditingCustomPhaseIndex >= 0 && edgeInfoList.filter(edge => (edge.m_EdgeGroupMask.m_Options & EdgeGroupMaskOptions.PerLaneSignal) == 0).map(edge => <EdgePanel key={edge.m_Position.key} data={edge} index={activeEditingCustomPhaseIndex} position={screenPointMap[edge.m_Position.key]} />)}
-      {activeEditingCustomPhaseIndex >= 0 && edgeInfoList.filter(edge => (edge.m_EdgeGroupMask.m_Options & EdgeGroupMaskOptions.PerLaneSignal) != 0).map(edge => edge.m_SubLaneInfoList.map(subLane => <SubLanePanel key={subLane.m_Position.key} edge={edge} subLane={subLane} index={activeEditingCustomPhaseIndex} position={screenPointMap[subLane.m_Position.key]} />).flat())}
+      {/* V421.10: PositionSynchronizer für direkte DOM-Updates */}
+      <PositionSynchronizer />
+      {activeEditingCustomPhaseIndex >= 0 && edgeInfoList.filter(edge => (edge.m_EdgeGroupMask.m_Options & EdgeGroupMaskOptions.PerLaneSignal) == 0).map(edge => <EdgePanel key={edge.m_Position.key} data={edge} index={activeEditingCustomPhaseIndex} />)}
+      {activeEditingCustomPhaseIndex >= 0 && edgeInfoList.filter(edge => (edge.m_EdgeGroupMask.m_Options & EdgeGroupMaskOptions.PerLaneSignal) != 0).map(edge => edge.m_SubLaneInfoList.map(subLane => <SubLanePanel key={subLane.m_Position.key} edge={edge} subLane={subLane} index={activeEditingCustomPhaseIndex} />).flat())}
     </>
   );
 }

@@ -1143,7 +1143,7 @@ const S: Record<string, CSSProperties> = {
 // =============================================================================
 
 const GreenWaveIcon = () => (
-  <svg width="28" height="28" viewBox="0 0 100 100" fill="none">
+  <svg width="32" height="32" viewBox="0 0 100 100" fill="none">
     <path d="M10 50 Q25 30 40 50 T70 50 T100 50" stroke={WERDER_GREEN_LIGHT} strokeWidth="6" fill="none" strokeLinecap="round"/>
     <circle cx="25" cy="40" r="8" fill={WERDER_GREEN_LIGHT}/>
     <circle cx="55" cy="40" r="8" fill={WERDER_GREEN_LIGHT}/>
