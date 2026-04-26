@@ -698,14 +698,28 @@ const ServiceProgressLabel = styled.div`
   color: white;
 `;
 
-// V418.45: Service Card Content Helper — now with real Fleet Sizes
+// V422.29: Wenn fleet <= 0, nur Active Count zeigen (kein Denominator, kein Balken)
+// Fleet korrekt implementieren → 3.1.0
 const ServiceCardContent: React.FC<{
   active: number;
-  fleet: number;  // V418.45: Real fleet size from backend
+  fleet: number;
   color: string;
 }> = ({ active, fleet, color }) => {
-  // V418.45: Use real fleet size, fallback to estimate if not yet loaded
-  const total = fleet > 0 ? fleet : Math.max(active, Math.round(active * 1.3) || 10);
+  if (fleet <= 0) {
+    // V422.29: Nur Active Count — Fleet nicht verfügbar
+    return (
+      <>
+        <ServiceCountCompact>
+          <ServiceCountActive>
+            {formatNumber(active)}
+          </ServiceCountActive>
+        </ServiceCountCompact>
+      </>
+    );
+  }
+
+  // Fleet verfügbar — normales X/Y mit Balken (für 3.1.0)
+  const total = fleet;
   const pct = total > 0 ? Math.round((active / total) * 100) : 0;
 
   return (
@@ -4029,31 +4043,31 @@ export default function TransitOperationsPanel({ onClose, onOpenDepotZones, expa
                 <OV_TTETitle>TTE Status</OV_TTETitle>
               </OV_TTEHeader>
               <OV_TTEGrid>
-                {/* Intersections — DUMMY */}
+                {/* Intersections — V422.18: Live Count */}
                 <OV_TTEBadge>
                   <OV_TTEBadgeIcon>
                     <OV_IntersectionIcon color="#a78bfa" />
                   </OV_TTEBadgeIcon>
-                  <OV_TTEBadgeValue $color="#a78bfa">24</OV_TTEBadgeValue>
-                  <OV_TTEBadgeLabel>Kreuzungen</OV_TTEBadgeLabel>
+                  <OV_TTEBadgeValue $color="#a78bfa">{transitData.tteIntersections ?? 0}</OV_TTEBadgeValue>
+                  <OV_TTEBadgeLabel>{t('TRANSIT_OV_Intersections', 'Kreuzungen')}</OV_TTEBadgeLabel>
                 </OV_TTEBadge>
 
-                {/* Green Wave — DUMMY */}
+                {/* Green Wave — V422.18: Live Count */}
                 <OV_TTEBadge>
                   <OV_TTEBadgeIcon>
                     <OV_GreenWaveIcon color="#4ade80" />
                   </OV_TTEBadgeIcon>
-                  <OV_TTEBadgeValue $color="#4ade80">12</OV_TTEBadgeValue>
-                  <OV_TTEBadgeLabel>Grüne Welle</OV_TTEBadgeLabel>
+                  <OV_TTEBadgeValue $color="#4ade80">{transitData.greenWaveGroups ?? 0}</OV_TTEBadgeValue>
+                  <OV_TTEBadgeLabel>{t('TRANSIT_OV_GreenWave', 'Grüne Welle')}</OV_TTEBadgeLabel>
                 </OV_TTEBadge>
 
-                {/* Depot Zones — DUMMY */}
+                {/* Depot Zones — V422.18: Live Count */}
                 <OV_TTEBadge>
                   <OV_TTEBadgeIcon>
                     <OV_DepotZoneIcon color="#fbbf24" />
                   </OV_TTEBadgeIcon>
-                  <OV_TTEBadgeValue $color="#fbbf24">3</OV_TTEBadgeValue>
-                  <OV_TTEBadgeLabel>Depot-Zonen</OV_TTEBadgeLabel>
+                  <OV_TTEBadgeValue $color="#fbbf24">{transitData.depotZones ?? 0}</OV_TTEBadgeValue>
+                  <OV_TTEBadgeLabel>{t('TRANSIT_OV_DepotZones', 'Depot-Zonen')}</OV_TTEBadgeLabel>
                 </OV_TTEBadge>
 
                 {/* Traffic Control Zones — DUMMY */}

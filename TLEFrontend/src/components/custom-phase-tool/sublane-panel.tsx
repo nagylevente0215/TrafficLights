@@ -60,7 +60,7 @@ const Column = styled.div`
 const Divider = styled.div`
   height: 100%;
   width: 0;
-  border-left: 1px dashed ${WERDER_DIVIDER};
+  border-left: 1rem solid ${WERDER_DIVIDER};
   margin: 0 8rem;
 `;
 

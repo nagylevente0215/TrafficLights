@@ -74,7 +74,11 @@ namespace C2VM.TrafficToolEssentials.Systems.TrafficLightSystems.Simulation
                     phase.m_LowFlowTimer = 0;
                     phase.m_LowPriorityTimer = 0;
                 }
-                else if (phase.m_Priority > 0 && phase.m_Priority >= MaxPriority(customPhaseDataBuffer))
+                // V422.10: In Sequential Mode bekommt jede Phase mit Verkehr (Priority > 0) den
+                // Extended-Duration-Pfad — unabhängig von der Priorität anderer Phasen.
+                // Ohne dies wird die Phase sofort abgewürgt sobald preferChange = true,
+                // weil GetNextSignalGroup im Sequential Mode IMMER eine andere Phase zurückgibt.
+                else if (phase.m_Priority > 0 && (customTrafficLights.m_UseSequentialPhases || phase.m_Priority >= MaxPriority(customPhaseDataBuffer)))
                 {
                     if (customTrafficLights.m_Timer >= phase.m_MaximumDuration)
                     {

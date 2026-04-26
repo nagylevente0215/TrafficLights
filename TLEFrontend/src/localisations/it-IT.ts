@@ -397,6 +397,9 @@ export default {
   TRANSIT_Network: "Transit Network",
   TRANSIT_Poor: "Poor",
   TRANSIT_Units: "Units",
+  TRANSIT_OV_Intersections: "Incroci",
+  TRANSIT_OV_GreenWave: "Onda Verde",
+  TRANSIT_OV_DepotZones: "Zone deposito",
 
   // V418.31: Fehlende Verkehrsleitzentrale Keys
   TRANSIT_PanelTitle: "Centro di Controllo Traffico",
@@ -516,6 +519,8 @@ export default {
   ExclusivePedestrianPhaseShort: "Pedone",
   GiveWayToOncomingVehiclesShort: "Dare precedenza",
   GreenWaveSlidersIgnored: "Con Onda Verde attiva, questi valori vengono sostituiti dai valori predefiniti per garantire un timing prevedibile.",
+  SequentialSlidersIgnored: "In modalità Sequenziale, l'ordine delle fasi è fisso — questa impostazione influisce solo sulla selezione della fase.",
+  UnassignedLanesWarning: "{0} corsia/e / attraversamento/i pedonale/i non assegnati a nessuna fase — sempre rosso.",
   JunctionSelectionHint: "Suggerimento: Avvicinati con lo zoom per una selezione più facile.",
   JunctionSelectionInfo: "Clicca su un incrocio nel mondo di gioco per modificare le sue fasi semaforiche.",
   LaneAssignmentActive: "Clicca sulle frecce direzionali all'incrocio per assegnare le corsie",

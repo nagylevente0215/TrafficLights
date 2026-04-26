@@ -628,6 +628,24 @@ namespace C2VM.TrafficToolEssentials.Systems.Transit
         /// Without this, Entity-keyed dictionaries contain stale keys that could
         /// match recycled Entity IDs, causing wrong line data to be displayed.
         /// </summary>
+
+        // V422.15: Entity-Cleanup VOR dem Laden — verhindert ChunkStore-Overflow bei Doppel-Laden
+        protected override void OnGamePreload(Colossal.Serialization.Entities.Purpose purpose, GameMode mode)
+        {
+            base.OnGamePreload(purpose, mode);
+
+            if (purpose == Colossal.Serialization.Entities.Purpose.LoadGame ||
+                purpose == Colossal.Serialization.Entities.Purpose.NewGame)
+            {
+                if (m_TransitHistoryEntity != Entity.Null && EntityManager.Exists(m_TransitHistoryEntity))
+                {
+                    EntityManager.DestroyEntity(m_TransitHistoryEntity);
+                    Mod.LogDebug("[TransitOps] V422.15: Destroyed transit history entity in OnGamePreload");
+                }
+                m_TransitHistoryEntity = Entity.Null;
+            }
+        }
+
         protected override void OnGameLoadingComplete(Colossal.Serialization.Entities.Purpose purpose, GameMode mode)
         {
             base.OnGameLoadingComplete(purpose, mode);

@@ -64,6 +64,12 @@ public partial class UISystem : UISystemBase
                     }
                     if (EntityManager.TryGetComponent<LaneSignal>(subLaneEntity, out var laneSignal) && EntityManager.TryGetComponent<Curve>(subLaneEntity, out var curve))
                     {
+                        // V422.17b: Unzugewiesene Lanes in Orange anzeigen (wenn Kreuzung Custom Phases nutzt)
+                        if (m_CustomTrafficLights.GetPatternOnly() == CustomTrafficLights.Patterns.CustomPhase && laneSignal.m_GroupMask == 0)
+                        {
+                            m_RenderSystem.AddBezier(curve.m_Bezier, new Color(0.9f, 0.5f, 0.1f, 0.3f), curve.m_Length, 0.10f);
+                            continue;
+                        }
                         // V421.07: TTE-Farben statt Unity Standard (matt, modern)
                         Color color = new Color(0.118f, 0.565f, 0.325f, 0.9f);  // WERDER_GREEN 90%
                         if (EntityManager.TryGetComponent<ExtraLaneSignal>(subLaneEntity, out var extraLaneSignal) && (extraLaneSignal.m_YieldGroupMask & 1 << displayIndex) != 0)

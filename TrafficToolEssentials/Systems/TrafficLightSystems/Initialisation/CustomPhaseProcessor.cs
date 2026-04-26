@@ -34,10 +34,11 @@ public struct CustomPhaseProcessor
             {
                 continue;
             }
-            if ((pedestrianLane.m_Flags & (PedestrianLaneFlags.Crosswalk | PedestrianLaneFlags.Unsafe)) == (PedestrianLaneFlags.Crosswalk | PedestrianLaneFlags.Unsafe))
-            {
-                continue;
-            }
+            // V422.13: Unsafe-Skip entfernt — Crosswalks über Tram-Gleise werden normal zugewiesen.
+            // Fußgänger und Tram bekommen Grün in derselben Phase. Die native Simulation
+            // regelt Tram-Vorrang (Priority 104-110) gegenüber Fußgängern automatisch.
+            // Loop 2 (Track-Overlap-Einschränkung) behält den Skip bewusst bei,
+            // damit Unsafe Crosswalks NICHT auf "nur ohne Tram" eingeschränkt werden.
             if (job.m_MasterLaneData.HasComponent(subLane))
             {
                 continue;

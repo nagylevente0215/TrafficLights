@@ -63,9 +63,9 @@ public partial class ToolSystem : NetToolSystem
         };
         m_RemoveConfigurationTooltip = new StringTooltip
         {
-            path = "C2VM.TLE.Tooltips.RemoveTLEConfiguration",
+            path = "C2VM.TLE.Tooltips.RemoveTTEConfiguration",
             icon = "Media/Mouse/RMB.svg",
-            value = LocalizedString.Id("C2VM.TLE.Tooltips.RemoveTLEConfiguration"),
+            value = LocalizedString.Id("C2VM.TLE.Tooltips.RemoveTTEConfiguration"),
         };
         m_RemoveTrafficLightsTooltip = new StringTooltip
         {
@@ -292,6 +292,17 @@ public partial class ToolSystem : NetToolSystem
 
     private void ToolChanged(ToolBaseSystem system)
     {
+        // V422.03: Cursor-Tooltips clearen wenn VON TTE weg gewechselt wird
+        // Race Condition: Wenn das Spiel activeTool wechselt BEVOR EventToolChanged feuert,
+        // schlägt Disable() fehl (prüft activeTool == this → false).
+        // Guard: system != this verhindert, dass Enable() → ToolChanged(this) die gerade
+        // aktivierten Tooltips sofort wieder löscht.
+        if (system != this)
+        {
+            m_TooltipSystem.m_TooltipList.Clear();
+            m_TooltipSystem.Enabled = false;
+        }
+
         // V343: MobilityHubToolSystem soll das MainPanel NICHT schließen!
         // Prüfe ob das neue Tool ein TTE-internes Tool ist (toolID beginnt mit "C2VM.")
         if (system != null && system.toolID != null && system.toolID.StartsWith("C2VM."))

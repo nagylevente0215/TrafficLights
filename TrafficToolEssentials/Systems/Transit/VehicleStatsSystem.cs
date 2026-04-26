@@ -228,12 +228,9 @@ namespace C2VM.TrafficToolEssentials.Systems.Transit
         private EntityQuery m_PostBuildingQuery;
         private bool m_FleetQueriesValid = false;
 
-        // V418.45: Fleet Size Cache + Update Timing
-        private int m_AmbulanceFleet, m_HearseFleet, m_PoliceFleet, m_FireFleet;
-        private int m_GarbageFleet, m_MaintenanceFleet, m_PostFleet;
-        private float m_LastFleetUpdateTime = 0f;
-        private const float FLEET_UPDATE_INTERVAL = 4.0f;  // V419.21: 10s → 4s (schnellere Updates)
-        private int m_FleetUpdatePhase = 0;  // Round-Robin phase (0-6)
+
+        // V422.27: m_*Fleet Felder, FLEET_UPDATE_INTERVAL, m_FleetUpdatePhase entfernt
+        // Fleet-Berechnung läuft jetzt über CountOwnedVehiclesForBuildings (V422.25)
 
         // V416.0: Parked vehicles query
         private EntityQuery m_ParkedCarQuery;
@@ -250,6 +247,7 @@ namespace C2VM.TrafficToolEssentials.Systems.Transit
         private ComponentLookup<Game.Objects.OutsideConnection> m_OutsideConnectionLookup;
         private BufferLookup<Game.Vehicles.Passenger> m_PassengerLookup;
         private BufferLookup<Game.Economy.Resources> m_ResourcesLookup;
+        // V422.25b: OwnedVehicle/Car Lookups entfernt
 
         // V418.32: Combined query for all active vehicles (PKW + LKW + Taxi)
         private EntityQuery m_AllActiveVehiclesQuery;
@@ -603,6 +601,7 @@ namespace C2VM.TrafficToolEssentials.Systems.Transit
             m_OutsideConnectionLookup = GetComponentLookup<Game.Objects.OutsideConnection>(true);
             m_PassengerLookup = GetBufferLookup<Game.Vehicles.Passenger>(true);
             m_ResourcesLookup = GetBufferLookup<Game.Economy.Resources>(true);
+            // V422.25b: OwnedVehicle/Car Init entfernt
 
             // V418.34: Persistent array for Burst aggregation (8 counters)
             m_AggregateResults = new NativeArray<int>(8, Allocator.Persistent);
@@ -619,6 +618,23 @@ namespace C2VM.TrafficToolEssentials.Systems.Transit
         /// Diese Flags bedeuten "Query wurde in OnCreate erstellt" — sie auf false setzen
         /// würde die Queries permanent deaktivieren bis zum Spielneustart!
         /// </summary>
+
+        // V422.15: Entity-Cleanup VOR dem Laden — verhindert ChunkStore-Overflow bei Doppel-Laden
+        protected override void OnGamePreload(Purpose purpose, GameMode mode)
+        {
+            base.OnGamePreload(purpose, mode);
+
+            if (purpose == Purpose.LoadGame || purpose == Purpose.NewGame)
+            {
+                if (m_HistoryEntity != Entity.Null && EntityManager.Exists(m_HistoryEntity))
+                {
+                    EntityManager.DestroyEntity(m_HistoryEntity);
+                    Mod.LogDebug("[VehicleStats] V422.15: Destroyed history entity in OnGamePreload");
+                }
+                m_HistoryEntity = Entity.Null;
+            }
+        }
+
         protected override void OnGameLoadingComplete(Purpose purpose, GameMode mode)
         {
             base.OnGameLoadingComplete(purpose, mode);
@@ -643,8 +659,7 @@ namespace C2VM.TrafficToolEssentials.Systems.Transit
             // Fleet Update State — Reset timers only, NOT validity flags!
             // V418.90: m_FleetQueriesValid/m_ServiceQueriesValid NICHT resetten!
             // ═══════════════════════════════════════════════════════════════
-            m_FleetUpdatePhase = 0;
-            m_LastFleetUpdateTime = 0f;
+            // V422.27: m_FleetUpdatePhase/m_LastFleetUpdateTime entfernt (V422.25)
 
             // ═══════════════════════════════════════════════════════════════
             // History Entity — DESTROY old entity to prevent bleeding between saves!
@@ -720,6 +735,7 @@ namespace C2VM.TrafficToolEssentials.Systems.Transit
             m_OutsideConnectionLookup.Update(this);
             m_PassengerLookup.Update(this);
             m_ResourcesLookup.Update(this);
+            // V422.25b: OwnedVehicle/Car Update entfernt
 
             // V418.35: Single-frame execution - Schedule().Complete() with immediate Dispose
             // Burst-compiled job is fast enough (~0.05ms for 50k vehicles)
@@ -756,8 +772,8 @@ namespace C2VM.TrafficToolEssentials.Systems.Transit
                 // V418.35: Schedule AND Complete in same frame - no memory leak possible!
                 job.Schedule(entities.Length, 64).Complete();
 
-                // V418.45: Update Fleet Sizes (Round-Robin, alle 10 Sekunden eine Kategorie)
-                UpdateFleetSizesRoundRobin(currentTime);
+                // V422.20: UpdateFleetSizesRoundRobin entfernt — Fleet-Werte werden jetzt direkt
+                // per CalculateEntityCount() in AggregateAndUpdateStats berechnet (V422.19)
 
                 // Aggregate and update
                 AggregateAndUpdateStats(results);
@@ -777,82 +793,8 @@ namespace C2VM.TrafficToolEssentials.Systems.Transit
             }
         }
 
-        /// <summary>
-        /// V418.45: Updates Fleet Sizes using Round-Robin pattern.
-        /// Each call updates ONE service type to distribute load across frames.
-        /// Full cycle takes 7 * FLEET_UPDATE_INTERVAL = 70 seconds.
-        /// </summary>
-        private void UpdateFleetSizesRoundRobin(float currentTime)
-        {
-            if (!m_FleetQueriesValid) return;
-
-            // Check if enough time has passed for next phase
-            if (currentTime - m_LastFleetUpdateTime < FLEET_UPDATE_INTERVAL) return;
-            m_LastFleetUpdateTime = currentTime;
-
-            var em = EntityManager;
-
-            try
-            {
-                switch (m_FleetUpdatePhase)
-                {
-                    // V418.76: Lambdas berechnen direkt skalierte Summe — keine Array-Allokationen
-                    case 0: // Hospitals → Ambulances
-                        m_AmbulanceFleet = CalculateFleetSize<Game.Prefabs.HospitalData>(
-                            m_HospitalBuildingQuery, em,
-                            (data, eff) => BuildingUtils.GetVehicleCapacity(eff, data.m_AmbulanceCapacity)
-                                         + BuildingUtils.GetVehicleCapacity(eff, data.m_MedicalHelicopterCapacity));
-                        break;
-
-                    case 1: // Deathcare → Hearses
-                        m_HearseFleet = CalculateFleetSize<Game.Prefabs.DeathcareFacilityData>(
-                            m_DeathcareBuildingQuery, em,
-                            (data, eff) => BuildingUtils.GetVehicleCapacity(eff, data.m_HearseCapacity));
-                        break;
-
-                    case 2: // Police Stations → Police Cars
-                        m_PoliceFleet = CalculateFleetSize<Game.Prefabs.PoliceStationData>(
-                            m_PoliceBuildingQuery, em,
-                            (data, eff) => BuildingUtils.GetVehicleCapacity(eff, data.m_PatrolCarCapacity)
-                                         + BuildingUtils.GetVehicleCapacity(eff, data.m_PoliceHelicopterCapacity));
-                        break;
-
-                    case 3: // Fire Stations → Fire Engines
-                        m_FireFleet = CalculateFleetSize<Game.Prefabs.FireStationData>(
-                            m_FireBuildingQuery, em,
-                            (data, eff) => BuildingUtils.GetVehicleCapacity(eff, data.m_FireEngineCapacity)
-                                         + BuildingUtils.GetVehicleCapacity(eff, data.m_FireHelicopterCapacity)
-                                         + BuildingUtils.GetVehicleCapacity(eff, data.m_DisasterResponseCapacity));
-                        break;
-
-                    case 4: // Garbage Facilities → Garbage Trucks
-                        m_GarbageFleet = CalculateFleetSize<Game.Prefabs.GarbageFacilityData>(
-                            m_GarbageBuildingQuery, em,
-                            (data, eff) => BuildingUtils.GetVehicleCapacity(eff, data.m_VehicleCapacity));
-                        break;
-
-                    case 5: // Maintenance Depots → Maintenance Vehicles
-                        m_MaintenanceFleet = CalculateFleetSize<Game.Prefabs.MaintenanceDepotData>(
-                            m_MaintenanceBuildingQuery, em,
-                            (data, eff) => BuildingUtils.GetVehicleCapacity(eff, data.m_VehicleCapacity));
-                        break;
-
-                    case 6: // Post Facilities → Post Vans
-                        m_PostFleet = CalculateFleetSize<Game.Prefabs.PostFacilityData>(
-                            m_PostBuildingQuery, em,
-                            (data, eff) => BuildingUtils.GetVehicleCapacity(eff, data.m_PostVanCapacity)
-                                         + BuildingUtils.GetVehicleCapacity(eff, data.m_PostTruckCapacity));
-                        break;
-                }
-            }
-            catch (Exception ex)
-            {
-                s_Log.Warn($"V418.45: Fleet size calculation failed for phase {m_FleetUpdatePhase}: {ex.Message}");
-            }
-
-            // Advance to next phase (0-6 cycle)
-            m_FleetUpdatePhase = (m_FleetUpdatePhase + 1) % 7;
-        }
+        // V422.27: UpdateFleetSizesRoundRobin entfernt (war bereits dead code seit V422.20,
+        // verwendete Felder m_*Fleet/m_FleetUpdatePhase/m_LastFleetUpdateTime entfernt in V422.27)
 
         /// <summary>
         /// V418.45: Generic Fleet Size calculation for a service type.
@@ -1093,14 +1035,9 @@ namespace C2VM.TrafficToolEssentials.Systems.Transit
             m_Stats.PassengersEnRoute = passengersEnRoute;
             m_Stats.CargoLoad = cargoLoad;
 
-            // V418.45: Assign Fleet Sizes
-            m_Stats.AmbulanceFleet = m_AmbulanceFleet;
-            m_Stats.HearseFleet = m_HearseFleet;
-            m_Stats.PoliceFleet = m_PoliceFleet;
-            m_Stats.FireFleet = m_FireFleet;
-            m_Stats.GarbageFleet = m_GarbageFleet;
-            m_Stats.MaintenanceFleet = m_MaintenanceFleet;
-            m_Stats.PostFleet = m_PostFleet;
+            // V422.29: Fleet-Denominator deaktiviert (4 Ansätze gescheitert)
+            // Fleet bleibt bei 0 → Frontend zeigt nur Active Count
+            // Korrekte Fleet-Berechnung → 3.1.0
         }
 
         // V418.33: UpdateVehicleStats() entfernt — ersetzt durch Burst Job + AggregateAndUpdateStats()

@@ -396,6 +396,9 @@ export default {
   TRANSIT_Network: "Transit Network",
   TRANSIT_Poor: "Poor",
   TRANSIT_Units: "Units",
+  TRANSIT_OV_Intersections: "Перекрёстки",
+  TRANSIT_OV_GreenWave: "Зелёная волна",
+  TRANSIT_OV_DepotZones: "Зоны депо",
 
   // V418.31: Fehlende Verkehrsleitzentrale Keys
   TRANSIT_PanelTitle: "Центр управления движением",
@@ -515,6 +518,8 @@ export default {
   ExclusivePedestrianPhaseShort: "Пешеход",
   GiveWayToOncomingVehiclesShort: "Уступить",
   GreenWaveSlidersIgnored: "При активной Зелёной Волне эти значения заменяются стандартными для обеспечения предсказуемого тайминга.",
+  SequentialSlidersIgnored: "В Последовательном режиме порядок фаз фиксирован — этот параметр влияет только на выбор фазы.",
+  UnassignedLanesWarning: "{0} полоса(ы) / пешеходный(-е) переход(ы) не назначены ни в одну фазу — всегда красный.",
   JunctionSelectionHint: "Совет: Приблизьте камеру для удобного выбора.",
   JunctionSelectionInfo: "Нажмите на перекрёсток в игровом мире, чтобы редактировать его фазы светофора.",
   LaneAssignmentActive: "Нажмите на стрелки направления на перекрёстке, чтобы назначить полосы",

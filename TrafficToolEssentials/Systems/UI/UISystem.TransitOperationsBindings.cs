@@ -38,6 +38,7 @@ namespace C2VM.TrafficToolEssentials.Systems.UI
         // V418.38: Binding-Referenzen für manuelles Update
         private GetterValueBinding<string> m_VehicleStatsBinding;
         private GetterValueBinding<string> m_TransitDataBinding;
+        private EntityQuery m_TTEIntersectionQuery; // V422.18: Cached query für Intersection Count
         private StringBuilder m_LinesByTypeJsonBuilder = new StringBuilder(16384);
 
         // V400.32: Depot Zones JSON builder
@@ -116,6 +117,10 @@ namespace C2VM.TrafficToolEssentials.Systems.UI
             // V400.95: Cache query for transport lines (used by multiple methods)
             m_TransportLineQuery = EntityManager.CreateEntityQuery(
                 ComponentType.ReadOnly<Game.Routes.TransportLine>());
+
+            // V422.18: Cached query für TTE Intersection Count (wie m_DepotZoneDataQuery Pattern)
+            m_TTEIntersectionQuery = EntityManager.CreateEntityQuery(
+                ComponentType.ReadOnly<CustomTrafficLights>());
 
             // Main transit data (summary)
             // V418.38: Bindings speichern für manuelles Update
@@ -334,6 +339,14 @@ namespace C2VM.TrafficToolEssentials.Systems.UI
             AppendHistoryArray(m_TransitJsonBuilder, "passengerHistory", summary.PassengerHistory);
             m_TransitJsonBuilder.Append(',');
             AppendHistoryArray(m_TransitJsonBuilder, "vehicleHistory", summary.VehicleHistory);
+
+            // V422.18: TTE Status Counts für Übersicht-Tab
+            int tteIntersectionCount = m_TTEIntersectionQuery.CalculateEntityCount();
+            int greenWaveGroupCount = m_SyncGroupSystem?.GetGroupCount() ?? 0;
+            int depotZoneCount = m_DepotZoneSystem?.GetZoneCount() ?? 0;
+            m_TransitJsonBuilder.Append($",\"tteIntersections\":{tteIntersectionCount}");
+            m_TransitJsonBuilder.Append($",\"greenWaveGroups\":{greenWaveGroupCount}");
+            m_TransitJsonBuilder.Append($",\"depotZones\":{depotZoneCount}");
 
             m_TransitJsonBuilder.Append('}');
 

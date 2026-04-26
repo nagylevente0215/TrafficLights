@@ -396,6 +396,9 @@ export default {
   TRANSIT_Network: "Transit Network",
   TRANSIT_Poor: "Poor",
   TRANSIT_Units: "Units",
+  TRANSIT_OV_Intersections: "Carrefours",
+  TRANSIT_OV_GreenWave: "Vague Verte",
+  TRANSIT_OV_DepotZones: "Zones de dépôt",
 
   // V418.31: Fehlende Verkehrsleitzentrale Keys
   TRANSIT_PanelTitle: "Centre de Contrôle du Trafic",
@@ -515,6 +518,8 @@ export default {
   ExclusivePedestrianPhaseShort: "Piéton",
   GiveWayToOncomingVehiclesShort: "Céder passage",
   GreenWaveSlidersIgnored: "Avec Onde Verte active, ces valeurs sont remplacées par des valeurs par défaut pour garantir un timing prévisible.",
+  SequentialSlidersIgnored: "En mode Séquentiel, l'ordre des phases est fixe — ce paramètre n'affecte que la sélection des phases.",
+  UnassignedLanesWarning: "{0} voie(s) / passage(s) piéton(s) non assigné(s) à une phase — toujours rouge.",
   JunctionSelectionHint: "Conseil: Zoomez plus près pour une sélection plus facile.",
   JunctionSelectionInfo: "Cliquez sur une intersection dans le monde du jeu pour modifier ses phases de feux.",
   LaneAssignmentActive: "Cliquez sur les flèches de direction à l'intersection pour assigner les voies",

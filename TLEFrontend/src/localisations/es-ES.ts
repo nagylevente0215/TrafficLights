@@ -409,6 +409,9 @@ export default {
   TRANSIT_Network: "Transit Network",
   TRANSIT_Poor: "Poor",
   TRANSIT_Units: "Units",
+  TRANSIT_OV_Intersections: "Intersecciones",
+  TRANSIT_OV_GreenWave: "Onda Verde",
+  TRANSIT_OV_DepotZones: "Zonas de depósito",
 
   // V418.31: Fehlende Verkehrsleitzentrale Keys
   TRANSIT_PanelTitle: "Centro de Control de Tráfico",
@@ -528,6 +531,8 @@ export default {
   ExclusivePedestrianPhaseShort: "Peatón",
   GiveWayToOncomingVehiclesShort: "Ceder paso",
   GreenWaveSlidersIgnored: "Con Ola Verde activa, estos valores se reemplazan por valores predeterminados para garantizar un tiempo predecible.",
+  SequentialSlidersIgnored: "En modo Secuencial, el orden de las fases es fijo — esta configuración solo afecta la selección de fase.",
+  UnassignedLanesWarning: "{0} carril(es) / paso(s) peatonal(es) sin asignar a ninguna fase — siempre en rojo.",
   JunctionSelectionHint: "Consejo: Acerca el zoom para una selección más fácil.",
   JunctionSelectionInfo: "Haz clic en una intersección en el mundo del juego para editar sus fases de semáforo.",
   LaneAssignmentActive: "Haz clic en las flechas de dirección en la intersección para asignar carriles",

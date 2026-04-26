@@ -600,26 +600,17 @@ const S: Record<string, CSSProperties> = {
     marginLeft: '8rem',
     flexShrink: 0,
   },
+  // V422.09: Flow-Layout statt Absolute — Cohtml clippt absolute Elemente bei Parent overflow
   dropdownContent: {
-    position: 'absolute',
-    top: '100%',
-    left: 0,
-    right: 0,
     background: 'rgba(30, 30, 35, 0.98)',
     border: `1rem solid ${BORDER}`,
     borderTop: 'none',
-    zIndex: 100,
     maxHeight: '200rem',
     overflowY: 'auto',
   },
-  dropdownOverlay: {
-    position: 'fixed',
-    top: 0,
-    left: 0,
-    right: 0,
-    bottom: 0,
-    zIndex: 99,
-  },
+  // V422.09: Overlay entfernt — position: fixed funktioniert nicht in Cohtml
+  // Dropdown schließt via Trigger-Click, Escape, oder Item-Auswahl
+  dropdownOverlay: {},
   dropdownSearch: {
     width: '100%',
     padding: '8rem 12rem',
@@ -1429,7 +1420,7 @@ export default function GreenWavePanel({ onClose }: GreenWavePanelProps) {
       </div>
 
       {/* Content */}
-      <div style={m(S.content, isDropdownOpen && { overflowY: 'hidden' })}>
+      <div style={S.content}>
 
         {/* === TAB 1: INTERSECTION === */}
         {activeTab === 'intersection' && (
@@ -1504,7 +1495,6 @@ export default function GreenWavePanel({ onClose }: GreenWavePanelProps) {
 
                 {isDropdownOpen && (
                   <>
-                    <div style={S.dropdownOverlay} onClick={() => setIsDropdownOpen(false)} />
                     <div style={S.dropdownContent}>
                       <input
                         style={S.dropdownSearch}

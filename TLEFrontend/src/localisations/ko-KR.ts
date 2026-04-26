@@ -397,6 +397,9 @@ export default {
   TRANSIT_Network: "Transit Network",
   TRANSIT_Poor: "Poor",
   TRANSIT_Units: "Units",
+  TRANSIT_OV_Intersections: "교차로",
+  TRANSIT_OV_GreenWave: "그린웨이브",
+  TRANSIT_OV_DepotZones: "차고지 구역",
 
   // V418.31: Fehlende Verkehrsleitzentrale Keys
   TRANSIT_PanelTitle: "교통 관제 센터",
@@ -515,6 +518,8 @@ export default {
   AllowTurningOnRedShort: "적신호 회전",
   ExclusivePedestrianPhaseShort: "보행자",
   GreenWaveSlidersIgnored: "녹색 파도가 활성화되면 예측 가능한 타이밍을 보장하기 위해 이 값들이 기본값으로 대체됩니다.",
+  SequentialSlidersIgnored: "순차 모드에서는 페이즈 순서가 고정되어 있습니다 — 이 설정은 페이즈 선택에만 영향을 줍니다.",
+  UnassignedLanesWarning: "{0}개 차선/횡단보도가 어떤 페이즈에도 할당되지 않음 — 항상 빨간불.",
   JunctionSelectionHint: "팁: 더 쉬운 선택을 위해 확대하세요.",
   JunctionSelectionInfo: "게임 세계에서 교차로를 클릭하여 신호 페이즈를 편집하세요.",
   LaneAssignmentActive: "교차로에서 방향 화살표를 클릭하여 차선을 할당하세요",

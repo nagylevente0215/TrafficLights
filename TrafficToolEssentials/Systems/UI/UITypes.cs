@@ -444,6 +444,9 @@ public static class UITypes
         public bool useSequentialPhases;
         public bool useSyncedCycle;
         public uint syncGroupId;
+
+        // ===== V422.17: Unassigned lane count =====
+        public int unassignedLaneCount;
     }
 
     public static ItemRadio MainPanelItemPattern(string label, uint pattern, uint selectedPattern)

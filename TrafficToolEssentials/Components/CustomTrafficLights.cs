@@ -121,7 +121,7 @@ public struct CustomTrafficLights : IComponentData, IQueryTypeParameter, ISerial
 
     public void Serialize<TWriter>(TWriter writer) where TWriter : IWriter
     {
-        m_SchemaVersion = 8;
+        m_SchemaVersion = 9; // V422.07: Schema-Bump für Stale Sequential Migration
         writer.Write(uint.MaxValue);
         writer.Write(m_SchemaVersion);
         writer.Write((uint)m_Pattern);
@@ -245,6 +245,25 @@ public struct CustomTrafficLights : IComponentData, IQueryTypeParameter, ISerial
             reader.Read(out bool useSequentialPhases);
             m_UseSequentialPhases = useSequentialPhases;
         }
+        // V422.11: Einmalige Migration für Schema ≤ 8 Spielstände — NUR echte Stale-States
+        // Vor V422.01 hat RemoveIntersectionFromGroup m_UseSequentialPhases UND embedded
+        // Group-Daten (Name, BaseCycle, etc.) nicht gecleart. Deshalb haben Stale-Kreuzungen
+        // noch einen Gruppennamen (m_SyncGroupName.Length > 0), obwohl m_SyncGroupId == 0.
+        // Manuell gewähltes Sequential hat IMMER leeren Gruppennamen → wird NICHT angetastet.
+        if (m_SchemaVersion <= 8 && m_UseSequentialPhases && m_SyncGroupId == 0 && m_SyncGroupName.Length > 0)
+        {
+            m_UseSequentialPhases = false;
+            // Embedded Group-Daten ebenfalls clearen (waren auch stale)
+            m_SyncGroupName = default;
+            m_SyncGroupBaseCycle = 60;
+            m_SyncGroupAlwaysActive = true;
+            m_SyncGroupTW1Start = 255;
+            m_SyncGroupTW1End = 255;
+            m_SyncGroupTW2Start = 255;
+            m_SyncGroupTW2End = 255;
+            m_SyncGroupTW3Start = 255;
+            m_SyncGroupTW3End = 255;
+        }
         if (GetPatternOnly() == Patterns.SplitPhasingAdvancedObsolete)
         {
             SetPatternOnly(Patterns.SplitPhasing);
@@ -254,7 +273,7 @@ public struct CustomTrafficLights : IComponentData, IQueryTypeParameter, ISerial
 
     public CustomTrafficLights()
     {
-        m_SchemaVersion = 7;
+        m_SchemaVersion = 9; // V422.07: Konsistent mit Serialize
         m_Pattern = Patterns.Vanilla;
         m_PedestrianPhaseDurationMultiplier = 1;
         m_PedestrianPhaseGroupMask = 0;
@@ -282,7 +301,7 @@ public struct CustomTrafficLights : IComponentData, IQueryTypeParameter, ISerial
 
     public CustomTrafficLights(Patterns pattern)
     {
-        m_SchemaVersion = 8;
+        m_SchemaVersion = 9; // V422.07b: Konsistent mit Default-Constructor und Serialize
         m_Pattern = pattern;
         m_PedestrianPhaseDurationMultiplier = 1;
         m_PedestrianPhaseGroupMask = 0;

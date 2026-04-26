@@ -72,7 +72,7 @@ public partial class UISystem : UISystemBase
 
     private CameraUpdateSystem m_CameraUpdateSystem;
 
-    private float3 m_CameraPosition;
+    // V422.27: m_CameraPosition entfernt (V422.26 updatet ScreenPoints jeden Frame, kein Position-Tracking nötig)
 
     private List<UITypes.WorldPosition> m_WorldPositionList;
 
@@ -85,7 +85,7 @@ public partial class UISystem : UISystemBase
     
     // V421.00: Stats-Update alle 2 Sekunden (schneller für Live-Dashboard)
     private int m_DashboardUpdateCounter = 0;
-    private const int DASHBOARD_UPDATE_INTERVAL = 120; // Update every 120 frames (~0.5x per second at 60fps)
+    private const int DASHBOARD_UPDATE_INTERVAL = 30; // V422.22: 120→30 (~4x per second at 60fps, flüssigeres Dashboard)
 
     // V420.33: Timer-Update jede Sekunde (schnell für Sekunden-Anzeige)
     private int m_TimerUpdateCounter = 0;
@@ -199,11 +199,11 @@ public partial class UISystem : UISystemBase
 
     protected override void OnUpdate()
     {
-        if (m_WorldPositionList.Count > 0 && !m_CameraPosition.Equals(m_CameraUpdateSystem.position))
+        // V422.26: JEDEN Frame updaten wenn Panels sichtbar sind (nicht nur bei Position-Änderung)
+        // Kamera-Rotation ändert m_CameraUpdateSystem.position NICHT (Pivot bleibt gleich),
+        // aber WorldToScreenPoint() gibt andere Koordinaten → Panels driften sonst bei Rotation.
+        if (m_WorldPositionList.Count > 0)
         {
-            m_CameraPosition = m_CameraUpdateSystem.position;
-
-            // V421.14: Jeden Frame updaten — Position-Registry (V421.10) macht das performant
             m_ScreenPointBinding.Update();
         }
         

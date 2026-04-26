@@ -396,6 +396,9 @@ export default {
   TRANSIT_Network: "Transit Network",
   TRANSIT_Poor: "Poor",
   TRANSIT_Units: "Units",
+  TRANSIT_OV_Intersections: "交差点",
+  TRANSIT_OV_GreenWave: "グリーンウェーブ",
+  TRANSIT_OV_DepotZones: "デポゾーン",
 
   // V418.31: Fehlende Verkehrsleitzentrale Keys
   TRANSIT_PanelTitle: "交通管制センター",
@@ -515,6 +518,8 @@ export default {
   ExclusivePedestrianPhaseShort: "歩行者",
   GiveWayToOncomingVehiclesShort: "対向車優先",
   GreenWaveSlidersIgnored: "グリーンウェーブが有効な場合、予測可能なタイミングを確保するためにこれらの値はデフォルト値に置き換えられます。",
+  SequentialSlidersIgnored: "シーケンシャルモードではフェーズの順序が固定されています — この設定はフェーズの選択にのみ影響します。",
+  UnassignedLanesWarning: "{0} 車線/横断歩道がどのフェーズにも割り当てられていません — 常に赤信号。",
   JunctionSelectionHint: "ヒント：選択しやすくするためにズームインしてください。",
   JunctionSelectionInfo: "ゲーム世界の交差点をクリックして、信号フェーズを編集します。",
   LaneAssignmentActive: "交差点の方向矢印をクリックして車線を割り当てます",

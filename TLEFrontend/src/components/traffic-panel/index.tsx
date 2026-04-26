@@ -1666,13 +1666,13 @@ interface PhaseSliderProps {
   tooltip?: string;  // V420.54: Tooltip-Text für Info-Icon
   onChange: (index: number, key: string, value: number) => void;
   t: (key: string, fallback: string) => string;
-  isGreenWaveForced?: boolean;   // V420.57b: GreenWave aktiv?
-  greenWaveAffected?: boolean;   // V420.57b: Slider von GreenWave betroffen?
+  disabled?: boolean;              // V422.04: Slider deaktiviert (GW oder Sequential)
+  disabledReason?: string;         // V422.04: Grund-Text für Tooltip
   onInfoHover?: (text: string) => void;   // V420.66: InfoBanner
   onInfoLeave?: () => void;               // V420.66: InfoBanner
 }
 
-function PhaseSlider({ index, label, value, min, max, step, keyName, suffix = '', tooltip, onChange, t, isGreenWaveForced = false, greenWaveAffected = false, onInfoHover, onInfoLeave }: PhaseSliderProps) {
+function PhaseSlider({ index, label, value, min, max, step, keyName, suffix = '', tooltip, onChange, t, disabled = false, disabledReason, onInfoHover, onInfoLeave }: PhaseSliderProps) {
   const [dragging, setDragging] = useState(false);
   const [localValue, setLocalValue] = useState(value);
   const [isEditing, setIsEditing] = useState(false);  // V421.04: Numerische Eingabe
@@ -1706,6 +1706,8 @@ function PhaseSlider({ index, label, value, min, max, step, keyName, suffix = ''
 
   const handleMouseDown = useCallback((e: React.MouseEvent<HTMLDivElement>) => {
     e.preventDefault();
+    // V422.04: Keine Interaktion wenn Slider deaktiviert
+    if (disabled) return;
     // V421.08: Input schließen bei Slider-Interaktion (verhindert Konflikt)
     if (isEditing) {
       setIsEditing(false);
@@ -1713,7 +1715,7 @@ function PhaseSlider({ index, label, value, min, max, step, keyName, suffix = ''
     setDragging(true);
     const newValue = calculateValue(e.clientX);
     setLocalValue(newValue);
-  }, [calculateValue, isEditing]);
+  }, [calculateValue, isEditing, disabled]);
 
   const handleMouseMove = useCallback((e: MouseEvent) => {
     if (!dragging) return;
@@ -1742,9 +1744,10 @@ function PhaseSlider({ index, label, value, min, max, step, keyName, suffix = ''
 
   // V421.04: Numerische Eingabe - Klick auf Wert öffnet Input
   const handleValueClick = useCallback(() => {
+    if (disabled) return;  // V422.04: Keine Eingabe wenn deaktiviert
     setEditValue(String(step < 1 ? localValue.toFixed(1) : Math.round(localValue)));
     setIsEditing(true);
-  }, [localValue, step]);
+  }, [localValue, step, disabled]);
 
   // V421.04: Input-Änderung
   const handleInputChange = useCallback((e: React.ChangeEvent<HTMLInputElement>) => {
@@ -1779,15 +1782,18 @@ function PhaseSlider({ index, label, value, min, max, step, keyName, suffix = ''
   const percent = ((localValue - min) / (max - min)) * 100;
   const displayValue = step < 1 ? localValue.toFixed(1) : Math.round(localValue);
 
-  // V420.66: Tooltip als String für InfoBanner
+  // V422.04: Tooltip mit Disabled-Grund (GW oder Sequential)
   const tooltipContent = tooltip ? (
-    isGreenWaveForced && greenWaveAffected
-      ? `${tooltip} — ${t('GreenWaveSlidersIgnored', 'With Green Wave active, this value is replaced by defaults.')}`
+    disabledReason
+      ? `${tooltip} — ${disabledReason}`
       : tooltip
   ) : null;
 
+  // V422.04: Disabled State — reduzierte Opacity, kein Cursor-Interaktion
+  const disabledStyle = disabled ? { opacity: 0.4, cursor: 'not-allowed' } : undefined;
+
   return (
-    <PhaseSliderRow>
+    <PhaseSliderRow style={disabledStyle}>
       <PhaseSliderHeader>
         <PhaseSliderLabelRow>
           {tooltipContent && <TooltipInfoIcon tooltip={tooltipContent} inline={true} style={{ marginRight: '4rem' }} onHoverStart={onInfoHover} onHoverEnd={onInfoLeave} />}
@@ -2105,6 +2111,28 @@ export default function TrafficPanel({ items, onOpenGreenWave }: TrafficPanelPro
             {hoveredInfo || t('InfoBannerDefault', 'Hover over info icons for detailed descriptions.')}
           </div>
         </div>
+
+        {/* === V422.17: UNASSIGNED LANES WARNING === */}
+        {activeTab === 'phases' && (trafficSummary?.unassignedLaneCount ?? 0) > 0 && (
+          <div style={{
+            display: 'flex',
+            flexDirection: 'row' as const,
+            alignItems: 'center',
+            padding: '8rem 12rem',
+            background: 'rgba(220, 160, 60, 0.1)',
+            borderBottom: '1rem solid rgba(220, 160, 60, 0.3)',
+            flexShrink: 0,
+          }}>
+            <svg viewBox="0 0 24 24" fill="none" stroke="rgba(220, 160, 60, 0.9)" strokeWidth="2" style={{ width: '20rem', height: '20rem', marginRight: '10rem', opacity: 0.7, flexShrink: 0 }}>
+              <circle cx="12" cy="12" r="10" />
+              <line x1="12" y1="8" x2="12" y2="13" />
+              <circle cx="12" cy="16" r="1" fill="rgba(220, 160, 60, 0.9)" />
+            </svg>
+            <div style={{ fontSize: '13rem', lineHeight: 1.3, color: 'rgba(220, 160, 60, 0.9)' }}>
+              {t('UnassignedLanesWarning', '{0} lane(s) / crosswalk(s) not assigned to any phase — always red.').replace('{0}', String(trafficSummary?.unassignedLaneCount ?? 0))}
+            </div>
+          </div>
+        )}
 
         {/* === CONTENT === */}
         <div style={S.content}>
@@ -2607,9 +2635,9 @@ export default function TrafficPanel({ items, onOpenGreenWave }: TrafficPanelPro
                             <PhaseSlider index={idx} label="MinimumDuration" value={phase.minimumDuration} min={0} max={90} step={1} keyName="MinimumDuration" suffix="s" tooltip={t('MinimumDurationTooltip', '')} onChange={handlePhaseParameterChange} t={t} onInfoHover={handleInfoHover} onInfoLeave={handleInfoLeave} />
                             <PhaseSlider index={idx} label="MaximumDuration" value={phase.maximumDuration} min={5} max={300} step={5} keyName="MaximumDuration" suffix="s" tooltip={t('MaximumDurationTooltip', '')} onChange={handlePhaseParameterChange} t={t} onInfoHover={handleInfoHover} onInfoLeave={handleInfoLeave} />
                             {/* V420.57b: Diese 3 Slider werden von GreenWave überschrieben */}
-                            <PhaseSlider index={idx} label="TargetDurationMultiplier" value={phase.targetDurationMultiplier} min={0.1} max={10} step={0.1} keyName="TargetDurationMultiplier" suffix="x" tooltip={t('TargetDurationMultiplierTooltip', '')} onChange={handlePhaseParameterChange} t={t} isGreenWaveForced={isGreenWaveForced} greenWaveAffected={true} onInfoHover={handleInfoHover} onInfoLeave={handleInfoLeave} />
-                            <PhaseSlider index={idx} label="LaneOccupiedMultiplier" value={phase.laneOccupiedMultiplier} min={0.1} max={10} step={0.1} keyName="LaneOccupiedMultiplier" suffix="x" tooltip={t('LaneOccupiedMultiplierTooltip', '')} onChange={handlePhaseParameterChange} t={t} isGreenWaveForced={isGreenWaveForced} greenWaveAffected={true} onInfoHover={handleInfoHover} onInfoLeave={handleInfoLeave} />
-                            <PhaseSlider index={idx} label="IntervalExponent" value={phase.intervalExponent} min={0.1} max={10} step={0.1} keyName="IntervalExponent" suffix="" tooltip={t('IntervalExponentTooltip', '')} onChange={handlePhaseParameterChange} t={t} isGreenWaveForced={isGreenWaveForced} greenWaveAffected={true} onInfoHover={handleInfoHover} onInfoLeave={handleInfoLeave} />
+                            <PhaseSlider index={idx} label="TargetDurationMultiplier" value={phase.targetDurationMultiplier} min={0.1} max={10} step={0.1} keyName="TargetDurationMultiplier" suffix="x" tooltip={t('TargetDurationMultiplierTooltip', '')} onChange={handlePhaseParameterChange} t={t} disabled={isGreenWaveForced} disabledReason={isGreenWaveForced ? t('GreenWaveSlidersIgnored', 'With Green Wave active, this value is replaced by defaults.') : undefined} onInfoHover={handleInfoHover} onInfoLeave={handleInfoLeave} />
+                            <PhaseSlider index={idx} label="LaneOccupiedMultiplier" value={phase.laneOccupiedMultiplier} min={0.1} max={10} step={0.1} keyName="LaneOccupiedMultiplier" suffix="x" tooltip={t('LaneOccupiedMultiplierTooltip', '')} onChange={handlePhaseParameterChange} t={t} disabled={isGreenWaveForced || useSequentialPhases} disabledReason={isGreenWaveForced ? t('GreenWaveSlidersIgnored', 'With Green Wave active, this value is replaced by defaults.') : useSequentialPhases ? t('SequentialSlidersIgnored', 'In Sequential mode, phase order is fixed — this setting only affects phase selection.') : undefined} onInfoHover={handleInfoHover} onInfoLeave={handleInfoLeave} />
+                            <PhaseSlider index={idx} label="IntervalExponent" value={phase.intervalExponent} min={0.1} max={10} step={0.1} keyName="IntervalExponent" suffix="" tooltip={t('IntervalExponentTooltip', '')} onChange={handlePhaseParameterChange} t={t} disabled={isGreenWaveForced || useSequentialPhases} disabledReason={isGreenWaveForced ? t('GreenWaveSlidersIgnored', 'With Green Wave active, this value is replaced by defaults.') : useSequentialPhases ? t('SequentialSlidersIgnored', 'In Sequential mode, phase order is fixed — this setting only affects phase selection.') : undefined} onInfoHover={handleInfoHover} onInfoLeave={handleInfoLeave} />
                           </PhaseControlsSection>
 
                           <PhaseActions onClick={e => e.stopPropagation()}>

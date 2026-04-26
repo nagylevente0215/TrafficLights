@@ -38,7 +38,7 @@ public partial class UISystem : UISystemBase
     // === COPY/PASTE FEATURE ===
     private static List<CopiedPhaseData> m_PhaseClipboard = new List<CopiedPhaseData>();
     private ValueBinding<int> m_ClipboardCountBinding;
-    private static int m_SourceEdgeCount = 0;
+    // V422.27b: m_SourceEdgeCount entfernt (nie genutzt — Paste nutzt Math.Min pro Phase)
 
     // V420.17: History data cache to reduce GC pressure
     private float[] m_CachedHistoryData = System.Array.Empty<float>();
@@ -152,10 +152,8 @@ public partial class UISystem : UISystemBase
         AddBinding(new CallBinding<string, string>("C2VM.TLE", "CallSetGroupTimeWindows", CallSetGroupTimeWindows));
         
         // Green Wave Phase 2 - Intersection ordering
-        AddBinding(new CallBinding<string, string>("C2VM.TLE", "CallMoveIntersectionUp", CallMoveIntersectionUp));
-        AddBinding(new CallBinding<string, string>("C2VM.TLE", "CallMoveIntersectionDown", CallMoveIntersectionDown));
+        // V422.28: CallMoveIntersectionUp/Down + CallSetIntersectionOffset entfernt (kein Frontend-Caller)
         AddBinding(new CallBinding<string, string>("C2VM.TLE", "CallRemoveIntersectionFromGroup", CallRemoveIntersectionFromGroup));
-        AddBinding(new CallBinding<string, string>("C2VM.TLE", "CallSetIntersectionOffset", CallSetIntersectionOffset));
         
         // Dashboard live updates
         AddBinding(new TriggerBinding<bool>("C2VM.TLE", "SetDashboardActive", (active) => { m_GreenWaveDashboardActive = active; }));
@@ -702,7 +700,9 @@ public partial class UISystem : UISystemBase
                     // V420.29: Phase Mode Toggle
                     useSequentialPhases = m_CustomTrafficLights.m_UseSequentialPhases,
                     useSyncedCycle = m_CustomTrafficLights.m_UseSyncedCycle,
-                    syncGroupId = m_CustomTrafficLights.m_SyncGroupId
+                    syncGroupId = m_CustomTrafficLights.m_SyncGroupId,
+                    // V422.17: Anzahl unzugewiesener Lanes (GroupMask == 0)
+                    unassignedLaneCount = CountUnassignedLanes(m_SelectedEntity)
                 });
             }
             
@@ -1324,17 +1324,34 @@ public partial class UISystem : UISystemBase
             {
                 newValue.m_IntervalExponent = (float)input.value;
             }
+            // V422.08: Priority-Flags sind mutually exclusive UND genau eins muss immer aktiv sein
+            // Klick auf anderes Flag = Wechsel. Klick auf aktives Flag = keine Änderung (kein Deselect).
             else if (input.key == "PrioritiseTrack")
             {
-                newValue.m_Options ^= CustomPhaseData.Options.PrioritiseTrack;
+                bool wasSet = (newValue.m_Options & CustomPhaseData.Options.PrioritiseTrack) != 0;
+                if (!wasSet)
+                {
+                    newValue.m_Options &= ~(CustomPhaseData.Options.PrioritiseTrack | CustomPhaseData.Options.PrioritisePublicCar | CustomPhaseData.Options.PrioritisePedestrian);
+                    newValue.m_Options |= CustomPhaseData.Options.PrioritiseTrack;
+                }
             }
             else if (input.key == "PrioritisePublicCar")
             {
-                newValue.m_Options ^= CustomPhaseData.Options.PrioritisePublicCar;
+                bool wasSet = (newValue.m_Options & CustomPhaseData.Options.PrioritisePublicCar) != 0;
+                if (!wasSet)
+                {
+                    newValue.m_Options &= ~(CustomPhaseData.Options.PrioritiseTrack | CustomPhaseData.Options.PrioritisePublicCar | CustomPhaseData.Options.PrioritisePedestrian);
+                    newValue.m_Options |= CustomPhaseData.Options.PrioritisePublicCar;
+                }
             }
             else if (input.key == "PrioritisePedestrian")
             {
-                newValue.m_Options ^= CustomPhaseData.Options.PrioritisePedestrian;
+                bool wasSet = (newValue.m_Options & CustomPhaseData.Options.PrioritisePedestrian) != 0;
+                if (!wasSet)
+                {
+                    newValue.m_Options &= ~(CustomPhaseData.Options.PrioritiseTrack | CustomPhaseData.Options.PrioritisePublicCar | CustomPhaseData.Options.PrioritisePedestrian);
+                    newValue.m_Options |= CustomPhaseData.Options.PrioritisePedestrian;
+                }
             }
             else if (input.key == "PrioritiseBicycle")
             {
@@ -1378,7 +1395,7 @@ public partial class UISystem : UISystemBase
         {
             m_WorldPositionList.Add(pos);
         }
-        m_CameraPosition = float.MaxValue; // Trigger binding update
+        // V422.27: m_CameraPosition = float.MaxValue entfernt (V422.26 updatet ScreenPoints jeden Frame)
         return "";
     }
 
@@ -1389,7 +1406,7 @@ public partial class UISystem : UISystemBase
         {
             m_WorldPositionList.Remove(pos);
         }
-        m_CameraPosition = float.MaxValue; // Trigger binding update
+        // V422.27: m_CameraPosition = float.MaxValue entfernt (V422.26 updatet ScreenPoints jeden Frame)
         return "";
     }
 
@@ -1838,11 +1855,15 @@ public partial class UISystem : UISystemBase
             if (input.syncGroupId > 0 && input.useSyncedCycle)
             {
                 m_SyncGroupSystem.UpdateGroupBaseCycle(input.syncGroupId);
+                // V422.23: Force re-sync when user changes sync settings (offset, phase, group)
+                m_SyncGroupSystem.ForceGroupResync(input.syncGroupId);
             }
             // Also update old group if intersection was moved
             if (oldGroupId > 0 && oldGroupId != input.syncGroupId)
             {
                 m_SyncGroupSystem.UpdateGroupBaseCycle(oldGroupId);
+                // V422.23: Old group also needs re-sync after losing a member
+                m_SyncGroupSystem.ForceGroupResync(oldGroupId);
             }
             
             // Verify the change was applied
@@ -2037,89 +2058,7 @@ public partial class UISystem : UISystemBase
         }
     }
 
-    // === GREEN WAVE PHASE 2: INTERSECTION ORDERING ===
-
-    /// <summary>
-    /// Moves an intersection up in the group order (earlier in green wave).
-    /// Input: { groupId: uint, entityIndex: int }
-    /// </summary>
-    protected string CallMoveIntersectionUp(string jsonString)
-    {
-        try
-        {
-            var input = JsonConvert.DeserializeAnonymousType(jsonString, new { 
-                groupId = 0u, 
-                entityIndex = 0 
-            });
-
-            // Get intersections in group to find entity
-            var intersections = m_SyncGroupSystem.GetIntersectionsInGroup(input.groupId);
-            var target = intersections.FirstOrDefault(i => i.Entity.Index == input.entityIndex);
-            
-            if (target.Entity == Entity.Null)
-            {
-                return JsonConvert.SerializeObject(new { success = false, error = "Intersection not found" });
-            }
-
-            bool moved = m_SyncGroupSystem.MoveIntersectionUp(input.groupId, target.Entity);
-
-            if (moved)
-            {
-                m_MainPanelBinding.Update();
-                return JsonConvert.SerializeObject(new { success = true });
-            }
-            else
-            {
-                return JsonConvert.SerializeObject(new { success = false, error = "Cannot move up (already first)" });
-            }
-        }
-        catch (System.Exception ex)
-        {
-            Mod.LogError($"[CallMoveIntersectionUp] Error: {ex.Message}");
-            return JsonConvert.SerializeObject(new { success = false, error = ex.Message });
-        }
-    }
-
-    /// <summary>
-    /// Moves an intersection down in the group order (later in green wave).
-    /// Input: { groupId: uint, entityIndex: int }
-    /// </summary>
-    protected string CallMoveIntersectionDown(string jsonString)
-    {
-        try
-        {
-            var input = JsonConvert.DeserializeAnonymousType(jsonString, new { 
-                groupId = 0u, 
-                entityIndex = 0 
-            });
-
-            // Get intersections in group to find entity
-            var intersections = m_SyncGroupSystem.GetIntersectionsInGroup(input.groupId);
-            var target = intersections.FirstOrDefault(i => i.Entity.Index == input.entityIndex);
-            
-            if (target.Entity == Entity.Null)
-            {
-                return JsonConvert.SerializeObject(new { success = false, error = "Intersection not found" });
-            }
-
-            bool moved = m_SyncGroupSystem.MoveIntersectionDown(input.groupId, target.Entity);
-
-            if (moved)
-            {
-                m_MainPanelBinding.Update();
-                return JsonConvert.SerializeObject(new { success = true });
-            }
-            else
-            {
-                return JsonConvert.SerializeObject(new { success = false, error = "Cannot move down (already last)" });
-            }
-        }
-        catch (System.Exception ex)
-        {
-            Mod.LogError($"[CallMoveIntersectionDown] Error: {ex.Message}");
-            return JsonConvert.SerializeObject(new { success = false, error = ex.Message });
-        }
-    }
+    // V422.28: CallMoveIntersectionUp/Down entfernt (kein Frontend-Caller, MoveUp/Down in SyncGroupSystem bleiben als 3.1.0-Infrastruktur)
 
     /// <summary>
     /// Removes an intersection from its sync group.
@@ -2181,6 +2120,8 @@ public partial class UISystem : UISystemBase
                 if (oldGroupId > 0)
                 {
                     m_SyncGroupSystem.UpdateGroupBaseCycle(oldGroupId);
+                    // V422.23: Remaining members need re-sync (REF might have been removed)
+                    m_SyncGroupSystem.ForceGroupResync(oldGroupId);
                 }
                 m_MainPanelBinding.Update();
                 return JsonConvert.SerializeObject(new { success = true });
@@ -2197,59 +2138,28 @@ public partial class UISystem : UISystemBase
         }
     }
 
-    /// <summary>
-    /// Sets the offset for an intersection in real-time seconds.
-    /// Input: { entityIndex: int, offsetRealSeconds: float }
-    /// </summary>
-    protected string CallSetIntersectionOffset(string jsonString)
+    // V422.28: CallSetIntersectionOffset entfernt (kein Frontend-Caller, SetIntersectionOffsetRealSeconds in SyncGroupSystem bleibt als 3.1.0-Infrastruktur)
+
+    // V422.17: Zählt Lanes/Crosswalks die keiner Phase zugewiesen sind
+    private int CountUnassignedLanes(Entity entity)
     {
-        try
-        {
-            var input = JsonConvert.DeserializeAnonymousType(jsonString, new { 
-                entityIndex = 0,
-                offsetRealSeconds = 0f
-            });
+        if (!EntityManager.TryGetBuffer<SubLane>(entity, true, out var subLaneBuffer))
+            return 0;
 
-            // Find the actual entity
-            // V231: Use cached query to prevent memory leak!
-            var query = GetOrCreateTrafficLightsQuery();
-            Unity.Collections.NativeArray<Entity> entities = default;
-            Entity foundEntity = Entity.Null;
-            
-            try
-            {
-                entities = query.ToEntityArray(Allocator.Temp);
-                
-                for (int i = 0; i < entities.Length; i++)
-                {
-                    if (entities[i].Index == input.entityIndex)
-                    {
-                        foundEntity = entities[i];
-                        break;
-                    }
-                }
-            }
-            finally
-            {
-                if (entities.IsCreated)
-                    entities.Dispose();
-            }
-            
-            if (foundEntity == Entity.Null)
-            {
-                return JsonConvert.SerializeObject(new { success = false, error = "Intersection not found" });
-            }
-
-            m_SyncGroupSystem.SetIntersectionOffsetRealSeconds(foundEntity, input.offsetRealSeconds);
-            m_MainPanelBinding.Update();
-            
-            return JsonConvert.SerializeObject(new { success = true });
-        }
-        catch (System.Exception ex)
+        int count = 0;
+        foreach (var subLane in subLaneBuffer)
         {
-            Mod.LogError($"[CallSetIntersectionOffset] Error: {ex.Message}");
-            return JsonConvert.SerializeObject(new { success = false, error = ex.Message });
+            Entity subLaneEntity = subLane.m_SubLane;
+            bool isPedestrian = EntityManager.TryGetComponent<PedestrianLane>(subLaneEntity, out var pedestrianLane);
+            if (EntityManager.HasComponent<MasterLane>(subLaneEntity)) continue;
+            if (!EntityManager.HasComponent<CarLane>(subLaneEntity) && !EntityManager.HasComponent<TrackLane>(subLaneEntity) && !isPedestrian) continue;
+            if (isPedestrian && (pedestrianLane.m_Flags & Game.Net.PedestrianLaneFlags.Crosswalk) == 0) continue;
+            if (EntityManager.TryGetComponent<LaneSignal>(subLaneEntity, out var laneSignal) && laneSignal.m_GroupMask == 0)
+            {
+                count++;
+            }
         }
+        return count;
     }
 }
 

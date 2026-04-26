@@ -150,7 +150,7 @@ public class LocalisationUtils
         dictionary.Add(Mod.m_Settings.GetOptionWarningLocaleID("m_SuppressCanaryWarning"), this.GetString("SuppressCanaryWarningDesc"));
         dictionary.Add(Mod.m_Settings.GetOptionWarningLocaleID("m_ResetBindings"), this.GetString("ResetBindingsDesc"));
         dictionary.Add("C2VM.TLE.Tooltips.Configure", this.GetString("TooltipConfigure"));
-        dictionary.Add("C2VM.TLE.Tooltips.RemoveTLEConfiguration", this.GetString("TooltipRemoveTLEConfiguration"));
+        dictionary.Add("C2VM.TLE.Tooltips.RemoveTTEConfiguration", this.GetString("TooltipRemoveTTEConfiguration"));
         dictionary.Add("C2VM.TLE.Tooltips.RemoveTrafficLights", this.GetString("TooltipRemoveTrafficLights"));
     }
 }

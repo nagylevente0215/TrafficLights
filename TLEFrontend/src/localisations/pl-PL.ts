@@ -396,6 +396,9 @@ export default {
   TRANSIT_Network: "Transit Network",
   TRANSIT_Poor: "Poor",
   TRANSIT_Units: "Units",
+  TRANSIT_OV_Intersections: "Skrzyżowania",
+  TRANSIT_OV_GreenWave: "Zielona Fala",
+  TRANSIT_OV_DepotZones: "Strefy zajezdni",
 
   // V418.31: Fehlende Verkehrsleitzentrale Keys
   TRANSIT_PanelTitle: "Centrum Kontroli Ruchu",
@@ -515,6 +518,8 @@ export default {
   ExclusivePedestrianPhaseShort: "Pieszy",
   GiveWayToOncomingVehiclesShort: "Ustąp pierwsz.",
   GreenWaveSlidersIgnored: "Przy aktywnej Zielonej Fali te wartości są zastępowane wartościami domyślnymi, aby zapewnić przewidywalny czas.",
+  SequentialSlidersIgnored: "W trybie Sekwencyjnym kolejność faz jest stała — to ustawienie wpływa tylko na wybór fazy.",
+  UnassignedLanesWarning: "{0} pas(y) / przejście/a dla pieszych bez przypisanej fazy — zawsze czerwone.",
   JunctionSelectionHint: "Wskazówka: Przybliż, aby łatwiej wybrać.",
   JunctionSelectionInfo: "Kliknij na skrzyżowanie w świecie gry, aby edytować jego fazy sygnalizacji.",
   LaneAssignmentActive: "Kliknij na strzałki kierunkowe na skrzyżowaniu, aby przypisać pasy",

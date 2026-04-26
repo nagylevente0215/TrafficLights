@@ -81,6 +81,8 @@
   LaneOccupiedMultiplierTooltip: "Steuert, wie stark volle Fahrspuren die Priorität erhöhen. Höher = Staus werden schneller aufgelöst.",
   IntervalExponentTooltip: "Fairness-Einstellung. Höher = Phasen die lange warten mussten werden stärker bevorzugt.",
   GreenWaveSlidersIgnored: "Bei aktiver Grüner Welle werden diese Werte durch Standardwerte ersetzt, um vorhersagbares Timing zu gewährleisten.",
+  SequentialSlidersIgnored: "Im Sequentiellen Modus ist die Phasenreihenfolge fest — diese Einstellung beeinflusst nur die Phasenauswahl.",
+  UnassignedLanesWarning: "{0} Spur(en) / Übergang(e) keiner Phase zugewiesen — immer Rot.",
   InfoBannerDefault: "Fahre mit der Maus über die Info-Icons für detaillierte Beschreibungen.",
 
   // Custom Phase Statistiken
@@ -718,6 +720,9 @@
   TRANSIT_Network: "ÖPNV Netzwerk",
   TRANSIT_Poor: "Schlecht",
   TRANSIT_Units: "Einheiten",
+  TRANSIT_OV_Intersections: "Kreuzungen",
+  TRANSIT_OV_GreenWave: "Grüne Welle",
+  TRANSIT_OV_DepotZones: "Depot-Zonen",
 
   // V400.35: Depot Zones Panel
   DEPOT_ZONES_Title: "Depot Zonen",

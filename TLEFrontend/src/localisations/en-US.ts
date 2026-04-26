@@ -81,6 +81,8 @@
   LaneOccupiedMultiplierTooltip: "Controls how much full lanes increase priority. Higher = Traffic jams clear faster.",
   IntervalExponentTooltip: "Fairness setting. Higher = Phases that waited longer get more priority.",
   GreenWaveSlidersIgnored: "With Green Wave active, these values are replaced by defaults to ensure predictable timing.",
+  SequentialSlidersIgnored: "In Sequential mode, phase order is fixed — this setting only affects phase selection.",
+  UnassignedLanesWarning: "{0} lane(s) / crosswalk(s) not assigned to any phase — always red.",
   InfoBannerDefault: "Hover over info icons for detailed descriptions.",
 
   // Custom Phase Statistics
@@ -717,6 +719,9 @@
   TRANSIT_Network: "Transit Network",
   TRANSIT_Poor: "Poor",
   TRANSIT_Units: "Units",
+  TRANSIT_OV_Intersections: "Intersections",
+  TRANSIT_OV_GreenWave: "Green Wave",
+  TRANSIT_OV_DepotZones: "Depot Zones",
 
   // V400.35: Depot Zones Panel
   DEPOT_ZONES_Title: "Depot Zones",

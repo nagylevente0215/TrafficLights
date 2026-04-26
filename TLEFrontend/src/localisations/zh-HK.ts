@@ -396,6 +396,9 @@ export default {
   TRANSIT_Network: "Transit Network",
   TRANSIT_Poor: "Poor",
   TRANSIT_Units: "Units",
+  TRANSIT_OV_Intersections: "路口",
+  TRANSIT_OV_GreenWave: "綠波",
+  TRANSIT_OV_DepotZones: "車庫區域",
 
   // V418.31: Fehlende Verkehrsleitzentrale Keys
   TRANSIT_PanelTitle: "交通管控中心",
@@ -515,6 +518,8 @@ export default {
   ExclusivePedestrianPhaseShort: "行人",
   GiveWayToOncomingVehiclesShort: "讓行",
   GreenWaveSlidersIgnored: "綠波啟用時，這些值將被預設值替換以確保可預測的配時。",
+  SequentialSlidersIgnored: "在順序模式下，相位順序是固定的 — 此設定僅影響相位選擇。",
+  UnassignedLanesWarning: "{0} 條車道/行人過路處未分配到任何相位 — 始終紅燈。",
   JunctionSelectionHint: "提示：放大以便更輕鬆選擇。",
   JunctionSelectionInfo: "點擊遊戲世界中的交叉口來編輯其信號相位。",
   LaneAssignmentActive: "點擊交叉口的方向箭頭來分配車道",

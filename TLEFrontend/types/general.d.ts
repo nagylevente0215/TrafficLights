@@ -281,4 +281,6 @@ interface MainPanelItemTrafficSummary {
   useSequentialPhases?: boolean,
   useSyncedCycle?: boolean,
   syncGroupId?: number,
+  // V422.17: Unassigned lane count
+  unassignedLaneCount?: number,
 }

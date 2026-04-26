@@ -396,6 +396,9 @@ export default {
   TRANSIT_Network: "Transit Network",
   TRANSIT_Poor: "Poor",
   TRANSIT_Units: "Units",
+  TRANSIT_OV_Intersections: "Kruispunten",
+  TRANSIT_OV_GreenWave: "Groene Golf",
+  TRANSIT_OV_DepotZones: "Depotgebieden",
 
   // V418.31: Fehlende Verkehrsleitzentrale Keys
   TRANSIT_PanelTitle: "Verkeerscentrale",
@@ -515,6 +518,8 @@ export default {
   ExclusivePedestrianPhaseShort: "Voetganger",
   GiveWayToOncomingVehiclesShort: "Voorrang geven",
   GreenWaveSlidersIgnored: "Met Groene Golf actief worden deze waarden vervangen door standaardwaarden om voorspelbare timing te garanderen.",
+  SequentialSlidersIgnored: "In Sequentiële modus is de volgorde van fasen vast — deze instelling heeft alleen invloed op de faseselectie.",
+  UnassignedLanesWarning: "{0} rijstrook/stroken / voetgangersoversteek(en) niet toegewezen aan een fase — altijd rood.",
   JunctionSelectionHint: "Tip: Zoom in voor eenvoudigere selectie.",
   JunctionSelectionInfo: "Klik op een kruising in de spelwereld om de verkeerslichtfases te bewerken.",
   LaneAssignmentActive: "Klik op de richtingspijlen bij de kruising om rijstroken toe te wijzen",
