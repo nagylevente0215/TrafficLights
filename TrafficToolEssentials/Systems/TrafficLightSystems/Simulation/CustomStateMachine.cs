@@ -363,8 +363,16 @@ namespace C2VM.TrafficToolEssentials.Systems.TrafficLightSystems.Simulation
                 // Check if we should avoid this phase (Green Wave holding pattern)
                 if (customTrafficLights.m_AvoidSignalGroup > 0 && nextSequential == customTrafficLights.m_AvoidSignalGroup)
                 {
-                    // Stay at current phase - don't advance to avoided phase
-                    return currentGroup;
+                    // V422.30: Stay at current phase — but ONLY if currentGroup is valid!
+                    // When currentGroup=0 (initialization/reset), returning 0 causes
+                    // UpdateTrafficLightState to enter a None↔Beginning infinite loop (red blinking).
+                    // In that case, ignore avoidPhase and allow normal phase entry.
+                    if (currentGroup > 0 && currentGroup <= phaseCount)
+                    {
+                        return currentGroup;
+                    }
+                    // currentGroup invalid (0 or out of range) — ignore avoid, allow phase entry
+                    return nextSequential;
                 }
                 
                 return nextSequential;
@@ -453,8 +461,11 @@ namespace C2VM.TrafficToolEssentials.Systems.TrafficLightSystems.Simulation
                 // Check avoid logic for linked group too
                 if (customTrafficLights.m_AvoidSignalGroup > 0 && linkedNextGroup == customTrafficLights.m_AvoidSignalGroup)
                 {
-                    // Stay at current group instead of going to avoided linked group
-                    return currentGroup;
+                    // V422.31: Stay at current group — but ONLY if currentGroup is valid!
+                    // Returning 0 causes None↔Beginning infinite loop (red blinking).
+                    if (currentGroup > 0 && currentGroup <= customPhaseDataBuffer.Length)
+                        return currentGroup;
+                    return linkedNextGroup; // invalid currentGroup → allow linked phase entry
                 }
                 return linkedNextGroup;
             }
@@ -481,8 +492,11 @@ namespace C2VM.TrafficToolEssentials.Systems.TrafficLightSystems.Simulation
                 {
                     return secondBestGroup;
                 }
-                // No valid alternative - stay at current group
-                return currentGroup;
+                // V422.31: Stay at current group — but ONLY if currentGroup is valid!
+                // Returning 0 causes None↔Beginning infinite loop (red blinking).
+                if (currentGroup > 0 && currentGroup <= customPhaseDataBuffer.Length)
+                    return currentGroup;
+                return nextGroup; // invalid currentGroup → allow phase entry
             }
             
             return nextGroup;

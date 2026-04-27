@@ -850,6 +850,9 @@ public partial class PatchedTrafficLightSystem : GameSystemBase
 
     public SimulationSystem m_SimulationSystem;
 
+    // V422.30: Cached reference — UpdateSync runs from here now, not UISystem
+    private SyncGroupSystem m_SyncGroupSystem;
+
     private EndFrameBarrier m_EndFrameBarrier;
 
     private EntityQuery m_TrafficLightQuery;
@@ -870,6 +873,7 @@ public partial class PatchedTrafficLightSystem : GameSystemBase
     {
         base.OnCreate();
         m_SimulationSystem = base.World.GetOrCreateSystemManaged<SimulationSystem>();
+        m_SyncGroupSystem = base.World.GetOrCreateSystemManaged<SyncGroupSystem>(); // V422.30
         m_EndFrameBarrier = base.World.GetOrCreateSystemManaged<EndFrameBarrier>();
         m_TimeSystem = base.World.GetOrCreateSystemManaged<TimeSystem>();
         m_TrafficLightQuery = GetEntityQuery(ComponentType.ReadWrite<TrafficLights>(), ComponentType.ReadOnly<UpdateFrame>(), ComponentType.Exclude<Deleted>(), ComponentType.Exclude<Destroyed>(), ComponentType.Exclude<Temp>());
@@ -879,6 +883,26 @@ public partial class PatchedTrafficLightSystem : GameSystemBase
     [Preserve]
     protected override void OnUpdate()
     {
+        // V422.30: Run GW sync BEFORE scheduling the traffic light job.
+        // Previously UpdateSync ran from UISystem (UI SystemGroup) which executes AFTER
+        // SimulationSystemGroup. This caused a write-after-write hazard:
+        // 1. Job reads old m_AvoidSignalGroup, processes, writes ENTIRE struct back
+        // 2. UpdateSync writes new m_AvoidSignalGroup (potentially clobbered by step 1)
+        // Running UpdateSync HERE ensures correct ordering:
+        // UpdateSync writes → Job reads correct value → Job writes back (same value, no clobber)
+        try
+        {
+            if (m_SyncGroupSystem != null)
+            {
+                m_SyncGroupSystem.UpdateSync();
+            }
+        }
+        catch (System.Exception e)
+        {
+            // Don't let sync errors block traffic light processing
+            Mod.LogError($"[PatchedTrafficLightSystem] V422.30: UpdateSync error: {e.Message}");
+        }
+
         m_TrafficLightQuery.ResetFilter();
         m_TrafficLightQuery.SetSharedComponentFilter(new UpdateFrame(SimulationUtils.GetUpdateFrameWithInterval(m_SimulationSystem.frameIndex, (uint)GetUpdateInterval(SystemUpdatePhase.GameSimulation), 16)));
         JobHandle dependency = JobChunkExtensions.ScheduleParallel(new UpdateTrafficLightsJob

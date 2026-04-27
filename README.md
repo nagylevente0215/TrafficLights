@@ -2,23 +2,21 @@
 
 A comprehensive traffic management mod for Cities: Skylines II.
 
-## Version 3.0.2 "Snowdrop" - Green Wave & Fleet Fix
+## Version 3.0.3 "Snowdrop" - Green Wave Hotfix
 
-Green Wave synchronization overhaul and fleet count fixes.
+Critical Green Wave fixes for system ordering, phase deadlocks, and sync robustness.
 
-### Green Wave
-- Timer architecture rewrite for stable sync across all game speeds
-- Perfect Offset=0 synchronization via direct phase copy
-- Automatic re-sync when user changes settings
-- Dashboard 4x smoother
+### Critical Fixes
+- Fixed system ordering race condition causing unpredictable sync behavior (Heisenbug)
+- Fixed infinite pedestrian phase (deadlock in sequential mode)
+- Fixed red blinking intersections with single active sync member
+- Fixed stale ECS data reads (GetComponentLookup pattern)
 
-### Traffic Control Center
-- Service vehicles now show active count only (fleet fix in 3.1.0)
-- Overview tab shows real-time counts
-
-### UI
-- Fixed floating panels drifting on camera rotation
-- Subtler unassigned lane overlays
+### Robustness
+- Fixed premature safety timeout after resync
+- Fixed desync with different phase counts (direct copy safety)
+- Fixed stale resyncs surviving savegame switches
+- Timer cleanup on all resync paths
 
 ## Features
 

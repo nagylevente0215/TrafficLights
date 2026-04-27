@@ -200,7 +200,7 @@ public partial class SyncGroupSystem : GameSystemBase
         m_TrafficLightsLookup = GetComponentLookup<Game.Net.TrafficLights>(false);     // V422.24b: RW für direkte Phase-Kopie bei Offset=0
         m_SyncGroupManagerLookup = GetComponentLookup<SyncGroupManager>(false);        // RW
         m_CustomPhaseDataLookup = GetBufferLookup<CustomPhaseData>(true);              // RO
-        m_SyncGroupLookup = GetBufferLookup<SyncGroup>(true);                          // RO
+        m_SyncGroupLookup = GetBufferLookup<SyncGroup>(false);                         // V422.31: RW — Buffer wird an 5 Stellen beschrieben (Timer, GoTimestamp, Rename, Settings)
         // V420.94: Initialize group state caches (reused each frame)
         m_GroupStateCache = new Dictionary<uint, GroupStateCache>();
         m_GroupDataCache = new Dictionary<uint, (uint, uint, ushort)>();
@@ -297,6 +297,7 @@ public partial class SyncGroupSystem : GameSystemBase
         m_FrameCounter = 0;
         
         // V91: Clear all sync tracking for fresh start
+        m_PendingResyncGroups.Clear(); // V422.31: Fehlte! Stale Resyncs bei Spielstandwechsel verhindern
         m_SyncStates.Clear();
         m_LastCycleDurations.Clear();
         m_GroupReferences.Clear();
@@ -477,12 +478,15 @@ public partial class SyncGroupSystem : GameSystemBase
     {
         m_FrameCounter++;
 
-        // V420.93: Lookups aktualisieren (muss bei jedem Aufruf passieren!)
-        m_CustomTrafficLightsLookup.Update(this);
-        m_TrafficLightsLookup.Update(this);
-        m_SyncGroupManagerLookup.Update(this);
-        m_CustomPhaseDataLookup.Update(this);
-        m_SyncGroupLookup.Update(this);
+        // V422.30: GetComponentLookup statt Update(this) — bekanntes ECS Heisenbug Pattern!
+        // Update(this) kann nach Job-Write-Back stale Daten liefern wenn die Dependency-Chain
+        // zwischen verschiedenen SystemGroups nicht korrekt aufgelöst wird.
+        // GetComponentLookup erzwingt einen frischen Lookup der garantiert aktuelle Chunk-Daten liest.
+        m_CustomTrafficLightsLookup = GetComponentLookup<CustomTrafficLights>(false);
+        m_TrafficLightsLookup = GetComponentLookup<Game.Net.TrafficLights>(false);
+        m_SyncGroupManagerLookup = GetComponentLookup<SyncGroupManager>(false);
+        m_CustomPhaseDataLookup = GetBufferLookup<CustomPhaseData>(true);
+        m_SyncGroupLookup = GetBufferLookup<SyncGroup>(false); // V422.31: RW
 
         try
         {
@@ -685,9 +689,11 @@ public partial class SyncGroupSystem : GameSystemBase
 
     protected override void OnUpdate()
     {
-        // OnUpdate is NOT reliably called due to ECS query requirements.
-        // The actual sync logic is called from UISystem.OnUpdate() via UpdateSync().
-        // This method is kept as a fallback but should not be relied upon.
+        // V422.30: OnUpdate is intentionally empty.
+        // UpdateSync() is called from PatchedTrafficLightSystem.OnUpdate() to ensure
+        // correct execution order: sync writes m_AvoidSignalGroup BEFORE the traffic
+        // light job reads it. This prevents the write-after-write hazard that occurred
+        // when UpdateSync ran from UISystem (different SystemGroup, wrong timing).
     }
 
     /// <summary>
@@ -784,6 +790,10 @@ public partial class SyncGroupSystem : GameSystemBase
                     {
                         m_SyncStates[entity] = SyncState.BARRIER;
                     }
+                    // V422.31: Clear safety timers to prevent premature force-release after resync
+                    // Old blockedSince + new BARRIER cycle = bloated duration → immediate safety timeout
+                    m_BlockedSinceTimer.Remove(entity);
+                    m_ForceReleaseGraceUntil.Remove(entity);
                 }
                 SetGroupGoTimestamp(resyncGroupId, 0);
                 Mod.LogInfo($"[SyncGroupSystem] V422.23: Group[{resyncGroupId}] forced to BARRIER (user changed settings)");
@@ -2039,6 +2049,11 @@ public partial class SyncGroupSystem : GameSystemBase
             // (Entity springt weg von phaseBeforeSync → AllNonRefReady = false → Deadlock).
             // Überschreibt alle vorherigen avoidPhase-Entscheidungen für diese Entities.
             // Greift bei JEDER Phase (P1, P2, P3, P4) — nicht nur an phaseBeforeSync!
+            // V422.31: avoidPhase erst NACH erfolgreicher Kopie auf 0 setzen!
+            // Vorher: avoidPhase=0 gesetzt bevor Kopie geprüft → bei Scheitern (Phase-Count
+            // Mismatch, fehlende REF-Komponenten) lief Non-REF frei ohne GW → Desync.
+            byte savedAvoidPhase = avoidPhase;
+
             if (!isReference && currentState == SyncState.SYNCED)
             {
                 ushort cpMyOffset = ctl.m_CycleOffsetSeconds;
@@ -2048,12 +2063,11 @@ public partial class SyncGroupSystem : GameSystemBase
                 if (cpRelative == 0)
                 {
                     copyRefPhase = true;
-                    avoidPhase = 0; // Nicht gegen Phase-Kopie arbeiten
-                    decisionReason = "DIRECT_COPY_REF";
                 }
             }
 
             // === V422.24b: Execute phase copy ===
+            bool copySucceeded = false;
             if (copyRefPhase && m_GroupReferences.TryGetValue(group.m_GroupId, out Entity refEntityCopy))
             {
                 if (m_TrafficLightsLookup.HasComponent(refEntityCopy) && m_TrafficLightsLookup.HasComponent(entity) &&
@@ -2074,8 +2088,21 @@ public partial class SyncGroupSystem : GameSystemBase
                         // Auch CustomTrafficLights Timer synchronisieren
                         var refCtl = m_CustomTrafficLightsLookup[refEntityCopy];
                         ctl.m_Timer = refCtl.m_Timer;
+                        copySucceeded = true;
                     }
                 }
+            }
+
+            // V422.31: avoidPhase nur bei erfolgreicher Kopie auf 0, sonst vorherigen Wert behalten
+            if (copyRefPhase && copySucceeded)
+            {
+                avoidPhase = 0; // Nicht gegen Phase-Kopie arbeiten
+                decisionReason = "DIRECT_COPY_REF";
+            }
+            else if (copyRefPhase && !copySucceeded)
+            {
+                avoidPhase = savedAvoidPhase; // Kopie gescheitert → normalen Sync-Modus beibehalten
+                decisionReason = "DIRECT_COPY_FAILED_FALLBACK";
             }
 
             // === APPLY AVOID ===
@@ -2361,18 +2388,26 @@ public partial class SyncGroupSystem : GameSystemBase
         for (int i = 0; i < allEntities.Length; i++)
         {
             var entity = allEntities[i];
-            
+
             if (!m_CustomTrafficLightsLookup.HasComponent(entity))
                 continue;
-            
+
             var ctl = m_CustomTrafficLightsLookup[entity];
-            
+
             if (ctl.m_SyncGroupId != groupId || !ctl.m_UseSyncedCycle)
                 continue;
-            
+
             m_SyncStates[entity] = SyncState.BARRIER; // Back to BARRIER for proper re-alignment!
+            // V422.31: Clear safety timers — same as ForceGroupResync
+            m_BlockedSinceTimer.Remove(entity);
+            m_ForceReleaseGraceUntil.Remove(entity);
         }
-        
+
+        // V422.31: GoTimestamp resetten — ohne dies nutzt Non-REF mit Offset den alten
+        // Timestamp und berechnet timeSinceRefP1 als riesigen Wert → sofortiger P1-Eintritt
+        // ohne auf REF zu warten. ForceGroupResync tat dies bereits, TriggerGroupResync fehlte.
+        SetGroupGoTimestamp(groupId, 0);
+
         Mod.LogDebug($"[GW-DEBUG] Group[{groupId}] re-sync triggered - all entities set to BARRIER");
     }
     
@@ -2734,11 +2769,14 @@ public partial class SyncGroupSystem : GameSystemBase
                         {
                             m_SyncStates[entity] = SyncState.BARRIER;
                         }
+                        // V422.31: Clear safety timers (same pattern as ForceGroupResync/TriggerGroupResync)
+                        m_BlockedSinceTimer.Remove(entity);
+                        m_ForceReleaseGraceUntil.Remove(entity);
                     }
-                    
+
                     // Also reset GoTimestamp
                     SetGroupGoTimestamp(groupId, 0);
-                    
+
                     Mod.LogDebug($"[GW-V211] Group[{groupId}] reference changed: Entity[{(currentRef != Entity.Null ? currentRef.Index.ToString() : "none")}] -> Entity[{bestCandidate.Index}] (offset={lowestOffset}s) - TRIGGERING RE-SYNC!");
                 }
             }
@@ -3933,10 +3971,12 @@ public partial class SyncGroupSystem : GameSystemBase
                         {
                             m_SyncStates[entity] = SyncState.BARRIER;
                         }
+                        m_BlockedSinceTimer.Remove(entity);       // V422.31
+                        m_ForceReleaseGraceUntil.Remove(entity);  // V422.31
                     }
-                    
+
                     SetGroupGoTimestamp(groupId, 0);
-                    
+
                     Mod.LogDebug($"[GW-V237] Group[{groupId}] reference IMMEDIATELY updated: Entity[{(currentRef != Entity.Null ? currentRef.Index.ToString() : "none")}] -> Entity[{bestCandidate.Index}] (offset={lowestOffset}s) - RE-SYNC TRIGGERED!");
                 }
             }

@@ -215,12 +215,11 @@ public partial class UISystem : UISystemBase
             Mod.LogDebug("[DelayedRedraw] Gizmo redrawn after paste");
         }
         
-        // === GREEN WAVE SYNC - Called every frame ===
-        // SyncGroupSystem.OnUpdate() doesn't run reliably, so we call it from here
-        if (m_SyncGroupSystem != null)
-        {
-            m_SyncGroupSystem.UpdateSync();
-        }
+        // === GREEN WAVE SYNC ===
+        // V422.30: UpdateSync is now called from PatchedTrafficLightSystem.OnUpdate()
+        // to ensure correct execution order (sync BEFORE traffic light job).
+        // Previously running here (UI SystemGroup) caused a write-after-write hazard
+        // because UI systems execute AFTER SimulationSystemGroup.
         
         // V145: Live update for Main Panel (Traffic Summary, Flow Status, etc.)
         // V420.33: Stats every ~4 seconds
