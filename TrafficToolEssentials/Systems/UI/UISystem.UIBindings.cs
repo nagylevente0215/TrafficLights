@@ -164,6 +164,90 @@ public partial class UISystem : UISystemBase
         AddBinding(new CallBinding<string, string>("C2VM.TLE", "CallOpenBrowser", CallOpenBrowser));
 
         AddBinding(new TriggerBinding<int>("C2VM.TLE", "SetDebugDisplayGroup", (group) => { m_DebugDisplayGroup = group; RedrawGizmo(); }));
+
+        // V426.51: Camera-Navigation zur Kreuzung
+        AddBinding(new TriggerBinding<Entity>("C2VM.TLE", "NavigateToIntersection", NavigateToIntersection));
+
+        // V426.53: Kreuzungs-Nickname setzen (Format: "entityIndex|label")
+        AddBinding(new TriggerBinding<string>("C2VM.TLE", "SetIntersectionLabel", SetIntersectionLabel));
+    }
+
+    // V426.51: Bewegt Kamera zur übergebenen Entity via OrbitCameraController
+    private void NavigateToIntersection(Entity entity)
+    {
+        try
+        {
+            if (entity == Entity.Null || !EntityManager.Exists(entity))
+                return;
+
+            var orbitController = m_CameraUpdateSystem.orbitCameraController;
+            if (orbitController == null || m_CameraUpdateSystem.activeCameraController == null)
+                return;
+
+            orbitController.followedEntity = entity;
+            orbitController.TryMatchPosition(m_CameraUpdateSystem.activeCameraController);
+            m_CameraUpdateSystem.activeCameraController = orbitController;
+        }
+        catch (System.Exception ex)
+        {
+            Mod.LogDebug($"[NavigateToIntersection] Failed for entity {entity.Index}: {ex.Message}");
+        }
+    }
+
+    // V426.53: Kreuzungs-Nickname setzen/entfernen (Pattern: TransitOps.SetCustomLineNumber)
+    private void SetIntersectionLabel(string data)
+    {
+        try
+        {
+            int separatorIndex = data.IndexOf('|');
+            if (separatorIndex < 1) return;
+
+            string indexStr = data.Substring(0, separatorIndex);
+            string label = data.Substring(separatorIndex + 1);
+
+            if (!int.TryParse(indexStr, out int entityIndex)) return;
+
+            // Find entity by index from IO query
+            using var entities = m_IntersectionOverviewQuery.ToEntityArray(Unity.Collections.Allocator.Temp);
+            Entity target = Entity.Null;
+            foreach (var e in entities)
+            {
+                if (e.Index == entityIndex) { target = e; break; }
+            }
+
+            if (target == Entity.Null || !EntityManager.Exists(target)) return;
+
+            string trimmed = label?.Trim() ?? "";
+
+            // V426.53: Guard against FixedString64Bytes overflow (max 61 UTF-8 bytes)
+            while (trimmed.Length > 0 && System.Text.Encoding.UTF8.GetByteCount(trimmed) > 61)
+                trimmed = trimmed.Substring(0, trimmed.Length - 1);
+
+            if (string.IsNullOrWhiteSpace(trimmed))
+            {
+                // Leer → Component entfernen
+                if (EntityManager.HasComponent<IntersectionCustomLabel>(target))
+                    EntityManager.RemoveComponent<IntersectionCustomLabel>(target);
+            }
+            else
+            {
+                // Setzen oder aktualisieren
+                var comp = new IntersectionCustomLabel(trimmed);
+                if (EntityManager.HasComponent<IntersectionCustomLabel>(target))
+                    EntityManager.SetComponentData(target, comp);
+                else
+                    EntityManager.AddComponentData(target, comp);
+            }
+
+            // V426.80: Sofortiger IO-Binding Refresh nach Name-Änderung.
+            // Ohne das wartet das Frontend bis zu 5s (300-Frame-Zyklus) auf die neue JSON.
+            // Bei pausiertem Spiel kommt das Update OHNE diesen Fix NIE (frameIndex-Gate).
+            m_IntersectionOverviewBinding?.Update();
+        }
+        catch (System.Exception ex)
+        {
+            Mod.LogDebug($"[SetIntersectionLabel] Error: {ex.Message}");
+        }
     }
 
     protected string GetMainPanel()
@@ -327,7 +411,11 @@ public partial class UISystem : UISystemBase
                             timeWindow2Start = groups[i].m_TimeWindow2Start,
                             timeWindow2End = groups[i].m_TimeWindow2End,
                             timeWindow3Start = groups[i].m_TimeWindow3Start,
-                            timeWindow3End = groups[i].m_TimeWindow3End
+                            timeWindow3End = groups[i].m_TimeWindow3End,
+                            // V426.91 (C-9): Cycle-Diff-Warnung ans Frontend durchreichen.
+                            // HasCycleWarnings (nicht HasGroupWarnings) — der Banner zeigt gezielt
+                            // den >10% Zyklus-Mismatch, nicht die Phase-Count-Warnung (andere Semantik).
+                            hasWarning = m_SyncGroupSystem.HasCycleWarnings(groups[i].m_GroupId)
                         };
                     }
                     }
@@ -541,18 +629,28 @@ public partial class UISystem : UISystemBase
                     }
                 }
 
-                // V420.28: Flow status based on actual VPH vs lane capacity
-                // Assumes ~150 vehicles/hour capacity per lane (realistic urban intersection)
+                // V426.04: Compute 24h rolling max for data-driven flow status
+                float maxObservedVPH = 0;
+                for (int i = 0; i < historyData.Length; i++)
+                    maxObservedVPH = System.Math.Max(maxObservedVPH, historyData[i]);
+
+                // V426.04: Data-driven flow status (no hardcoded capacity)
+                // Primary: VPH utilization vs observed 24h maximum (self-calibrating per intersection)
+                // V426.18: Flow Status — max(VPH-Auslastung, Occupancy×0.8)
+                // VPH-Ratio: Durchsatz relativ zum 24h-Peak (selbst-kalibrierend)
+                // Occupancy×0.8: Spurbelegung als Korrektiv (gedämpft, vermeidet Überempfindlichkeit)
+                // max(): Der stärkere Indikator gewinnt
                 string flowStatus = "low";
-                float laneCapacity = totalPhysicalLanes * 150f;
-                if (laneCapacity > 0 && currentVPH > 0)
-                {
-                    float utilizationRatio = currentVPH / laneCapacity;
-                    if (utilizationRatio > 0.7f)
-                        flowStatus = "high";
-                    else if (utilizationRatio > 0.4f)
-                        flowStatus = "medium";
-                }
+                float utilizationRatio = (maxObservedVPH > 0 && currentVPH > 0)
+                    ? currentVPH / maxObservedVPH
+                    : 0f;
+                float adjustedOccupancy = occupancyRatio * 0.8f;
+                float effectiveRatio = System.Math.Max(utilizationRatio, adjustedOccupancy);
+
+                if (effectiveRatio > 0.7f)
+                    flowStatus = "high";
+                else if (effectiveRatio > 0.4f)
+                    flowStatus = "medium";
 
                 // V147: Check if CustomPhase mode is active
                 bool isCustomPhase = m_CustomTrafficLights.GetPatternOnly() == CustomTrafficLights.Patterns.CustomPhase;
@@ -702,7 +800,15 @@ public partial class UISystem : UISystemBase
                     useSyncedCycle = m_CustomTrafficLights.m_UseSyncedCycle,
                     syncGroupId = m_CustomTrafficLights.m_SyncGroupId,
                     // V422.17: Anzahl unzugewiesener Lanes (GroupMask == 0)
-                    unassignedLaneCount = CountUnassignedLanes(m_SelectedEntity)
+                    unassignedLaneCount = CountUnassignedLanes(m_SelectedEntity),
+                    // V426.02: Per-intersection UI state persistence
+                    entityIndex = m_SelectedEntity.Index,
+                    chartSmoothedDefault = Mod.m_Settings?.m_ChartSmoothedDefault ?? true,
+                    sessionCounter = UISystem.m_SessionCounter,
+                    // V426.71: Intersection label for panel header badge
+                    intersectionLabel = EntityManager.TryGetComponent<IntersectionCustomLabel>(m_SelectedEntity, out var panelLabel)
+                        ? panelLabel.GetLabel() ?? ""
+                        : ""
                 });
             }
             
@@ -713,11 +819,15 @@ public partial class UISystem : UISystemBase
             var dropdownOptions = new System.Collections.Generic.List<UITypes.DropdownOption>();
             dropdownOptions.Add(new UITypes.DropdownOption { value = ((uint)CustomTrafficLights.Patterns.Vanilla).ToString(), label = "Vanilla" });
             
-            if (PredefinedPatternsProcessor.IsValidPattern(m_EdgeInfoDictionary[m_SelectedEntity], CustomTrafficLights.Patterns.SplitPhasing))
+            // V426.87 (D-7): TryGetValue statt Indexer — kein KeyNotFoundException, falls der EdgeInfo-
+            // Cache zwischen Selektion und Panel-Build geleert wurde (Load-Race). Fehlt der Eintrag,
+            // werden nur die immer-gültigen Pattern (Vanilla/CustomPhase) angeboten.
+            bool hasEdgeInfo = m_EdgeInfoDictionary.TryGetValue(m_SelectedEntity, out var selectedEdgeInfo);
+            if (hasEdgeInfo && PredefinedPatternsProcessor.IsValidPattern(selectedEdgeInfo, CustomTrafficLights.Patterns.SplitPhasing))
             {
                 dropdownOptions.Add(new UITypes.DropdownOption { value = ((uint)CustomTrafficLights.Patterns.SplitPhasing).ToString(), label = "SplitPhasing" });
             }
-            if (PredefinedPatternsProcessor.IsValidPattern(m_EdgeInfoDictionary[m_SelectedEntity], CustomTrafficLights.Patterns.ProtectedCentreTurn))
+            if (hasEdgeInfo && PredefinedPatternsProcessor.IsValidPattern(selectedEdgeInfo, CustomTrafficLights.Patterns.ProtectedCentreTurn))
             {
                 if (m_CityConfigurationSystem.leftHandTraffic)
                 {
@@ -753,7 +863,7 @@ public partial class UISystem : UISystemBase
                 engineEventName = "C2VM.TLE.CallOpenGreenWave"
             });
             
-            if (m_CustomTrafficLights.GetPatternOnly() < CustomTrafficLights.Patterns.ModDefault && !NodeUtils.HasTrainTrack(m_EdgeInfoDictionary[m_SelectedEntity]))
+            if (m_CustomTrafficLights.GetPatternOnly() < CustomTrafficLights.Patterns.ModDefault && hasEdgeInfo && !NodeUtils.HasTrainTrack(selectedEdgeInfo))
             {
                 menu.items.Add(default(UITypes.ItemDivider));
                 menu.items.Add(new UITypes.ItemTitle{title = "Options"});
@@ -1069,6 +1179,33 @@ public partial class UISystem : UISystemBase
         return JsonConvert.SerializeObject(new { openGreenWave = true });
     }
 
+    /// <summary>
+    /// V426.84 (Audit B-2): Meldet eine Änderung der Phasen-TOPOLOGIE (Anzahl oder Reihenfolge)
+    /// an das Sync-System. Aufgerufen am Ende jeder topologie-ändernden Phase-Edit-Binding
+    /// (Add / Remove / Swap / Delete / Paste).
+    ///
+    /// Ohne diesen Re-Sync läuft eine aktive Grüne Welle mit veralteter Zykluslänge bzw.
+    /// Phasenreihenfolge weiter → Timing-Drift, bei starker Abweichung Deadlock. Das
+    /// Self-Healing (Cycle-Change-Detection in SyncGroupSystem) erkennt nur Änderungen der
+    /// Zyklus-SUMME und greift bei Swap (Summe invariant) nie; bei Mid-Sync-Edits resettet es
+    /// nur die editierte Entity statt der ganzen Gruppe. ForceGroupResync queued einen sauberen
+    /// gruppenweiten BARRIER-Neustart (im HashSet coalesced, im nächsten UpdateSync mit frischen
+    /// Lookups verarbeitet) — exakt der Mechanismus, den die Sync-Settings bereits nutzen.
+    ///
+    /// BEWUSST NICHT für reine Duration-Änderungen (CallUpdateCustomPhaseData): Diese ändern
+    /// weder Phasenzahl noch -reihenfolge, werden vom Self-Healing (Summen-Änderung) abgedeckt,
+    /// und ein Re-Sync bei jedem Slider-Tick würde die Welle dauernd neu ausrichten (Thrash).
+    /// </summary>
+    private void NotifyPhaseTopologyChanged()
+    {
+        if (m_CustomTrafficLights.m_SyncGroupId > 0 && m_CustomTrafficLights.m_UseSyncedCycle)
+        {
+            uint groupId = m_CustomTrafficLights.m_SyncGroupId;
+            m_SyncGroupSystem.UpdateGroupBaseCycle(groupId); // BaseCycle-Anzeige aktualisieren
+            m_SyncGroupSystem.ForceGroupResync(groupId);     // gruppenweiter BARRIER-Neustart
+        }
+    }
+
     protected string CallAddCustomPhase(string input)
     {
         if (!m_SelectedEntity.Equals(Entity.Null))
@@ -1078,11 +1215,20 @@ public partial class UISystem : UISystemBase
             {
                 customPhaseDataBuffer = EntityManager.AddBuffer<CustomPhaseData>(m_SelectedEntity);
             }
+            // V426.86 (C-6): 16-Phasen-Limit. GroupMask/EdgeGroupMask sind ushort (16 Bit) — eine 17.
+            // Phase wäre im Bit-Feld nicht darstellbar → all-red Geisterphasen. CallPastePhases hat
+            // dieselbe Grenze; CallAddCustomPhase fehlte sie.
+            if (customPhaseDataBuffer.Length >= 16)
+            {
+                Mod.LogWarn("[CallAddCustomPhase] Phasen-Limit (16) erreicht — keine weitere Phase hinzugefügt.");
+                return "";
+            }
             customPhaseDataBuffer.Add(new CustomPhaseData());
             UpdateActiveEditingCustomPhaseIndex(customPhaseDataBuffer.Length - 1);
             m_MainPanelBinding.Update();
             UpdateEdgeInfo(m_SelectedEntity);
             UpdateEntity();
+            NotifyPhaseTopologyChanged(); // V426.84 (B-2): Re-Sync nach Phase-Add
         }
         return "";
     }
@@ -1123,6 +1269,14 @@ public partial class UISystem : UISystemBase
                 CustomPhaseUtils.SwapBit(edgeGroupMaskBuffer, i, i + 1);
             }
 
+            // V426.83 (Audit B-3): m_SyncPhaseIndex mitführen — zeigte nach dem Löschen auf
+            // die falsche oder eine nicht mehr existierende Phase. Index >= gelöschtem Index
+            // rückt um 1 auf; Index 0 bleibt 0 (neue erste Phase, wie der V119-Clamp).
+            if (m_CustomTrafficLights.m_SyncPhaseIndex >= value.index && m_CustomTrafficLights.m_SyncPhaseIndex > 0)
+            {
+                m_CustomTrafficLights.SetSyncPhaseIndex((byte)(m_CustomTrafficLights.m_SyncPhaseIndex - 1));
+            }
+
             if (m_ActiveEditingCustomPhaseIndexBinding.value >= customPhaseDataBuffer.Length)
             {
                 UpdateActiveEditingCustomPhaseIndex(customPhaseDataBuffer.Length - 1);
@@ -1132,6 +1286,7 @@ public partial class UISystem : UISystemBase
             UpdateEdgeInfo(m_SelectedEntity);
 
             UpdateEntity();
+            NotifyPhaseTopologyChanged(); // V426.84 (B-2): Re-Sync nach Phase-Remove
         }
         return "";
     }
@@ -1172,11 +1327,24 @@ public partial class UISystem : UISystemBase
             }
             CustomPhaseUtils.SwapBit(subLaneGroupMaskBuffer, value.index1, value.index2);
 
+            // V426.83 (Audit B-3): m_SyncPhaseIndex folgt dem Phasen-Inhalt beim Tausch —
+            // sonst synchronisiert die Grüne Welle nach dem Swap die falsche Fahrtrichtung.
+            // Self-Healing feuert hier nicht, da die Zyklus-Summe unverändert bleibt.
+            if (m_CustomTrafficLights.m_SyncPhaseIndex == value.index1)
+            {
+                m_CustomTrafficLights.SetSyncPhaseIndex((byte)value.index2);
+            }
+            else if (m_CustomTrafficLights.m_SyncPhaseIndex == value.index2)
+            {
+                m_CustomTrafficLights.SetSyncPhaseIndex((byte)value.index1);
+            }
+
             UpdateActiveEditingCustomPhaseIndex(value.index2);
             m_MainPanelBinding.Update();
             UpdateEdgeInfo(m_SelectedEntity);
 
             UpdateEntity();
+            NotifyPhaseTopologyChanged(); // V426.84 (B-2): Re-Sync nach Phase-Swap
         }
         return "";
     }
@@ -1188,7 +1356,13 @@ public partial class UISystem : UISystemBase
         if (result.key == "ActiveEditingCustomPhaseIndex")
         {
             UpdateActiveEditingCustomPhaseIndex(result.value);
-            UpdateEntity();
+            // V426.89 (B3-1): RedrawGizmo() statt UpdateEntity(). Der Editier-Index ist reiner UI-State
+            // (ValueBinding<int>) — keine CTL-Daten, keine Phasen, keine Signale ändern sich. UpdateEntity()
+            // (Default addUpdated:true) fügte unnötig Game.Common.Updated hinzu → volle Re-Init + Vanilla-
+            // Pathfinding/Routing-Recalc bei JEDEM Phasen-Zeilen-Klick im Editor. RedrawGizmo() liest
+            // m_ActiveEditingCustomPhaseIndexBinding direkt (UISystem.Overlay.cs:37-39) ohne Entity-Writeback —
+            // identisch zu den Geschwister-Zweigen ActiveViewing/ManualSignalGroup.
+            RedrawGizmo();
         }
         else if (result.key == "ActiveViewingCustomPhaseIndex")
         {
@@ -1451,11 +1625,12 @@ public partial class UISystem : UISystemBase
         if (m_SelectedEntity != Entity.Null)
         {
             m_CustomTrafficLights.m_ManualSignalGroup = (byte)group;
-            if (group > 0 && EntityManager.TryGetComponent<TrafficLights>(m_SelectedEntity, out var trafficLights))
-            {
-                trafficLights.m_NextSignalGroup = (byte)group;
-                EntityManager.SetComponentData(m_SelectedEntity, trafficLights);
-            }
+            // V426.86 (C-5): KEIN direkter m_NextSignalGroup-Write mehr. Der manuelle Override läuft
+            // über m_ManualSignalGroup → GetNextSignalGroup gibt ihn mit höchster Priorität zurück
+            // (CustomStateMachine). Der frühere Direkt-Write umging für synchronisierte Kreuzungen die
+            // avoid-Phase (die State Machine sah m_NextSignalGroup als Override und sprang ggf. in die
+            // avoid-Phase). m_ManualSignalGroup wird via UpdateEntity persistiert — manueller
+            // Phasenwechsel funktioniert weiterhin, nur ohne den avoid-umgehenden Direkt-Write.
             UpdateEntity(addUpdated: false);
         }
         if (group > 0)
@@ -1661,7 +1836,8 @@ public partial class UISystem : UISystemBase
         m_MainPanelBinding.Update();
         UpdateEdgeInfo(m_SelectedEntity);
         UpdateEntity(addUpdated: true);
-        
+        NotifyPhaseTopologyChanged(); // V426.84 (B-2): Re-Sync nach Phase-Paste
+
         Mod.LogDebug($"[PastePhases] Pasted {phasesToPaste} phases with masks");
         
         // Schedule delayed redraw so lane overlays update after game processes the changes
@@ -1720,6 +1896,14 @@ public partial class UISystem : UISystemBase
                     CustomPhaseUtils.SwapBit(edgeGroupMaskBuffer, i, i + 1);
                 }
                 
+                // V426.83 (Audit B-3): m_SyncPhaseIndex pro gelöschter Phase mitführen
+                // (gleiche Logik wie CallRemoveCustomPhase). sortedIndices ist absteigend
+                // sortiert — kleinere Indizes verschieben sich durch spätere Löschungen nicht.
+                if (m_CustomTrafficLights.m_SyncPhaseIndex >= index && m_CustomTrafficLights.m_SyncPhaseIndex > 0)
+                {
+                    m_CustomTrafficLights.SetSyncPhaseIndex((byte)(m_CustomTrafficLights.m_SyncPhaseIndex - 1));
+                }
+
                 deletedCount++;
             }
         }
@@ -1732,8 +1916,13 @@ public partial class UISystem : UISystemBase
         
         m_MainPanelBinding.Update();
         UpdateEdgeInfo(m_SelectedEntity);
-        UpdateEntity(addUpdated: false);
-        
+        // V426.83 (Audit A-4): addUpdated:true wie beim Einzel-Delete (CallRemoveCustomPhase).
+        // Ohne Updated lief die Re-Initialisierung nicht — LaneSignal.m_GroupMask und
+        // m_SignalGroupCount blieben auf dem alten Phasen-Layout, während StateMachine und
+        // Sync bereits mit der neuen Buffer-Länge rechneten (Lanes dauerhaft falsch/rot).
+        UpdateEntity();
+        NotifyPhaseTopologyChanged(); // V426.84 (B-2): Re-Sync nach Multi-Delete
+
         Mod.LogDebug($"[DeletePhases] Deleted {deletedCount} phases");
         return JsonConvert.SerializeObject(new { success = true, count = deletedCount });
     }

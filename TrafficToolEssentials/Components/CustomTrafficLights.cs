@@ -52,14 +52,8 @@ public struct CustomTrafficLights : IComponentData, IQueryTypeParameter, ISerial
     /// </summary>
     public byte m_AvoidSignalGroup;
     
-    /// <summary>
-    /// Whether this intersection has completed its initial synchronization.
-    /// In the two-stage sync system:
-    /// - Stage 1 (InitialSyncDone=false): FORCE to sync phase once
-    /// - Stage 2 (InitialSyncDone=true): AVOID-only mode
-    /// Not serialized - resets on game load (which is correct, we want to re-sync).
-    /// </summary>
-    public bool m_InitialSyncDone;
+    // V426.87 (D-4): m_InitialSyncDone entfernt — totes Feld (0 Reads/Writes, nicht serialisiert,
+    // das dokumentierte Two-Stage-Konzept existiert im Code nicht mehr). Kein Schema-Bump nötig.
 
     // Schema 5 - Green Wave Sync
     /// <summary>

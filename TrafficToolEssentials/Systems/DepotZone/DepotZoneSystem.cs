@@ -126,6 +126,15 @@ public partial class DepotZoneSystem : GameSystemBase
     /// </summary>
     private int m_CachedZoneCount = -1;
 
+    // V426.98 (E3-1): Periodischer Force-Refresh des Zone-Depot-Caches. Der count-basierte Dirty-Check
+    // erkennt KEINE Depot-VERSCHIEBUNG (gleiche Entity, neue Position, unveränderter Count) → das Depot
+    // bliebe sonst in der ALTEN Zone bis ein anderer Trigger invalidiert. Wir setzen das Dirty-Flag daher
+    // zusätzlich alle CACHE_FORCE_REFRESH_INTERVAL Aufrufe. Bleibt dirty-GATED (kein permanent-dirty):
+    // Rebuild nur alle N Aufrufe, nicht jeden Frame. (Günstige Alternative wäre ein Depot+Updated-Query —
+    // bewusst NICHT gewählt, da die Updated-Frequenz von Depots unklar ist; das Intervall ist vorhersehbar.)
+    private const int CACHE_FORCE_REFRESH_INTERVAL = 120; // ~1-2s bei Sim-Tick-Rate
+    private int m_FramesSinceCacheForceRefresh = 0;
+
     /// <summary>
     /// V401.88: Monotonically increasing version counter for zone data changes.
     /// Used by DepotZoneOverlaySystem to detect when overlay mesh needs rebuilding.
@@ -340,6 +349,14 @@ public partial class DepotZoneSystem : GameSystemBase
             m_CachedZoneCount = currentZoneCount;
         }
 
+        // V426.98 (E3-1): Periodischer Force-Refresh — fängt Depot-Verschiebungen ab, die der
+        // count-basierte Check oben nicht sieht (gleiche Entity, neue Position).
+        if (++m_FramesSinceCacheForceRefresh >= CACHE_FORCE_REFRESH_INTERVAL)
+        {
+            m_FramesSinceCacheForceRefresh = 0;
+            m_ZoneDepotCacheDirty = true;
+        }
+
         if (!m_ZoneDepotCacheDirty)
             return;
 
@@ -376,6 +393,9 @@ public partial class DepotZoneSystem : GameSystemBase
         }
 
         // Pre-fetch depot positions to avoid repeated GetComponentData calls
+        // V426.98 (E2-1): BEWUSST kein `using` — depotPositions wird per Indexer beschrieben (Z.u.),
+        // was bei einer readonly using-Variable CS1654 auslöst. Manueller Dispose unten ist hier der
+        // korrekte (und einzige) Weg; Temp wird zudem am Frame-Ende auto-gecleant → kein echtes Leak.
         var depotPositions = new NativeArray<float3>(depots.Length, Allocator.Temp);
         for (int d = 0; d < depots.Length; d++)
         {
@@ -393,11 +413,26 @@ public partial class DepotZoneSystem : GameSystemBase
         var assignedDepots = new NativeHashSet<Entity>(depots.Length, Allocator.Temp);
         int overlapCount = 0;
 
+        // V426.97 (G4-1): Deterministische Overlap-Auflösung. Bei überlappenden Zonen gewinnt ein
+        // doppelt enthaltenes Depot bisher die ERSTE Zone in Chunk-Reihenfolge — diese ist aber nach
+        // Save/Load NICHT stabil, sodass ein Depot die Zone wechseln konnte. Wir sortieren die Zonen
+        // hier nach m_ZoneId aufsteigend (stabiler int, nicht Entity) → die KLEINSTE/älteste Zone-ID
+        // gewinnt reproduzierbar. Läuft nur beim (dirty-gated) Cache-Rebuild, nicht pro Frame.
+        var sortedZones = new List<Entity>(zones.Length);
+        for (int z = 0; z < zones.Length; z++)
+            sortedZones.Add(zones[z]);
+        sortedZones.Sort((a, b) =>
+        {
+            int idA = EntityManager.HasComponent<DepotZoneData>(a) ? EntityManager.GetComponentData<DepotZoneData>(a).m_ZoneId : int.MaxValue;
+            int idB = EntityManager.HasComponent<DepotZoneData>(b) ? EntityManager.GetComponentData<DepotZoneData>(b).m_ZoneId : int.MaxValue;
+            return idA.CompareTo(idB);
+        });
+
         // Build cache for each active zone
         int totalMappings = 0;
-        for (int z = 0; z < zones.Length; z++)
+        for (int z = 0; z < sortedZones.Count; z++)
         {
-            Entity zoneEntity = zones[z];
+            Entity zoneEntity = sortedZones[z];
 
             if (!EntityManager.HasComponent<DepotZoneData>(zoneEntity))
                 continue;
@@ -1297,6 +1332,12 @@ public partial class DepotZoneSystem : GameSystemBase
 
         var zoneData = EntityManager.GetComponentData<DepotZoneData>(zoneEntity);
         zoneData.m_Centroid = CalculateCentroid(points);
+        // V426.97 (B1/H1-1): m_PointCount mit der echten Buffer-Länge synchron halten. Wird bei
+        // CreateZone gesetzt, aber InsertZoneVertex/DeleteZoneVertex aktualisierten es bisher nicht →
+        // staler Wert wandert in den Spielstand (serialisiert in DepotZoneData, Z.226). Hier zentral
+        // (beide Vertex-Pfade laufen durch RecalculateCentroid); (byte)points.Count ist IMMER korrekt
+        // (max 20 Punkte → kein Overflow). Kein Schema-Change nötig — nur der Wert wird akkurat.
+        zoneData.m_PointCount = (byte)points.Count;
         EntityManager.SetComponentData(zoneEntity, zoneData);
     }
 

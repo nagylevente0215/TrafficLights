@@ -1,6 +1,7 @@
 ﻿using System.Runtime.CompilerServices;
 using C2VM.TrafficToolEssentials.Components;
 using Game.Net;
+using Game.Vehicles;
 using Unity.Collections;
 using Unity.Entities;
 
@@ -38,6 +39,13 @@ public struct ExtraTypeHandle
     [ReadOnly]
     public ComponentLookup<SecondaryLane> m_SecondaryLane;
 
+    /// <summary>V426.60: Filter für Trailer-Entities (Controller = wird von anderem Fahrzeug gesteuert)</summary>
+    [ReadOnly]
+    public ComponentLookup<Controller> m_VehicleController;
+
+    /// <summary>V426.61: EMA der LaneFlow-basierten Space-Mean-Speed pro Kreuzung</summary>
+    public ComponentLookup<IntersectionSpeedEMA> m_SpeedEMA;
+
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public void AssignHandles(ref SystemState state)
     {
@@ -52,6 +60,8 @@ public struct ExtraTypeHandle
         m_TrackLane = state.GetComponentLookup<TrackLane>(isReadOnly: true);
         m_PedestrianLane = state.GetComponentLookup<PedestrianLane>(isReadOnly: true);
         m_SecondaryLane = state.GetComponentLookup<SecondaryLane>(isReadOnly: true);
+        m_VehicleController = state.GetComponentLookup<Controller>(isReadOnly: true); // V426.60
+        m_SpeedEMA = state.GetComponentLookup<IntersectionSpeedEMA>(isReadOnly: false); // V426.61
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -68,6 +78,8 @@ public struct ExtraTypeHandle
         m_TrackLane.Update(ref state);
         m_PedestrianLane.Update(ref state);
         m_SecondaryLane.Update(ref state);
+        m_VehicleController.Update(ref state); // V426.60
+        m_SpeedEMA.Update(ref state);           // V426.61
         return this;
     }
 }

@@ -1,0 +1,350 @@
+﻿using System;
+using System.Collections.Generic;
+using System.Globalization;
+using System.Text;
+using C2VM.TrafficToolEssentials.Components;
+using Colossal.Entities;
+using Colossal.UI.Binding;
+using Game.UI;
+using Unity.Collections;
+using Game.Net;
+using Unity.Entities;
+
+namespace C2VM.TrafficToolEssentials.Systems.UI
+{
+    /// <summary>
+    /// V426.29: Intersection Overview UI Bindings
+    /// Provides GetIntersectionOverview binding with:
+    /// - Counter-based pacing in OnUpdate (~2x/sec, like Dashboard)
+    /// - Hash-based change detection (no unnecessary JSON rebuilds)
+    /// - Per-entity history cache (no array allocations per refresh)
+    /// - Self-healing entity iteration (one corrupt entity cannot crash the list)
+    /// Architectural reference: UISystem.TransitOperationsBindings.cs
+    /// </summary>
+    public partial class UISystem
+    {
+        // V426.08: Intersection Overview Bindings
+        private EntityQuery m_IntersectionOverviewQuery;
+        private StringBuilder m_IntersectionOverviewJsonBuilder = new StringBuilder(16384);
+        private string m_CachedIntersectionOverviewJson = "[]";
+        private int m_LastIntersectionOverviewHash = int.MinValue; // NICHT 0 — HashCode.Combine kann 0 zurückgeben → Stale
+        private GetterValueBinding<string> m_IntersectionOverviewBinding;
+
+        // V426.08: Per-Entity History Cache (verhindert Array-Allocations pro Refresh)
+        private Dictionary<Entity, float[]> m_OverviewHistoryCache = new Dictionary<Entity, float[]>();
+        private Dictionary<Entity, byte> m_OverviewHistoryWriteIndex = new Dictionary<Entity, byte>();
+        private Dictionary<Entity, byte> m_OverviewHistoryCount = new Dictionary<Entity, byte>();
+        private int m_LastOverviewEntityCount = 0;
+
+        // V426.92 (B7-1): Visibility-Gate — das IO-Binding scannt sonst ALLE Kreuzungen + Waiting-
+        // Vehicles auf allen Incoming-Lanes, auch wenn der IO-Tab gar nicht offen ist. Flag wird vom
+        // Frontend per Trigger gesetzt (IntersectionOverview Mount=true / Unmount=false).
+        private bool m_IntersectionOverviewVisible = false;
+        public void SetIntersectionOverviewVisible(bool visible)
+        {
+            m_IntersectionOverviewVisible = visible;
+            // V426.92 (B7-1): Beim Öffnen SOFORT einmal aufbauen & pushen. Wichtig gegen die
+            // dokumentierte async-Trigger-Race (vgl. V399.22 in TransitOperationsBindings): das
+            // initiale useValue-Subscribe kann VOR dem async gesetzten Flag laufen → Getter liefert
+            // dann (noch) den Cache; dieses erzwungene Update korrigiert das, sobald das Flag steht.
+            // Funktioniert auch bei pausierter Simulation (der 300-Sim-Frame-Counter rückt dort nicht vor).
+            if (visible)
+                m_IntersectionOverviewBinding?.Update();
+        }
+
+        /// <summary>
+        /// Init — called from UISystem.OnCreate after AddDepotZoneBindings
+        /// </summary>
+        private void AddIntersectionOverviewBindings()
+        {
+            m_IntersectionOverviewQuery = EntityManager.CreateEntityQuery(
+                ComponentType.ReadOnly<CustomTrafficLights>(),
+                ComponentType.ReadOnly<PersistentTrafficHistory>()
+            );
+
+            m_IntersectionOverviewBinding = new GetterValueBinding<string>(
+                "C2VM.TLE", "GetIntersectionOverview", GetIntersectionOverviewJson);
+            AddBinding(m_IntersectionOverviewBinding);
+
+            // V426.92 (B7-1): Visibility-Trigger vom Frontend (IO-Tab Mount/Unmount).
+            AddBinding(new TriggerBinding<bool>(
+                "C2VM.TLE",
+                "tle.setIntersectionOverviewVisible",
+                (visible) => SetIntersectionOverviewVisible(visible)
+            ));
+        }
+
+        private string GetIntersectionOverviewJson()
+        {
+            // V426.92 (B7-1): Visibility-Gate — bei geschlossenem IO-Tab gar nicht erst die Entities
+            // materialisieren / Waiting-Vehicles scannen / JSON bauen. Den letzten Cache zurückgeben
+            // (m_LastIntersectionOverviewHash bleibt unverändert → beim Wieder-Öffnen erzwingt der
+            // TickCount/10000-Term im Hash ohnehin einen frischen Rebuild). SetIntersectionOverviewVisible
+            // forciert beim Öffnen zusätzlich ein sofortiges Update.
+            if (!m_IntersectionOverviewVisible)
+                return m_CachedIntersectionOverviewJson;
+
+            // V426.29: Sim-Frame-Pacing via Counter in OnUpdate (wie Dashboard)
+            // Hash-Check verhindert redundante JSON-Rebuilds (TickCount/10000 erzwingt ~10s-Refresh)
+
+            using var entities = m_IntersectionOverviewQuery.ToEntityArray(Allocator.Temp);
+
+            if (entities.Length == 0)
+            {
+                m_CachedIntersectionOverviewJson = "[]";
+                return m_CachedIntersectionOverviewJson;
+            }
+
+            // STALE CACHE CLEANUP: Bei Entity-Count-Änderung Caches leeren
+            // Verhindert unbegrenztes Wachstum bei Intersection-Bau/Abriss
+            if (entities.Length != m_LastOverviewEntityCount)
+            {
+                m_OverviewHistoryCache.Clear();
+                m_OverviewHistoryWriteIndex.Clear();
+                m_OverviewHistoryCount.Clear();
+                m_LastOverviewEntityCount = entities.Length;
+            }
+
+            // CHEAP HASH: Nur 1 Entity lesen statt alle 300 — verhindert ToString()-Allocation
+            // writeIndex ändert sich für ALLE Entities gleichzeitig (30-min Sample)
+            // currentVPH als int-Quantisierung erkennt signifikante Durchsatz-Änderungen
+            int hash = entities.Length;
+            if (EntityManager.TryGetComponent<PersistentTrafficHistory>(entities[0], out var probe))
+                // V426.61 Fix: TickCount/10000 erzwingt Rebuild alle ~10s (Live-Dashboard muss aktualisieren!)
+                hash = HashCode.Combine(hash, probe.m_WriteIndex, probe.m_Count, (int)probe.m_CurrentVPH, Environment.TickCount / 10000);
+            else
+                hash = HashCode.Combine(hash, Environment.TickCount / 1000); // Probe fehlgeschlagen → erzwinge Rebuild
+
+            if (hash == m_LastIntersectionOverviewHash)
+                return m_CachedIntersectionOverviewJson;
+
+            m_LastIntersectionOverviewHash = hash;
+
+            // JSON aufbauen (StringBuilder wiederverwendet)
+            m_IntersectionOverviewJsonBuilder.Clear();
+            m_IntersectionOverviewJsonBuilder.Append('[');
+
+            bool first = true;
+            for (int i = 0; i < entities.Length; i++)
+            {
+                Entity entity = entities[i];
+
+                if (!EntityManager.Exists(entity))
+                    continue;
+
+                if (!EntityManager.TryGetComponent<PersistentTrafficHistory>(entity, out var hist))
+                    continue;
+
+                // SELF-HEALING: try-catch verhindert dass 1 korrupte Entity die gesamte Liste crasht
+                int jsonStartPos = m_IntersectionOverviewJsonBuilder.Length;
+                try
+                {
+                    // NaN/Infinity Guard (sollte durch VPH-Clamping im Simulation-Code nicht vorkommen,
+                    // aber defensiv für korrupte Saves oder unvorhergesehene ECS-Zustände)
+                    float currentVPH = (!float.IsNaN(hist.m_CurrentVPH) && !float.IsInfinity(hist.m_CurrentVPH)) ? hist.m_CurrentVPH : 0f;
+
+                    int phaseCount = 0;
+                    if (EntityManager.TryGetBuffer(entity, true, out DynamicBuffer<CustomPhaseData> phaseBuffer))
+                        phaseCount = phaseBuffer.Length;
+
+                    int armCount = 0;
+                    int waitingVehicles = 0;
+                    if (EntityManager.TryGetBuffer(entity, true, out DynamicBuffer<ConnectedEdge> edgeBuffer))
+                    {
+                        armCount = edgeBuffer.Length;
+                        // V426.48: Count vehicles on incoming edge lanes (like UIBindings.incomingVehicles)
+                        foreach (var ce in edgeBuffer)
+                        {
+                            bool edgeEndsHere = false;
+                            if (EntityManager.TryGetComponent<Edge>(ce.m_Edge, out var edge))
+                                edgeEndsHere = edge.m_End.Equals(entity);
+                            if (EntityManager.TryGetBuffer<SubLane>(ce.m_Edge, true, out var subLanes))
+                            {
+                                foreach (var sl in subLanes)
+                                {
+                                    if (!EntityManager.HasComponent<CarLane>(sl.m_SubLane)) continue;
+                                    if (EntityManager.HasComponent<MasterLane>(sl.m_SubLane)) continue;
+                                    if (EntityManager.TryGetComponent<CarLane>(sl.m_SubLane, out var carLane))
+                                    {
+                                        bool forward = (carLane.m_Flags & CarLaneFlags.Invert) == 0;
+                                        if (!(edgeEndsHere ? forward : !forward)) continue;
+                                    }
+                                    if (EntityManager.TryGetBuffer<LaneObject>(sl.m_SubLane, true, out var laneObjs))
+                                    {
+                                        foreach (var lo in laneObjs)
+                                        {
+                                            if (EntityManager.HasComponent<Game.Vehicles.Controller>(lo.m_LaneObject)) continue;
+                                            waitingVehicles++;
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    // V426.33: Green Wave Status
+                    bool isGreenWave = false;
+                    string gwGroupName = "";
+                    int gwOffsetSeconds = 0;
+                    if (EntityManager.TryGetComponent<CustomTrafficLights>(entity, out var ctl))
+                    {
+                        isGreenWave = ctl.m_SyncGroupId > 0;
+                        if (isGreenWave)
+                        {
+                            // JSON-Escape: User-definierte Gruppennamen können Sonderzeichen enthalten
+                            gwGroupName = ctl.m_SyncGroupName.ToString()
+                                .Replace("\\", "\\\\")
+                                .Replace("\"", "\\\"")
+                                .Replace("\n", "\\n")
+                                .Replace("\r", "\\r")
+                                .Replace("\t", "\\t");
+                            gwOffsetSeconds = ctl.m_CycleOffsetSeconds;
+                        }
+                    }
+
+                    // Flow Status (VPH-basiert, vereinfacht für Übersicht)
+                    float[] historyData = GetOrCacheOverviewHistory(entity, in hist);
+                    float maxObservedVPH = 0;
+                    for (int h = 0; h < historyData.Length; h++)
+                    {
+                        float val = historyData[h];
+                        if ((!float.IsNaN(val) && !float.IsInfinity(val)) && val > maxObservedVPH)
+                            maxObservedVPH = val;
+                    }
+
+                    string flowStatus = "low";
+                    if (maxObservedVPH > 0 && currentVPH > 0)
+                    {
+                        float ratio = currentVPH / maxObservedVPH;
+                        if (ratio > 0.7f) flowStatus = "high";
+                        else if (ratio > 0.4f) flowStatus = "medium";
+                    }
+
+                    // V426.78: Trend = Live-EMA (currentVPH) vs Durchschnitt der letzten 3 History-Samples
+                    // currentVPH = der letzte Balken im MiniBarChart (Frontend hängt ihn an historyData an)
+                    // → Trend und Chart erzählen jetzt die gleiche Geschichte
+                    float trendPercent = 0;
+                    if (historyData.Length >= 3)
+                    {
+                        float recent = currentVPH; // Live-EMA statt letztem History-Sample
+                        float baseAvg = (historyData[historyData.Length - 1]
+                                       + historyData[historyData.Length - 2]
+                                       + historyData[historyData.Length - 3]) / 3f;
+                        if (baseAvg > 0)
+                            trendPercent = ((recent - baseAvg) / baseAvg) * 100f;
+                    }
+                    if (float.IsNaN(trendPercent) || float.IsInfinity(trendPercent)) trendPercent = 0;
+                    if (trendPercent > 999f) trendPercent = 999f; else if (trendPercent < -999f) trendPercent = -999f; // V426.69: Cap
+
+                    if (!first) m_IntersectionOverviewJsonBuilder.Append(',');
+                    // V426.39: first = false NACH "]}"-Completion verschoben (war hier → Rollback-Bug bei erster Entity)
+
+                    // JSON-Objekt
+                    m_IntersectionOverviewJsonBuilder.Append("{\"ei\":");
+                    m_IntersectionOverviewJsonBuilder.Append(entity.Index);
+                    // V426.51: Entity Version für Camera-Navigation
+                    m_IntersectionOverviewJsonBuilder.Append(",\"ev\":");
+                    m_IntersectionOverviewJsonBuilder.Append(entity.Version);
+
+                    // V426.53: Intersection nickname
+                    if (EntityManager.TryGetComponent<IntersectionCustomLabel>(entity, out var customLabel))
+                    {
+                        var labelStr = customLabel.GetLabel();
+                        if (labelStr != null)
+                        {
+                            m_IntersectionOverviewJsonBuilder.Append(",\"il\":\"");
+                            m_IntersectionOverviewJsonBuilder.Append(labelStr.Replace("\\", "\\\\").Replace("\"", "\\\""));
+                            m_IntersectionOverviewJsonBuilder.Append("\"");
+                        }
+                    }
+
+                    m_IntersectionOverviewJsonBuilder.Append(",\"vph\":");
+                    // InvariantCulture: verhindert Komma als Dezimaltrennzeichen auf nicht-englischen Systemen
+                    m_IntersectionOverviewJsonBuilder.AppendFormat(CultureInfo.InvariantCulture, "{0:F1}", ((int)(currentVPH * 10)) / 10f);
+                    m_IntersectionOverviewJsonBuilder.Append(",\"pc\":");
+                    m_IntersectionOverviewJsonBuilder.Append(phaseCount);
+                    m_IntersectionOverviewJsonBuilder.Append(",\"ac\":");
+                    m_IntersectionOverviewJsonBuilder.Append(armCount);
+                    m_IntersectionOverviewJsonBuilder.Append(",\"fs\":\"");
+                    m_IntersectionOverviewJsonBuilder.Append(flowStatus);
+                    m_IntersectionOverviewJsonBuilder.Append("\",\"tp\":");
+                    m_IntersectionOverviewJsonBuilder.AppendFormat(CultureInfo.InvariantCulture, "{0:F1}", ((int)(trendPercent * 10)) / 10f);
+
+                    // V426.33: Green Wave data
+                    m_IntersectionOverviewJsonBuilder.Append(",\"gw\":");
+                    m_IntersectionOverviewJsonBuilder.Append(isGreenWave ? "true" : "false");
+                    if (isGreenWave)
+                    {
+                        m_IntersectionOverviewJsonBuilder.Append(",\"gn\":\"");
+                        m_IntersectionOverviewJsonBuilder.Append(gwGroupName);
+                        m_IntersectionOverviewJsonBuilder.Append("\",\"go\":");
+                        m_IntersectionOverviewJsonBuilder.Append(gwOffsetSeconds);
+                    }
+
+                    // V426.48: Wartende Fahrzeuge
+                    m_IntersectionOverviewJsonBuilder.Append(",\"wv\":");
+                    m_IntersectionOverviewJsonBuilder.Append(waitingVehicles);
+                    // Volle Historie (48 Samples)
+                    m_IntersectionOverviewJsonBuilder.Append(",\"hd\":[");
+                    for (int h = 0; h < historyData.Length; h++)
+                    {
+                        if (h > 0) m_IntersectionOverviewJsonBuilder.Append(',');
+                        int safeVal = (!float.IsNaN(historyData[h]) && !float.IsInfinity(historyData[h])) ? (int)historyData[h] : 0;
+                        m_IntersectionOverviewJsonBuilder.Append(safeVal);
+                    }
+                    m_IntersectionOverviewJsonBuilder.Append("]}");
+                    first = false; // V426.39: Erst nach erfolgreichem JSON-Abschluss
+                }
+                catch (Exception ex)
+                {
+                    // V426.39: StringBuilder auf Position VOR diesem Entity zurücksetzen
+                    // Verhindert partielles JSON + korrektes first-Flag (unverändert)
+                    m_IntersectionOverviewJsonBuilder.Length = jsonStartPos;
+                    Mod.LogDebug($"[IntersectionOverview] Skipping entity {entity.Index}: {ex.Message}");
+                }
+            }
+
+            // DICT CLEANUP: Wenn Cache viel größer als Entity-Count → stale Entries entfernen
+            if (m_OverviewHistoryCache.Count > entities.Length * 2)
+            {
+                m_OverviewHistoryCache.Clear();
+                m_OverviewHistoryWriteIndex.Clear();
+                m_OverviewHistoryCount.Clear();
+            }
+
+            m_IntersectionOverviewJsonBuilder.Append(']');
+            m_CachedIntersectionOverviewJson = m_IntersectionOverviewJsonBuilder.ToString();
+            return m_CachedIntersectionOverviewJson;
+        }
+
+        private float[] GetOrCacheOverviewHistory(Entity entity, in PersistentTrafficHistory history)
+        {
+            // V426.08: Check writeIndex UND count (gleicher Pattern wie UIBindings m_CachedHistory)
+            if (m_OverviewHistoryWriteIndex.TryGetValue(entity, out byte cachedIdx) &&
+                cachedIdx == history.m_WriteIndex &&
+                m_OverviewHistoryCount.TryGetValue(entity, out byte cachedCount) &&
+                cachedCount == history.m_Count &&
+                m_OverviewHistoryCache.TryGetValue(entity, out float[] cached))
+            {
+                return cached;
+            }
+
+            float[] ordered = history.GetOrderedHistory();
+            m_OverviewHistoryCache[entity] = ordered;
+            m_OverviewHistoryWriteIndex[entity] = history.m_WriteIndex;
+            m_OverviewHistoryCount[entity] = history.m_Count;
+            return ordered;
+        }
+
+        public void ResetIntersectionOverviewCaches()
+        {
+            m_CachedIntersectionOverviewJson = "[]";
+            m_LastIntersectionOverviewHash = int.MinValue;
+            m_OverviewHistoryCache.Clear();
+            m_OverviewHistoryWriteIndex.Clear();
+            m_OverviewHistoryCount.Clear();
+            m_LastOverviewEntityCount = 0;
+            Mod.LogDebug("[UISystem.IntersectionOverview] V426.08: Caches reset for game load");
+        }
+    }
+}

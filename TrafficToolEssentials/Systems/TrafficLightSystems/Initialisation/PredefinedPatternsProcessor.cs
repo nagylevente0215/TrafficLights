@@ -80,6 +80,9 @@ public class PredefinedPatternsProcessor
         // Set up car lanes
         for (int i = 0; i < connectedEdges.Length; i++)
         {
+            // V426.88 (D-9): ushort GroupMask hat nur 16 Bits — keine Gruppe jenseits Index 15.
+            // (1<<16) würde zu 0 truncaten → Lane ohne Gruppe. Bei 16 Gruppen sauber stoppen.
+            if (groupCount >= 16) break;
             Entity edge = connectedEdges[i].m_Edge;
             bool modified = false;
             for (int j = 0; j < subLanes.Length; j++)
@@ -110,6 +113,7 @@ public class PredefinedPatternsProcessor
         // Set up track lanes
         for (int i = 0; i < connectedEdges.Length; i++)
         {
+            if (groupCount >= 16) break; // V426.88 (D-9): max 16 Signalgruppen (ushort GroupMask)
             Entity edge = connectedEdges[i].m_Edge;
             bool modified = false;
             for (int j = 0; j < subLanes.Length; j++)
@@ -192,6 +196,7 @@ public class PredefinedPatternsProcessor
         NativeArray<Entity> edgeArray = new(2, Allocator.Temp);
         for (int i = 0; i < connectedEdges.Length; i++)
         {
+            if (groupCount >= 16) break; // V426.88 (D-9): max 16 Signalgruppen (ushort GroupMask)
             edgeArray[0] = connectedEdges[i].m_Edge;
             edgeArray[1] = straightEdgeMap[edgeArray[0]];
             bool modified = false;
@@ -251,6 +256,7 @@ public class PredefinedPatternsProcessor
                 groupCount++;
             }
 
+            if (groupCount >= 16) break; // V426.88 (D-9): kein Platz für die Turn-Gruppe (16-Gruppen-Limit)
             modified = false;
             foreach (Entity edge in edgeArray)
             {
@@ -380,7 +386,10 @@ public class PredefinedPatternsProcessor
         NativeList<NativeList<int>> greenLanes = new(groupCount, Allocator.Temp);
         for (int i = 0; i < groupCount; i++)
         {
-            greenLanes[i] = new(subLanes.Length, Allocator.Temp);
+            // V426.85 (Audit B-6): Add statt Indexer-Zuweisung. new NativeList(capacity) hat
+            // Length 0 — der alte Indexer-Write greenLanes[i]=... schrieb über die Länge hinaus
+            // (im Editor sofortiger Crash, im Release UB + fehlerhaftes RemoveAt auf Length 0).
+            greenLanes.Add(new NativeList<int>(subLanes.Length, Allocator.Temp));
             for (int j = 0; j < subLanes.Length; j++)
             {
                 Entity subLane = subLanes[j].m_SubLane;
@@ -543,7 +552,8 @@ public class PredefinedPatternsProcessor
                 break;
             }
         }
-        if (needPedestrianPhase)
+        // V426.88 (D-9): keine neue Fußgängergruppe wenn 16-Gruppen-Limit (ushort) erreicht — sonst (1<<16)=0.
+        if (needPedestrianPhase && groupCount < 16)
         {
             for (int i = 0; i < subLanes.Length; i++)
             {
@@ -598,7 +608,9 @@ public class PredefinedPatternsProcessor
             }
         }
 
-        if (pedestrianGroupMask == 0)
+        // V426.88 (D-9): keine neue Ped-Gruppe wenn 16-Gruppen-Limit (ushort) erreicht — (1<<16) würde zu 0
+        // truncaten. Ohne Platz bleibt pedestrianGroupMask 0 (betroffene Lanes rot, unvermeidbar bei 16 Bits).
+        if (pedestrianGroupMask == 0 && groupCount < 16)
         {
             pedestrianGroupMask = (ushort)(1 << groupCount);
             groupCount++;

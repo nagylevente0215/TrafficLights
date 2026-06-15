@@ -283,4 +283,10 @@ interface MainPanelItemTrafficSummary {
   syncGroupId?: number,
   // V422.17: Unassigned lane count
   unassignedLaneCount?: number,
+  // V426.02: Per-intersection UI state persistence
+  entityIndex?: number,
+  chartSmoothedDefault?: boolean,
+  sessionCounter?: number,
+  // V426.71: Custom intersection label (nickname) for panel header badge
+  intersectionLabel?: string,
 }

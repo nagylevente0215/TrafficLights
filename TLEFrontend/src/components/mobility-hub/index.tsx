@@ -743,10 +743,10 @@ const SectionTitle = styled.div`
 `;
 
 // Service Vehicles Info
+// V426.72: italic entfernt — präventiv für Non-Latin Lokalisierung
 const ServiceInfo = styled.div`
   font-size: 10rem;
   color: var(--textColorDimmer);
-  font-style: italic;
   margin-top: 4rem;
 `;
 

@@ -256,6 +256,10 @@ public partial class PatchedTrafficLightInitializationSystem : Game.GameSystemBa
                 {
                     // V284: CRITICAL FIX - Use TempJob for parallel jobs
                     var edgeInfoList = NodeUtils.GetEdgeInfoList(Allocator.TempJob, entityArray[i], ref this, subLanes, connectedEdgeAccessor[i], edgeGroupMaskAccessor[i], subLaneGroupMaskAccessor[i]);
+                    // V426.86 (C-1): per-Iteration try-finally — edgeInfoList wird auch bei Exception
+                    // disposed (Stil wie das V218-Outer-Try unten: Body nicht zusätzlich eingerückt).
+                    try
+                    {
                     var edgeInfoArray = edgeInfoList.AsArray();
                     var pattern = customTrafficLights.GetPattern();
                     if (NodeUtils.HasTrainTrack(edgeInfoArray) || !PredefinedPatternsProcessor.IsValidPattern(edgeInfoArray, pattern))
@@ -299,8 +303,12 @@ public partial class PatchedTrafficLightInitializationSystem : Game.GameSystemBa
                         PredefinedPatternsProcessor.AddExclusivePedestrianPhase(ref this, subLanes, ref groupCount, ref trafficLights, ref customTrafficLights);
                     }
                     
-                    // V200: Properly dispose the NativeList (which also disposes inner SubLaneInfoLists)
-                    NodeUtils.Dispose(edgeInfoList);
+                    }
+                    finally
+                    {
+                        // V200 / V426.86 (C-1): Dispose auch bei Exception (inner SubLaneInfoLists + outer Liste)
+                        NodeUtils.Dispose(edgeInfoList);
+                    }
                 }
                 if (i < customTrafficLightsArray.Length)
                 {
@@ -757,10 +765,33 @@ public partial class PatchedTrafficLightInitializationSystem : Game.GameSystemBa
             trafficLights.m_SignalGroupCount = (byte)math.min(16, groupCount);
             if (trafficLights.m_CurrentSignalGroup > trafficLights.m_SignalGroupCount || trafficLights.m_NextSignalGroup > trafficLights.m_SignalGroupCount)
             {
-                trafficLights.m_CurrentSignalGroup = 0;
-                trafficLights.m_NextSignalGroup = 0;
-                trafficLights.m_Timer = 0;
-                trafficLights.m_State = TrafficLightState.None;
+                if (trafficLights.m_SignalGroupCount > 0 && groups.Length > 0)
+                {
+                    // V426.89 (TRUE-CAUSE): Definierter Neustart bei Phase 1 statt State=None.
+                    // None → UpdateLaneSignal default-Zweig (PatchedTrafficLightSystem.cs:1079-1081) →
+                    // m_Signal=LaneSignalType.None = "keine Ampel" → Verkehr fließt frei (~1 Sim-Tick).
+                    // Beginning+NextGroup=1 erzeugt in der folgenden groups-Schleife stattdessen sichere
+                    // Signale (Phase-1-Lanes Yield/Go, Rest Stop, PatchedTrafficLightSystem.cs:997-1008),
+                    // und beide State Machines (Legacy :254-262 + Custom) gehen sauber Beginning→Ongoing(1).
+                    // GUARD groups.Length>0: nur der lane-schreibende Vanilla-/Bridge-Pfad (Z.286) erzeugt
+                    // das sichtbare None-Fenster — diese Kreuzungen sind NICHT green-wave-synchronisiert.
+                    // Bei leerem groups (CustomPhase/Split/ProtectedCentreTurn, Lanes anderweitig geschrieben)
+                    // bleibt None erhalten, damit die avoid-respektierende None→Beginning-Erholung den
+                    // Green-Wave-Sync nicht stört.
+                    trafficLights.m_CurrentSignalGroup = 0;
+                    trafficLights.m_NextSignalGroup = 1;
+                    trafficLights.m_Timer = 0;
+                    trafficLights.m_State = TrafficLightState.Beginning;
+                }
+                else
+                {
+                    // 0 Signalgruppen ODER kein lane-schreibender Pfad → Vanilla-None beibehalten (sicher;
+                    // bei 0 Phasen ist das die C-7-Domäne, bei CustomPhase kein init-None-Write).
+                    trafficLights.m_CurrentSignalGroup = 0;
+                    trafficLights.m_NextSignalGroup = 0;
+                    trafficLights.m_Timer = 0;
+                    trafficLights.m_State = TrafficLightState.None;
+                }
             }
 
             for (int i = 0; i < groups.Length; i++)
@@ -1025,37 +1056,16 @@ public partial class PatchedTrafficLightInitializationSystem : Game.GameSystemBa
             ComponentType.ReadOnly<EdgeGroupMask>()
         );
 
-        var entities = query.ToEntityArray(Unity.Collections.Allocator.Temp);
-        int totalCount = entities.Length;
-        int recoveredCount = 0;
-        int skippedCount = 0;  // V421.17: Zähler für ungültige Entities
-
-        for (int i = 0; i < entities.Length; i++)
-        {
-            var entity = entities[i];
-
-            // V421.17: Defensive Check — Entity könnte in Edge Cases ungültig sein
-            if (!EntityManager.Exists(entity))
-            {
-                skippedCount++;
-                continue;
-            }
-
-            if (!EntityManager.HasComponent<Updated>(entity))
-            {
-                EntityManager.AddComponent<Updated>(entity);
-                recoveredCount++;
-            }
-        }
-
-        entities.Dispose();
-
-        // V421.17: Erweitertes Logging mit skippedCount
-        if (skippedCount > 0)
-        {
-            Mod.LogWarn($"[V421.17] Entity recovery: {skippedCount} invalid entities skipped!");
-        }
-        Mod.LogInfo($"[V421.17] Entity recovery: Added 'Updated' to {recoveredCount} of {totalCount} traffic lights for ValidateBuffer");
+        // V426.90 (C4-1): Gebatchter AddComponent (EINE Structural Change statt N Per-Entity-Adds) —
+        // spürbar schneller beim Laden großer Spielstände. AddComponent<Updated>(query) ist ATOMAR: es
+        // gibt kein Fenster zwischen Query-Auswertung und Add, in dem eine Entity gelöscht werden könnte
+        // (anders als der alte ToEntityArray→Loop) → der Per-Entity-Exists-Check entfällt korrekt. Für
+        // Entities, die 'Updated' bereits tragen, ist der Aufruf ein No-Op (kein zusätzlicher Structural
+        // Change). Am Load-Zeitpunkt trägt keine Entity 'Updated' → recovered == total, daher kein
+        // Informationsverlust gegenüber dem alten recoveredCount-Log.
+        int totalCount = query.CalculateEntityCount();
+        EntityManager.AddComponent<Updated>(query);
+        Mod.LogInfo($"[V421.17/V426.90] Entity recovery: Added 'Updated' to {totalCount} traffic lights for ValidateBuffer (batched)");
     }
 
     protected override void OnCreateForCompiler()

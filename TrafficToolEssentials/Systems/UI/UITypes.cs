@@ -447,6 +447,19 @@ public static class UITypes
 
         // ===== V422.17: Unassigned lane count =====
         public int unassignedLaneCount;
+
+        // ===== V426.02: Per-intersection UI state persistence =====
+        /// <summary>V426.02: Entity index for per-intersection UI state persistence</summary>
+        public int entityIndex;
+
+        /// <summary>V426.02: User's default chart smoothing preference from Settings</summary>
+        public bool chartSmoothedDefault;
+
+        /// <summary>V426.02: Session counter — increments on each game load, frontend uses to clear stale Map</summary>
+        public int sessionCounter;
+
+        /// <summary>V426.71: Custom intersection label (nickname) for display in panel header</summary>
+        public string intersectionLabel;
     }
 
     public static ItemRadio MainPanelItemPattern(string label, uint pattern, uint selectedPattern)

@@ -53,16 +53,42 @@ public class LocalisationUtils
         {
             m_Locale = m_DefaultLocale;
         }
-        string resourceName = "C2VM.TrafficToolEssentials.Resources.Localisations." + m_Locale + ".json";
+        // V423.01: en-US als Basis laden, dann locale-spezifische Werte darüberlegen.
+        // So sehen User mit unvollständigen Übersetzungen zumindest den englischen Text.
+        m_Dictionary = LoadDictionary(m_DefaultLocale);
+        if (m_Locale != m_DefaultLocale)
+        {
+            var localeOverlay = LoadDictionary(m_Locale);
+            foreach (var kvp in localeOverlay)
+            {
+                m_Dictionary[kvp.Key] = kvp.Value;
+            }
+        }
+    }
+
+    /// <summary>
+    /// V423.01: Lädt ein Lokalisierungs-Dictionary aus den eingebetteten Ressourcen.
+    /// </summary>
+    private static Dictionary<string, string> LoadDictionary(string locale)
+    {
+        string resourceName = "C2VM.TrafficToolEssentials.Resources.Localisations." + locale + ".json";
         using Stream stream = Assembly.GetExecutingAssembly().GetManifestResourceStream(resourceName);
         if (stream == null)
         {
             Mod.LogError($"{resourceName} does not exist.");
-            return;
+            return new Dictionary<string, string>();
         }
         using StreamReader reader = new StreamReader(stream, System.Text.Encoding.UTF8);
         string jsonString = reader.ReadToEnd();
-        m_Dictionary = JsonConvert.DeserializeObject<Dictionary<string, string>>(jsonString);
+        try
+        {
+            return JsonConvert.DeserializeObject<Dictionary<string, string>>(jsonString);
+        }
+        catch (System.Exception ex)
+        {
+            Mod.LogError($"[Localisation] Failed to parse {resourceName}: {ex.Message}");
+            return new Dictionary<string, string>();
+        }
     }
 
     public static string GetAutoLocale(string locale, string culture)
@@ -109,18 +135,20 @@ public class LocalisationUtils
         dictionary.Add(Mod.m_Settings.GetSettingsLocaleID(), "Traffic Tool Essentials");
         dictionary.Add(Mod.m_Settings.GetOptionTabLocaleID(Settings.kTabGeneral), this.GetString("General"));
         dictionary.Add(Mod.m_Settings.GetOptionTabLocaleID(Settings.kTabKeyBindings), this.GetString("KeyBindings"));
+        // V424: Neue Gruppenstruktur
         dictionary.Add(Mod.m_Settings.GetOptionGroupLocaleID(Settings.kGroupGeneral), this.GetString("General"));
-        dictionary.Add(Mod.m_Settings.GetOptionGroupLocaleID(Settings.kGroupLanguage), this.GetString("LocaleLabel"));
-        dictionary.Add(Mod.m_Settings.GetOptionGroupLocaleID(Settings.kGroupDefault), this.GetString("Default"));
-        dictionary.Add(Mod.m_Settings.GetOptionGroupLocaleID(Settings.kGroupVersion), this.GetString("Version"));
+        dictionary.Add(Mod.m_Settings.GetOptionGroupLocaleID(Settings.kGroupIntersectionDefaults), this.GetString("IntersectionDefaults"));
+        dictionary.Add(Mod.m_Settings.GetOptionGroupLocaleID(Settings.kGroupFeatures), this.GetString("Features"));
+        dictionary.Add(Mod.m_Settings.GetOptionGroupLocaleID(Settings.kGroupAdvanced), this.GetString("Advanced"));
+        dictionary.Add(Mod.m_Settings.GetOptionGroupLocaleID(Settings.kGroupAbout), this.GetString("About"));
         dictionary.Add(Mod.m_Settings.GetOptionGroupLocaleID(Settings.kGroupMainPanel), this.GetString("MainPanel"));
         dictionary.Add(Mod.m_Settings.GetOptionGroupLocaleID(Settings.kGroupKeyBindingReset), this.GetString("Reset"));
-        dictionary.Add(Mod.m_Settings.GetOptionGroupLocaleID(Settings.kGroupDepotZones), this.GetString("DepotZones"));
         dictionary.Add(Mod.m_Settings.GetOptionLabelLocaleID("m_LocaleOption"), this.GetString("LocaleLabel"));
         dictionary.Add(Mod.m_Settings.GetOptionLabelLocaleID("m_CompatibilityModeOption"), this.GetString("CompatibilityModeLabel"));
         dictionary.Add(Mod.m_Settings.GetOptionLabelLocaleID("m_DefaultSplitPhasing"), this.GetString("DefaultSplitPhasingLabel"));
         dictionary.Add(Mod.m_Settings.GetOptionLabelLocaleID("m_DefaultAlwaysGreenKerbsideTurn"), this.GetString("DefaultAlwaysGreenKerbsideTurnLabel"));
         dictionary.Add(Mod.m_Settings.GetOptionLabelLocaleID("m_DefaultExclusivePedestrian"), this.GetString("DefaultExclusivePedestrianLabel"));
+        dictionary.Add(Mod.m_Settings.GetOptionLabelLocaleID("m_ChartSmoothedDefault"), this.GetString("ChartSmoothedDefaultLabel"));
         dictionary.Add(Mod.m_Settings.GetOptionLabelLocaleID("m_DebugLogging"), this.GetString("DebugLoggingLabel"));
         dictionary.Add(Mod.m_Settings.GetOptionLabelLocaleID("m_DepotZonesEnabled"), this.GetString("DepotZonesEnabledLabel"));
         dictionary.Add(Mod.m_Settings.GetOptionLabelLocaleID("m_ForceNodeUpdate"), this.GetString("ForceAllNodesUpdateLabel"));
@@ -136,6 +164,7 @@ public class LocalisationUtils
         dictionary.Add(Mod.m_Settings.GetOptionDescLocaleID("m_DefaultSplitPhasing"), this.GetString("DefaultSplitPhasingDesc"));
         dictionary.Add(Mod.m_Settings.GetOptionDescLocaleID("m_DefaultAlwaysGreenKerbsideTurn"), this.GetString("DefaultAlwaysGreenKerbsideTurnDesc"));
         dictionary.Add(Mod.m_Settings.GetOptionDescLocaleID("m_DefaultExclusivePedestrian"), this.GetString("DefaultExclusivePedestrianDesc"));
+        dictionary.Add(Mod.m_Settings.GetOptionDescLocaleID("m_ChartSmoothedDefault"), this.GetString("ChartSmoothedDefaultDesc"));
         dictionary.Add(Mod.m_Settings.GetOptionDescLocaleID("m_DebugLogging"), this.GetString("DebugLoggingDesc"));
         dictionary.Add(Mod.m_Settings.GetOptionDescLocaleID("m_DepotZonesEnabled"), this.GetString("DepotZonesEnabledDesc"));
         dictionary.Add(Mod.m_Settings.GetOptionDescLocaleID("m_ForceNodeUpdate"), this.GetString("ForceAllNodesUpdateDesc"));

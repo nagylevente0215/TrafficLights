@@ -1,5 +1,8 @@
 ﻿export default {
   TrafficSignal: "Select Phase Mode",
+  TrafficSignGo: "Green (Go)",
+  TrafficSignStop: "Red (Stop)",
+  TrafficSignYield: "Yellow (Yield)",
   ModDefault: "Default",
   Vanilla: "Vanilla",
   VanillaTooltip: "Default game behavior. Opposing directions have green simultaneously.",
@@ -317,14 +320,21 @@
   OnApproachTooltip: "Vehicles on approach roads to this intersection",
   // V420.27.16: Traffic Panel missing keys
   CustomPhaseDesc: "Full manual control",
-  FlowHigh: "High Traffic",
-  FlowLow: "Low Traffic",
-  FlowMedium: "Normal Traffic",
+  FlowHigh: "High Flow",
+  FlowLow: "Low Flow",
+  FlowMedium: "Normal Flow",
   GreenWaveDisabledTooltip: "Only available with custom phases",
+  GreenWaveDisabledHint: "Enable \"Custom Phase\" first to use Green Wave.",
   LinkPhase: "Link Phase",
   UnlinkPhase: "Unlink Phase",
   LinkPhaseTooltip: "Links this phase with the next one. Both phases are treated as a group — if either has high priority, the system switches directly to it. (Legacy feature, only active in Standard mode)",
   UnlinkPhaseTooltip: "Removes the link to the next phase. Both phases will be scheduled independently by priority again. (Legacy feature, only active in Standard mode)",
+  PhaseTooltip: "Currently active phase number / total configured phases.",
+  PhasePriorityTooltip: "Highest signal priority waiting for this phase (0/100/104/110).",
+  PhaseLastRunTooltip: "Phase switches since this phase was last active.",
+  PhaseCarFlowTooltip: "Average traffic flow over the last 3 green cycles.",
+  PhaseWeightedWaitingTooltip: "Scheduling urgency for Standard mode phase selection.",
+  ChartToggleTooltip: "Toggle between raw and smoothed chart view.",
   LinkPhaseDisabled: "Phase linking not available",
   LinkPhaseDisabledTooltip: "This feature is only active in Standard mode (Priority). In Sequential mode, phases always run in order — linking would have no effect.",
   LanesShort: "Lanes",
@@ -693,10 +703,10 @@
   // V416.1: Individual traffic tab
   TRANSIT_Active: "Active",
   TRANSIT_Parked: "Parked",
-  TRANSIT_Bicycles: "Bicycles",
+  TRANSIT_Bicycles: "Bikes",
   TRANSIT_Import: "Import",
   TRANSIT_Export: "Export",
-  TRANSIT_Intern: "Internal",
+  TRANSIT_Intern: "Intern",
   TRANSIT_Now: "Now",
 
   // V418.2: Info Cards
@@ -722,6 +732,7 @@
   TRANSIT_OV_Intersections: "Intersections",
   TRANSIT_OV_GreenWave: "Green Wave",
   TRANSIT_OV_DepotZones: "Depot Zones",
+  TRANSIT_OV_ControlZones: "Control Zones",
 
   // V400.35: Depot Zones Panel
   DEPOT_ZONES_Title: "Depot Zones",
@@ -829,4 +840,37 @@
   GWP_InfoBannerDefault: "Hover over elements for descriptions.",
   GWP_Tab2Placeholder: "Groups management — coming in V420.75",
   GWP_Tab3Placeholder: "Live dashboard — coming in V420.75",
+  // V426.91 (C-9): Cycle-Diff warning in the Green Wave panel
+  GWP_CycleMismatchWarning: "Cycle-time mismatch in this group — for an optimal green wave all intersections should have similar cycle lengths.",
+
+  // V426.18: Chart toggle + Flow status tooltips
+  ChartSmooth: "SMOOTH",
+  ChartRaw: "RAW",
+  FlowLowTooltip: "Throughput and lane occupancy are below 40% — traffic is flowing freely at this intersection.",
+  FlowMediumTooltip: "Throughput or lane occupancy is between 40-70% — moderate load relative to this intersection's observed capacity.",
+  FlowHighTooltip: "Throughput or lane occupancy is above 70% — high load relative to this intersection's observed capacity.",
+  FlowDisabledTooltip: "Flow status requires custom phases. Switch to custom phase mode to enable traffic measurement.",
+
+  // V426.19: Intersection Overview
+  TRANSIT_Intersections: "Intersections",
+  IO_TotalIntersections: "Intersections",
+  IO_AverageVPH: "Avg Veh/h",
+  IO_WaitingVehicles: "Waiting Veh",
+  IO_VPH: "Veh/h",
+  IO_Phases: "Phases",
+  IO_Arms: "Arms",
+  IO_FlowStatus: "Flow",
+  IO_Trend: "Trend",
+  IO_PeakVPH: "Peak",
+  IO_NoIntersections: "No intersections with TTE configuration found.",
+  IO_ShowMore: "Show more",
+  IO_FlowHigh: "High",
+  IO_FlowMedium: "Normal",
+  IO_FlowLow: "Low",
+  IO_GWGroup: "Green Wave",
+  IO_GWOffset: "Offset",
+  IO_ChartHeader: "Veh/h (4h)",
+  IO_Now: "Now",
+  IO_NodeId: "Node ID",
+  IO_NamePlaceholder: "Name...",
 };

@@ -185,10 +185,13 @@ public partial struct NodeUtils
                 subLaneInfoList.Add(subLaneInfo);
             }
             
-            // V230: Fix memory leak for managed code!
-            // AsArray() only returns a reference - NativeList metadata (~24 bytes) is never freed!
-            // For managed code: Copy to new NativeArray and dispose NativeList
-            // For Burst jobs: Keep original behavior (Burst auto-disposes Allocator.Temp)
+            // V230 / V426.89 (E1-1): AsArray() liefert nur eine View (Allocator.None) → Dispose() darauf ist
+            // ein No-Op (gibt den NativeList-Buffer NICHT frei). BEIDE Pfade kopieren daher in ein
+            // allocator-eigenes NativeArray (das NodeUtils.Dispose korrekt freigibt) und disposen die innere
+            // NativeList sofort. Der frühere else-Zweig gab nur die View weiter und verließ sich auf den
+            // FALSCHEN Kommentar "Burst auto-disposes Allocator.Temp" — der Burst-Caller (Init) übergibt aber
+            // Allocator.TempJob (NICHT Temp; TempJob wird NICHT auto-rewound) → wachsender Native-Leak pro
+            // Edge/Node/Re-Init. TempJob-Dispose ist in Burst erlaubt (nur Allocator.Temp-Dispose crasht).
             if (copyAndDisposeSubLaneList)
             {
                 edgeInfo.m_SubLaneInfoList = new NativeArray<SubLaneInfo>(subLaneInfoList.AsArray(), allocator);
@@ -196,7 +199,8 @@ public partial struct NodeUtils
             }
             else
             {
-                edgeInfo.m_SubLaneInfoList = subLaneInfoList.AsArray();
+                edgeInfo.m_SubLaneInfoList = new NativeArray<SubLaneInfo>(subLaneInfoList.AsArray(), allocator);
+                subLaneInfoList.Dispose();
             }
             edgeInfoList.Add(edgeInfo);
             

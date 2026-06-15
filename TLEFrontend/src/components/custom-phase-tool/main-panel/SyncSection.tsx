@@ -136,12 +136,12 @@ const GreenButtonDisabled = styled.div`
   box-shadow: none;
 `;
 
+// V426.72: italic entfernt — präventiv für zukünftige Lokalisierung (aktuell hardcoded deutsch)
 const DisabledHint = styled.div`
   color: var(--textColorDim);
   font-size: 0.75em;
   text-align: center;
   padding: 0 8rem 8rem;
-  font-style: italic;
 `;
 
 // === PHASE MODE SECTION STYLES ===
@@ -207,12 +207,12 @@ const TooltipText = styled.div`
   font-size: 0.85em;
 `;
 
+// V426.72: italic entfernt — Cohtml rendert Non-Latin bei italic+klein als Tofu
 const GreenWaveForcedHint = styled.div`
   color: ${WERDER_GREEN};
   font-size: 0.7em;
   text-align: center;
   padding: 4rem 8rem;
-  font-style: italic;
 `;
 
 // V402.3.1 FE-C2: bindValue() auf Module-Ebene — verhindert Memory Leak durch neue Subscription pro Render
@@ -277,7 +277,7 @@ export default function SyncSection({ onOpenPanel, isPanelOpen = false }: SyncSe
           {getString(locale, "OpenGreenWavePanel") || "Gruene Welle oeffnen"}
         </GreenButtonDisabled>
         <DisabledHint>
-          Waehle zuerst "Eigene Phasen" um die Gruene Welle zu nutzen.
+          {getString(locale, "GreenWaveDisabledHint") || "Enable \"Custom Phase\" first to use Green Wave."}
         </DisabledHint>
       </Collapsible>
     );

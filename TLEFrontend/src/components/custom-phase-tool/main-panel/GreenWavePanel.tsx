@@ -134,6 +134,7 @@ interface SyncGroup {
   timeWindow2End?: number;
   timeWindow3Start?: number;
   timeWindow3End?: number;
+  hasWarning?: boolean;  // V426.91 (C-9): >10% Zyklus-Mismatch in dieser Gruppe (Backend HasCycleWarnings)
 }
 
 interface MainPanelData {
@@ -417,6 +418,31 @@ const S: Record<string, CSSProperties> = {
     fontSize: '12rem',
     lineHeight: 1.3,
     color: 'rgba(255, 255, 255, 0.85)',
+    flex: '1 1 0%',
+    minWidth: 0,
+  },
+
+  // --- WARNING BANNER (V426.91 C-9: Cycle-Diff) — Stil identisch zum Kreuzungsmenü-Banner ---
+  warningBanner: {
+    display: 'flex',
+    flexDirection: 'row',
+    alignItems: 'center',
+    padding: '8rem 12rem',
+    background: 'rgba(220, 160, 60, 0.1)',
+    borderBottom: '1rem solid rgba(220, 160, 60, 0.3)',
+    flexShrink: 0,
+  },
+  warningBannerIcon: {
+    width: '20rem',
+    height: '20rem',
+    marginRight: '10rem',
+    opacity: 0.7,
+    flexShrink: 0,
+  },
+  warningBannerText: {
+    fontSize: '12rem',
+    lineHeight: 1.3,
+    color: 'rgba(220, 160, 60, 0.9)',
     flex: '1 1 0%',
     minWidth: 0,
   },
@@ -1418,6 +1444,21 @@ export default function GreenWavePanel({ onClose }: GreenWavePanelProps) {
           {hoveredInfo || t("GWP_InfoBannerDefault", "Hover over elements for detailed descriptions.")}
         </div>
       </div>
+
+      {/* V426.91 (C-9): Cycle-Diff Warning Banner — nur wenn die aktive Gruppe (= Gruppe der
+          selektierten Kreuzung) einen >10% Zyklus-Mismatch hat. Backend: HasCycleWarnings. */}
+      {currentGroup?.hasWarning && (
+        <div style={S.warningBanner}>
+          <svg viewBox="0 0 24 24" fill="none" stroke="rgba(220, 160, 60, 0.9)" strokeWidth="2" style={S.warningBannerIcon}>
+            <circle cx="12" cy="12" r="10" />
+            <line x1="12" y1="8" x2="12" y2="13" />
+            <circle cx="12" cy="16" r="1" fill="rgba(220, 160, 60, 0.9)" />
+          </svg>
+          <div style={S.warningBannerText}>
+            {t("GWP_CycleMismatchWarning", "Cycle-time mismatch in this group — for an optimal green wave all intersections should have similar cycle lengths.")}
+          </div>
+        </div>
+      )}
 
       {/* Content */}
       <div style={S.content}>

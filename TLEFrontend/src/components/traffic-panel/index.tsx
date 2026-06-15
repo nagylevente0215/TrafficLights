@@ -12,9 +12,9 @@ import styled from 'styled-components';
 import { LocaleContext } from '@/context';
 import { getString } from '@/localisations';
 import { engineCall } from '@/engine';
-import { bindValue, useValue } from 'cs2/api';
+import { bindValue, useValue, trigger } from 'cs2/api';
 import Tooltip from '@/components/common/tooltip';
-import TooltipInfoIcon from '@/components/common/tooltip-info-icon';
+
 import Info from '@/components/common/icons/info';
 import Signpost from '@/components/common/icons/signpost';
 import SignIntersection from '@/components/common/icons/sign-intersection';
@@ -29,6 +29,10 @@ import LinkVariant from '@/components/common/icons/link-variant';
 import LinkVariantOff from '@/components/common/icons/link-variant-off';
 // V420.33: Separates Timer-Binding (1x/Sek) — unabhängig vom langsamen Stats-Binding
 const phaseTimer$ = bindValue<string>("C2VM.TLE", "GetPhaseTimer", "{}");
+
+// V426.02: Per-intersection chart smoothing preference (session-persistent)
+const perIntersectionSmoothing = new Map<number, boolean>();
+let lastSessionCounter = -1;
 
 // V420.33: Timer-Daten Interface
 interface PhaseTimerData {
@@ -957,6 +961,66 @@ const SparklineLabels = styled.div`
   margin-left: 36rem;
 `;
 
+// V426.12: Switch Toggle für Chart-Glättung (Pattern: ToolToggle aus transit-operations)
+const ChartToggleWrapper = styled.div`
+  display: flex;
+  align-items: center;
+  cursor: pointer;
+`;
+
+// Label-Box: gleiche Höhe wie Track (18rem), gleiche Breite für beide
+// V426.72: text-transform entfernt, overflow-Schutz, dynamische Schriftgröße per inline-style.
+const ChartToggleOption = styled.div<{ $active: boolean }>`
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  height: 18rem;
+  width: 60rem;
+  font-size: 8rem;
+  font-weight: 600;
+  letter-spacing: 0.3rem;
+  overflow: hidden;
+  white-space: nowrap;
+  color: ${p => p.$active ? 'rgba(255, 255, 255, 0.95)' : 'rgba(255, 255, 255, 0.35)'};
+  background: ${p => p.$active ? 'rgba(30, 144, 83, 0.4)' : 'rgba(255, 255, 255, 0.05)'};
+  border: 1rem solid ${p => p.$active ? 'rgba(30, 144, 83, 0.6)' : 'rgba(255, 255, 255, 0.08)'};
+  transition: background 0.2s, border-color 0.2s, color 0.2s;
+`;
+
+// V426.72: Dynamische Toggle-Schriftgröße (gleiche Funktion wie IO Tab)
+const getToggleFontSize = (text: string): string | undefined => {
+  const len = text.length;
+  if (len <= 8) return undefined;
+  if (len <= 10) return '7rem';
+  return '6rem';
+};
+
+const ChartToggleTrack = styled.div<{ $active: boolean }>`
+  position: relative;
+  width: 32rem;
+  height: 18rem;
+  margin-left: 6rem;
+  background: ${p => p.$active ? 'rgba(30, 144, 83, 0.6)' : 'rgba(0, 0, 0, 0.3)'};
+  border: 1rem solid ${p => p.$active ? 'rgba(30, 144, 83, 0.8)' : 'rgba(255, 255, 255, 0.15)'};
+  flex-shrink: 0;
+  transition: background 0.2s, border-color 0.2s;
+`;
+
+const ChartToggleKnob = styled.div<{ $active: boolean }>`
+  position: absolute;
+  top: 2rem;
+  left: ${p => p.$active ? '16rem' : '2rem'};
+  width: 12rem;
+  height: 12rem;
+  background: ${p => p.$active ? '#ffffff' : 'rgba(255, 255, 255, 0.8)'};
+  transition: left 0.2s, background 0.2s;
+`;
+
+// V426.13: Savitzky-Golay Filter (Fenster=5, Polynom-Ordnung=2)
+// Industriestandard für Peak-bewahrende Glättung (TradingView, Signal-Processing)
+// Koeffizienten: [-3, 12, 17, 12, -3] / 35 — fest, kein Tuning nötig
+// Reduziert Rauschen/Zacken, bewahrt aber Peaks (~3% Verlust statt ~38% bei Moving Avg)
+// Array-Länge bleibt identisch (48 Punkte, Chart X-Positionierung unverändert)
 // V420.16: SVG Sparkline Component
 interface SparklineProps {
   data: number[];
@@ -965,9 +1029,10 @@ interface SparklineProps {
   height?: number;
   maxValue?: number;
   liveValue?: number;  // V420.35: Aktueller Wert für Live-Dot
+  smoothed?: boolean; // V426.16: Wenn true, verbinde nur jeden 4. Punkt (MAX-Window)
 }
 
-const Sparkline: React.FC<SparklineProps> = ({ data, color, gradientId, height = 64, maxValue, liveValue }) => {
+const Sparkline: React.FC<SparklineProps> = ({ data, color, gradientId, height = 64, maxValue, liveValue, smoothed }) => {
   // V420.31: Feste 48 Slots für 24h (alle 30 Spielminuten ein Sample)
   const TOTAL_SLOTS = 48;
   const safeData = data.length > 0 ? data : [0];
@@ -978,13 +1043,32 @@ const Sparkline: React.FC<SparklineProps> = ({ data, color, gradientId, height =
   const padX = 2;
   const padY = 2;
 
-  const points = safeData.map((val, i) => {
-    // V420.31: X-Position basierend auf absolutem Slot (0-47), nicht relativem Index
+  // V426.16: Smooth-Modus verbindet nur jeden 4. Punkt (MAX-Window)
+  // Peaks bleiben 1:1 erhalten — kein mathematischer Verlust!
+  const step = smoothed ? 4 : 1;
+  const points: string[] = [];
+  for (let i = 0; i < safeData.length; i += step) {
+    // MAX aus dem Fenster → bewahrt Peaks perfekt
+    let maxVal = safeData[i];
+    if (step > 1) {
+      const windowEnd = Math.min(i + step, safeData.length);
+      for (let j = i + 1; j < windowEnd; j++) {
+        if (safeData[j] > maxVal) maxVal = safeData[j];
+      }
+    }
     const slot = dataStartSlot + i;
     const x = (slot / (TOTAL_SLOTS - 1)) * (width - padX * 2) + padX;
-    const y = height - padY - (val / max) * (height - padY * 2);
-    return `${x},${y}`;
-  });
+    const y = height - padY - (maxVal / max) * (height - padY * 2);
+    points.push(`${x},${y}`);
+  }
+  // Letzten Datenpunkt immer einschließen (aktuellster Wert)
+  if (step > 1 && safeData.length > 0 && (safeData.length - 1) % step !== 0) {
+    const lastIdx = safeData.length - 1;
+    const lastSlot = dataStartSlot + lastIdx;
+    const lastX = (lastSlot / (TOTAL_SLOTS - 1)) * (width - padX * 2) + padX;
+    const lastY = height - padY - (safeData[lastIdx] / max) * (height - padY * 2);
+    points.push(`${lastX},${lastY}`);
+  }
 
   const linePath = `M${points.join(' L')}`;
   // V420.31: Area-Fill nur ab erstem Datenpunkt (nicht von ganz links)
@@ -998,12 +1082,30 @@ const Sparkline: React.FC<SparklineProps> = ({ data, color, gradientId, height =
     ? height - padY - (Math.min(liveValue, max) / max) * (height - padY * 2)
     : height / 2;
 
+  // V426.24: Chart Grid — 6h Hauptlinien + 3h Sublinien + Rahmen
+  const slotToX = (slot: number) => (slot / (TOTAL_SLOTS - 1)) * (width - padX * 2) + padX;
   const gridLines: React.ReactNode[] = [];
-  gridLines.push(<line key="v1" x1={width / 3} y1={0} x2={width / 3} y2={height} stroke="rgba(255,255,255,0.08)" strokeWidth={0.5}/>);
-  gridLines.push(<line key="v2" x1={(width * 2) / 3} y1={0} x2={(width * 2) / 3} y2={height} stroke="rgba(255,255,255,0.08)" strokeWidth={0.5}/>);
-  gridLines.push(<line key="h1" x1={0} y1={height / 2} x2={width} y2={height / 2} stroke="rgba(255,255,255,0.08)" strokeWidth={0.5}/>);
-  gridLines.push(<line key="yAxis" x1={0} y1={0} x2={0} y2={height} stroke="rgba(255,255,255,0.2)" strokeWidth={1}/>);
-  gridLines.push(<line key="xAxis" x1={0} y1={height} x2={width} y2={height} stroke="rgba(255,255,255,0.2)" strokeWidth={1}/>);
+
+  // Rahmen um den Chart-Bereich (ersetzt separate Achsenlinien)
+  gridLines.push(<rect key="frame" x={padX} y={padY} width={width - padX * 2} height={height - padY * 2}
+    fill="none" stroke="rgba(255,255,255,0.10)" strokeWidth={0.5} />);
+
+  // Vertikale Linien: 6h-Hauptmarker (kräftiger) + 3h-Submarker (subtiler)
+  [6, 12, 18, 24, 30, 36, 42].forEach((slot, i) => {
+    const gx = slotToX(slot);
+    const isMajor = slot % 12 === 0; // 12, 24, 36 = 6h-Marker
+    gridLines.push(<line key={`v${i}`} x1={gx} y1={padY} x2={gx} y2={height - padY}
+      stroke={isMajor ? 'rgba(255,255,255,0.08)' : 'rgba(255,255,255,0.04)'}
+      strokeWidth={0.5} />);
+  });
+
+  // Horizontale Hilfslinien bei 25%, 50%, 75%
+  [0.25, 0.5, 0.75].forEach((frac, i) => {
+    const gy = padY + frac * (height - padY * 2);
+    gridLines.push(<line key={`h${i}`} x1={padX} y1={gy} x2={width - padX} y2={gy}
+      stroke={frac === 0.5 ? 'rgba(255,255,255,0.08)' : 'rgba(255,255,255,0.04)'}
+      strokeWidth={0.5} />);
+  });
 
   return (
     <svg viewBox={`0 0 ${width} ${height}`} style={{ width: '100%', height: `${height}rem` }}>
@@ -1016,11 +1118,11 @@ const Sparkline: React.FC<SparklineProps> = ({ data, color, gradientId, height =
       {gridLines}
       <path d={areaPath} fill={`url(#${gradientId})`}/>
       <path d={linePath} fill="none" stroke={color} strokeWidth={1.5}/>
-      {/* V420.35: Live-Dot */}
+      {/* V426: Live indicator (square — Cohtml distorts circles with preserveAspectRatio="none") */}
       {hasData && liveValue !== undefined && (
         <>
-          <circle cx={dotX} cy={dotY} r={5} fill={WERDER_GREEN_GLOW} />
-          <circle cx={dotX} cy={dotY} r={3} fill={color} />
+          <rect x={dotX - 4} y={dotY - 4} width={8} height={8} fill={WERDER_GREEN_GLOW} />
+          <rect x={dotX - 3} y={dotY - 3} width={6} height={6} fill={color} />
         </>
       )}
     </svg>
@@ -1033,6 +1135,15 @@ const Sparkline: React.FC<SparklineProps> = ({ data, color, gradientId, height =
 
 const m = (...styles: (CSSProperties | false | undefined)[]): CSSProperties =>
   Object.assign({}, ...styles.filter(Boolean));
+
+// V426.79b: Sanfte Schriftreduktion für lange Titel (ru: 21 Zeichen → 10rem statt 13rem)
+const getHeaderTitleFontSize = (text: string): string => {
+  const len = text.length;
+  if (len > 20) return '10rem';  // ru-RU "Управление светофором" (21)
+  if (len > 18) return '11rem';  // pt-BR "Controle de tráfego" (19)
+  if (len > 15) return '12rem';  // nl/pl/es/fr/it (16-18)
+  return '13rem';                 // de/en/CJK (≤15)
+};
 
 const S: Record<string, CSSProperties> = {
   // --- PANEL SHELL ---
@@ -1084,6 +1195,8 @@ const S: Record<string, CSSProperties> = {
     color: WERDER_GREEN_LIGHT,
     letterSpacing: '0.5rem',
     textTransform: 'uppercase',
+    overflow: 'hidden',
+    whiteSpace: 'nowrap' as const,
   },
 
   // --- TAB BAR ---
@@ -1454,7 +1567,7 @@ const S: Record<string, CSSProperties> = {
 // =============================================================================
 
 const TTEIcon = () => (
-  <svg width="32" height="32" viewBox="0 0 100 100" fill="none">
+  <svg width="36" height="36" viewBox="0 0 100 100" fill="none">
     <circle cx="50" cy="50" r="44" fill="none" stroke="rgba(255,255,255,0.3)" strokeWidth="1.5"/>
     <line x1="50" y1="6" x2="50" y2="12" stroke="rgba(255,255,255,0.5)" strokeWidth="2"/>
     <line x1="94" y1="50" x2="88" y2="50" stroke="rgba(255,255,255,0.5)" strokeWidth="2"/>
@@ -1585,9 +1698,19 @@ function getOptionShortLabel(label: string, getStr: (l: string, k: string) => st
 
 function getFlowLabel(status: string, t: (k: string, f?: string) => string): string {
   switch (status) {
-    case 'high': return t('FlowHigh', 'High Traffic');
-    case 'medium': return t('FlowMedium', 'Normal Traffic');
-    default: return t('FlowLow', 'Low Traffic');
+    case 'high': return t('FlowHigh', 'High Flow');
+    case 'medium': return t('FlowMedium', 'Normal Flow');
+    default: return t('FlowLow', 'Low Flow');
+  }
+}
+
+// V426.04: Flow status tooltip — explains what the indicator means (relative per intersection)
+function getFlowTooltip(status: string, t: (k: string, f?: string) => string): string {
+  switch (status) {
+    case 'high': return t('FlowHighTooltip', 'Throughput or lane occupancy is above 70% — high load relative to this intersection\'s observed capacity.');
+    case 'medium': return t('FlowMediumTooltip', 'Throughput or lane occupancy is between 40-70% — moderate load relative to this intersection\'s observed capacity.');
+    case 'disabled': return t('FlowDisabledTooltip', 'Flow status requires custom phases. Switch to custom phase mode to enable traffic measurement.');
+    default: return t('FlowLowTooltip', 'Throughput and lane occupancy are below 40% — traffic is flowing freely at this intersection.');
   }
 }
 
@@ -1603,13 +1726,14 @@ function computePeakHour(historyData: number[], currentGameTime: number): string
   if (!historyData || historyData.length === 0) return '--:--';
   const maxVal = Math.max(...historyData);
   if (maxVal <= 0) return '--:--';
-  const peakIndex = historyData.indexOf(maxVal);
-  const SAMPLE_INTERVAL = 30 / 1440;
-  const samplesFromNow = historyData.length - 1 - peakIndex;
-  let peakTime = currentGameTime - (samplesFromNow * SAMPLE_INTERVAL);
-  while (peakTime < 0) peakTime += 1;
-  while (peakTime >= 1) peakTime -= 1;
-  const totalMinutes = Math.round(peakTime * 24 * 60);
+  // V426.62: lastIndexOf → neuester Peak-Zeitpunkt bei Duplikaten → stabil bei Ring-Rotation
+  const peakIndex = historyData.lastIndexOf(maxVal);
+  // V426.62: Slot-basiert statt float-Arithmetik → kein Drift durch currentGameTime
+  // nowSlot (floor) ändert sich nur alle 30 Spielminuten → Peak-Zeit absolut stabil
+  const slotsFromEnd = historyData.length - 1 - peakIndex;
+  const nowSlot = Math.floor(currentGameTime * 48); // 48 Slots/Tag (24h / 30min)
+  const peakSlot = ((nowSlot - slotsFromEnd) % 48 + 48) % 48; // Wrap auf 0-47
+  const totalMinutes = peakSlot * 30;
   const hours = Math.floor(totalMinutes / 60) % 24;
   const minutes = totalMinutes % 60;
   return `${hours.toString().padStart(2, '0')}:${minutes.toString().padStart(2, '0')}`;
@@ -1795,8 +1919,11 @@ function PhaseSlider({ index, label, value, min, max, step, keyName, suffix = ''
   return (
     <PhaseSliderRow style={disabledStyle}>
       <PhaseSliderHeader>
-        <PhaseSliderLabelRow>
-          {tooltipContent && <TooltipInfoIcon tooltip={tooltipContent} inline={true} style={{ marginRight: '4rem' }} onHoverStart={onInfoHover} onHoverEnd={onInfoLeave} />}
+        <PhaseSliderLabelRow
+          onMouseEnter={() => tooltipContent && onInfoHover?.(tooltipContent)}
+          onMouseLeave={() => onInfoLeave?.()}
+          style={tooltipContent ? { cursor: 'help' } : undefined}
+        >
           <PhaseSliderLabel>{t(label, label)}</PhaseSliderLabel>
         </PhaseSliderLabelRow>
         {/* V421.04: Klickbarer Wert oder Input-Feld */}
@@ -1832,9 +1959,11 @@ export default function TrafficPanel({ items, onOpenGreenWave }: TrafficPanelPro
 
   const [activeTab, setActiveTab] = useState<'settings' | 'statistics' | 'phases'>('settings');
   const [, setRefreshTick] = useState(0);
+  const [, setSmoothingTick] = useState(0);  // V426.02: Force re-render on chart toggle
+  const toggleCooldownRef = useRef(false);  // V426.01: 300ms Debounce
 
   useEffect(() => {
-    const interval = setInterval(() => setRefreshTick(tk => tk + 1), 2000);
+    const interval = setInterval(() => setRefreshTick(tk => tk + 1), 2500);
     return () => clearInterval(interval);
   }, []);
 
@@ -1847,6 +1976,30 @@ export default function TrafficPanel({ items, onOpenGreenWave }: TrafficPanelPro
     try { return JSON.parse(timerJson); }
     catch { return { phaseTimer: 0, currentPhaseIndex: -1, phaseCount: 0, phaseTimers: null }; }
   }, [timerJson]);
+
+  // V426.02: Per-intersection smoothing with Settings default + session guard
+  const chartSmoothedDefault = trafficSummary?.chartSmoothedDefault ?? true;
+  const entityIndex = trafficSummary?.entityIndex ?? -1;
+  const sessionCounter = trafficSummary?.sessionCounter ?? 0;
+
+  // Clear stale Map on game reload (session counter changes on every load)
+  if (sessionCounter !== lastSessionCounter) {
+    perIntersectionSmoothing.clear();
+    lastSessionCounter = sessionCounter;
+  }
+
+  const savedSmoothing = entityIndex >= 0 ? perIntersectionSmoothing.get(entityIndex) : undefined;
+  const effectiveSmoothed = savedSmoothing ?? chartSmoothedDefault;
+
+  // V426.02: Toggle saves to per-intersection Map
+  const handleChartToggle = useCallback(() => {
+    if (toggleCooldownRef.current || entityIndex < 0) return;
+    toggleCooldownRef.current = true;
+    const newValue = !effectiveSmoothed;
+    perIntersectionSmoothing.set(entityIndex, newValue);
+    setSmoothingTick(tick => tick + 1); // Trigger re-render
+    setTimeout(() => { toggleCooldownRef.current = false; }, 300);
+  }, [entityIndex, effectiveSmoothed]);
 
   const checkboxItems = items.filter(i => i.itemType === 'checkbox') as MainPanelItemCheckbox[];
   const greenWaveBtn = items.find(i => i.itemType === 'button' && (i as MainPanelItemButton).label === 'GreenWaveButton') as MainPanelItemButton | undefined;
@@ -1861,11 +2014,31 @@ export default function TrafficPanel({ items, onOpenGreenWave }: TrafficPanelPro
   const vph = trafficSummary?.vehiclesPerHour ?? 0;
   const vphRounded = Math.round(vph / 10) * 10;
   const vphDisplay = (!isCustomPhase || !trafficSummary?.hasFlowData) ? `~${vphRounded}` : `${vphRounded}`;
-  const flowStatus = isCustomPhase ? (trafficSummary?.flowStatus ?? 'low') : 'disabled';
   const historyData = trafficSummary?.historyData ?? [];
-  const maxVPH = historyData.length > 0 ? Math.max(...historyData) : 0;
-  const currentVPH = trafficSummary?.currentVPH ?? 0;  // V420.35: Live-Wert für Dot
+  // V426.22: maxVPH inkludiert currentVPH (ÖPNV-Pattern — Y-Achse wächst dynamisch)
+  // HINWEIS: trafficSummary?.currentVPH statt currentVPH Variable, da currentVPH
+  // erst nach dem throttledRef Block deklariert wird (Zeile ~2029)
+  const maxVPH = historyData.length > 0
+    ? Math.max(...historyData, trafficSummary?.currentVPH ?? 0)
+    : Math.max(trafficSummary?.currentVPH ?? 0, 1);
   const peakHourLabel = computePeakHour(historyData, trafficSummary?.currentGameTime ?? 0);
+  // V426.16: Smoothing jetzt im Chart-Rendering (step=4), nicht in Daten
+  // displayHistoryData und displayMaxVPH sind identisch mit den Rohwerten
+  const displayHistoryData = historyData;
+  // V426.62: Stepping → Y-Achse springt nur an breiten Schwellen → kein "Atmen"
+  // Steps breiter als IntersectionChart: VPH schwankt stärker → braucht mehr Puffer
+  let displayMaxVPH: number;
+  if (maxVPH <= 200) {
+    displayMaxVPH = Math.ceil(maxVPH / 25) * 25 || 25;
+  } else if (maxVPH <= 1000) {
+    displayMaxVPH = Math.ceil(maxVPH / 100) * 100 || 100;
+  } else if (maxVPH <= 5000) {
+    displayMaxVPH = Math.ceil(maxVPH / 250) * 250 || 250;
+  } else if (maxVPH <= 20000) {
+    displayMaxVPH = Math.ceil(maxVPH / 1000) * 1000 || 1000;
+  } else {
+    displayMaxVPH = Math.ceil(maxVPH / 2000) * 2000 || 2000;
+  }
   // V420.15: Current phase stats
   const currentPhaseIndex = trafficSummary?.currentPhaseIndex ?? -1;
   const phaseCount = trafficSummary?.phaseCount ?? 0;
@@ -1874,11 +2047,49 @@ export default function TrafficPanel({ items, onOpenGreenWave }: TrafficPanelPro
   const phaseTargetDuration = trafficSummary?.phaseTargetDuration ?? 0;
   const phaseMinDuration = trafficSummary?.phaseMinDuration ?? 0;
   const phaseMaxDuration = trafficSummary?.phaseMaxDuration ?? 0;
-  const phasePriority = trafficSummary?.phasePriority ?? 0;
-  const phaseTurnsSinceLastRun = trafficSummary?.phaseTurnsSinceLastRun ?? 0;
-  const phaseCarFlow = trafficSummary?.phaseCarFlow ?? 0;
-  const phaseWeightedWaiting = trafficSummary?.phaseWeightedWaiting ?? 0;
   const hasPhaseData = isCustomPhase && currentPhaseIndex >= 0;
+
+  // V426.17: Stats-Throttle — nur alle 2.5s aktualisieren (visuelles Flackern vermeiden)
+  // Timer (phaseTimer) und Phase-Zähler bleiben LIVE
+  const throttledRef = useRef<{
+    currentVPH: number;
+    flowStatus: string;
+    phasePriority: number;
+    phaseTurnsSinceLastRun: number;
+    phaseCarFlow: number;
+    phaseWeightedWaiting: number;
+    waitingVehicles: number;
+    occupiedLanes: number;
+    incomingLanes: number;
+    ts: number; // Timestamp
+  } | null>(null);
+
+  {
+    const now = Date.now();
+    if (!throttledRef.current || now - throttledRef.current.ts >= 2500) {
+      throttledRef.current = {
+        currentVPH: trafficSummary?.currentVPH ?? 0,
+        flowStatus: isCustomPhase ? (trafficSummary?.flowStatus ?? 'low') : 'disabled',
+        phasePriority: trafficSummary?.phasePriority ?? 0,
+        phaseTurnsSinceLastRun: trafficSummary?.phaseTurnsSinceLastRun ?? 0,
+        phaseCarFlow: trafficSummary?.phaseCarFlow ?? 0,
+        phaseWeightedWaiting: trafficSummary?.phaseWeightedWaiting ?? 0,
+        waitingVehicles: trafficSummary?.waitingVehicles ?? 0,
+        occupiedLanes: trafficSummary?.occupiedLanes ?? 0,
+        incomingLanes: trafficSummary?.incomingLanes ?? 0,
+        ts: now,
+      };
+    }
+  }
+  const ts = throttledRef.current!;
+
+  // V426.17: Throttled stat values (aktualisieren alle 2.5s)
+  const currentVPH = ts.currentVPH;
+  const flowStatus = ts.flowStatus;
+  const phasePriority = ts.phasePriority;
+  const phaseTurnsSinceLastRun = ts.phaseTurnsSinceLastRun;
+  const phaseCarFlow = ts.phaseCarFlow;
+  const phaseWeightedWaiting = ts.phaseWeightedWaiting;
 
   // V420.19: Phase editor data
   const customPhases = trafficSummary?.customPhases ?? [];
@@ -1902,6 +2113,49 @@ export default function TrafficPanel({ items, onOpenGreenWave }: TrafficPanelPro
   const [showBulkDeleteConfirm, setShowBulkDeleteConfirm] = useState(false);
   // V420.66: InfoBanner State
   const [hoveredInfo, setHoveredInfo] = useState<string | null>(null);
+
+  // V426.81: Name-Editing im Header (Pattern: IO-Tab NicknameInput)
+  const [editingHeaderName, setEditingHeaderName] = useState(false);
+  const [editHeaderNameValue, setEditHeaderNameValue] = useState('');
+  const headerNameInputRef = useRef<HTMLInputElement>(null);
+
+  // V426.81: Auto-focus (autoFocus ist in Cohtml nicht zuverlässig — V400.85)
+  useEffect(() => {
+    if (editingHeaderName && headerNameInputRef.current) {
+      headerNameInputRef.current.focus();
+      headerNameInputRef.current.select();
+    }
+  }, [editingHeaderName]);
+
+  // V426.81b: Reset editing wenn User eine andere Kreuzung anklickt
+  // TrafficPanel hat kein key= Prop → bleibt gemountet → State muss manuell resettet werden
+  useEffect(() => {
+    setEditingHeaderName(false);
+  }, [entityIndex]);
+
+  const startHeaderNameEdit = useCallback(() => {
+    if (!trafficSummary || entityIndex < 0) return;
+    setEditingHeaderName(true);
+    setEditHeaderNameValue(trafficSummary.intersectionLabel || '');
+  }, [trafficSummary, entityIndex]);
+
+  const saveHeaderNameEdit = useCallback(() => {
+    if (!editingHeaderName || entityIndex < 0) return;
+    const trimmed = editHeaderNameValue.trim().substring(0, 20);
+    trigger("C2VM.TLE", "SetIntersectionLabel", `${entityIndex}|${trimmed}`);
+    setEditingHeaderName(false);
+  }, [editingHeaderName, editHeaderNameValue, entityIndex]);
+
+  const cancelHeaderNameEdit = useCallback(() => {
+    setEditingHeaderName(false);
+    setEditHeaderNameValue('');
+  }, []);
+
+  const handleHeaderNameKeyDown = useCallback((e: any) => {
+    e.stopPropagation();
+    if (e.key === 'Enter') saveHeaderNameEdit();
+    else if (e.key === 'Escape') cancelHeaderNameEdit();
+  }, [saveHeaderNameEdit, cancelHeaderNameEdit]);
   const handleInfoHover = (text: string) => setHoveredInfo(text);
   const handleInfoLeave = () => setHoveredInfo(null);
   const clipboardCount = useValue(clipboardCount$) ?? 0;
@@ -2083,8 +2337,84 @@ export default function TrafficPanel({ items, onOpenGreenWave }: TrafficPanelPro
         <div style={S.header}>
           <div style={S.headerLeft}>
             <div style={S.headerIconBox}><TTEIcon /></div>
-            <div style={S.headerTitle}>{t('TrafficControl', 'Traffic Control')}</div>
+            <div style={{...S.headerTitle, fontSize: getHeaderTitleFontSize(t('TrafficControl', 'Traffic Control'))}}>{t('TrafficControl', 'Traffic Control')}</div>
           </div>
+          {/* V426.71: ID + Name Badges im Header (rechts neben Titel, vor Close) */}
+          {trafficSummary && (() => {
+            const idText = `#${trafficSummary.entityIndex}`;
+            const nameText = trafficSummary.intersectionLabel || t('IO_NamePlaceholder', 'Name...');
+            const hasName = !!trafficSummary.intersectionLabel;
+            const badgeFontSize = (text: string) => text.length > 12 ? '7rem' : text.length > 8 ? '8rem' : '9rem';
+            return (
+              <div style={{
+                display: 'flex',
+                flexDirection: 'row' as const,
+                alignItems: 'center',
+                flexShrink: 0,
+                marginRight: '4rem', // V426.79: Abstand zum Close-Button halbiert (war 8rem)
+              }}>
+                <div style={{
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'center',
+                  width: '80rem', // V426.80: zurück auf Original (gleich groß wie Name Badge)
+                  height: '20rem',
+                  fontSize: badgeFontSize(idText),
+                  fontWeight: 600,
+                  letterSpacing: '0.3rem',
+                  color: 'rgba(255, 255, 255, 0.95)',
+                  background: 'rgba(30, 144, 83, 0.5)',
+                  border: '1rem solid rgba(30, 144, 83, 0.7)',
+                  overflow: 'hidden',
+                }}>
+                  {idText}
+                </div>
+                <div style={{
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'flex-start',
+                  paddingLeft: '6rem',
+                  paddingRight: '6rem',
+                  width: '80rem',
+                  height: '20rem',
+                  fontSize: editingHeaderName ? '8rem' : badgeFontSize(nameText),
+                  fontWeight: 600,
+                  letterSpacing: '0.3rem',
+                  color: hasName ? 'rgba(255, 255, 255, 0.85)' : 'rgba(255, 255, 255, 0.25)',
+                  background: editingHeaderName ? 'rgba(0, 0, 0, 0.4)' : 'rgba(255, 255, 255, 0.06)',
+                  border: editingHeaderName ? '1rem solid rgba(50, 180, 110, 0.7)' : '1rem solid rgba(255, 255, 255, 0.10)',
+                  overflow: 'hidden',
+                  whiteSpace: 'nowrap' as const,
+                  textOverflow: 'ellipsis',
+                  cursor: editingHeaderName ? 'text' : 'pointer',
+                }}
+                  onMouseEnter={() => { if (!editingHeaderName && hasName) setHoveredInfo(trafficSummary.intersectionLabel ?? null); }}
+                  onMouseLeave={() => setHoveredInfo(null)}
+                  onClick={(e: any) => { e.stopPropagation(); if (!editingHeaderName) startHeaderNameEdit(); }}
+                >
+                  {editingHeaderName ? (
+                    <input style={{
+                      width: '100%',
+                      height: '100%',
+                      background: 'transparent',
+                      border: 'none',
+                      outline: 'none',
+                      color: 'rgba(255, 255, 255, 0.9)',
+                      fontSize: '8rem',
+                      fontWeight: 600,
+                      padding: 0,
+                    }}
+                      value={editHeaderNameValue}
+                      onChange={(e: any) => setEditHeaderNameValue(e.target.value.replace(/[\x00-\x1f\x7f]/g, '').substring(0, 20))}
+                      onKeyDown={handleHeaderNameKeyDown}
+                      onBlur={saveHeaderNameEdit}
+                      ref={headerNameInputRef}
+                    />
+                  ) : nameText}
+                </div>
+              </div>
+            );
+          })()}
           <CloseButton onClick={handleClose}><CloseIcon /></CloseButton>
         </div>
 
@@ -2174,9 +2504,10 @@ export default function TrafficPanel({ items, onOpenGreenWave }: TrafficPanelPro
                           key={opt.value}
                           $isActive={selectedPattern === opt.value}
                           onClick={() => handlePatternSelect(opt.value)}
+                          onMouseEnter={() => tooltipText && handleInfoHover(tooltipText)}
+                          onMouseLeave={handleInfoLeave}
                           style={{ flex: '1 1 0%', minWidth: 0 }}
                         >
-                          {tooltipText && <TooltipInfoIcon tooltip={tooltipText} onHoverStart={handleInfoHover} onHoverEnd={handleInfoLeave} />}
                           <span style={m(S.patternLabel, { fontSize }, selectedPattern === opt.value && S.patternLabelActive)}>
                             {labelText}
                           </span>
@@ -2228,9 +2559,10 @@ export default function TrafficPanel({ items, onOpenGreenWave }: TrafficPanelPro
                       <PatternTile
                         $isActive={!useSequentialPhases}
                         onClick={() => !isGreenWaveForced && handlePhaseModeChange(false)}
+                        onMouseEnter={() => handleInfoHover(t('LegacyModeTooltip', 'Phases switch based on priority - waiting vehicles and pedestrians determine the next phase.'))}
+                        onMouseLeave={handleInfoLeave}
                         style={m({ flex: '1 1 0%', minWidth: 0 }, isGreenWaveForced && { opacity: 0.5, cursor: 'not-allowed' })}
                       >
-                        <TooltipInfoIcon tooltip={t('LegacyModeTooltip', 'Phases switch based on priority - waiting vehicles and pedestrians determine the next phase.')} onHoverStart={handleInfoHover} onHoverEnd={handleInfoLeave} />
                         <span style={m(S.patternLabel, !useSequentialPhases && S.patternLabelActive)}>
                           {t('PhaseModeStandard', 'Standard')}
                         </span>
@@ -2239,9 +2571,10 @@ export default function TrafficPanel({ items, onOpenGreenWave }: TrafficPanelPro
                       <PatternTile
                         $isActive={useSequentialPhases}
                         onClick={() => !isGreenWaveForced && handlePhaseModeChange(true)}
+                        onMouseEnter={() => handleInfoHover(t('SequentialModeTooltip', 'Phases run in order: 1 > 2 > 3 > 4 > 1... Required for Green Wave.'))}
+                        onMouseLeave={handleInfoLeave}
                         style={m({ flex: '1 1 0%', minWidth: 0 }, isGreenWaveForced && { opacity: 0.5, cursor: 'not-allowed' })}
                       >
-                        <TooltipInfoIcon tooltip={t('SequentialModeTooltip', 'Phases run in order: 1 > 2 > 3 > 4 > 1... Required for Green Wave.')} onHoverStart={handleInfoHover} onHoverEnd={handleInfoLeave} />
                         <span style={m(S.patternLabel, useSequentialPhases && S.patternLabelActive)}>
                           {t('PhaseModeSequential', 'Sequential')}
                         </span>
@@ -2284,8 +2617,9 @@ export default function TrafficPanel({ items, onOpenGreenWave }: TrafficPanelPro
                             key={idx}
                             $isActive={item.isChecked}
                             onClick={() => handleOptionToggle(item)}
+                            onMouseEnter={() => handleInfoHover(t(item.label))}
+                            onMouseLeave={handleInfoLeave}
                           >
-                            <TooltipInfoIcon tooltip={t(item.label)} onHoverStart={handleInfoHover} onHoverEnd={handleInfoLeave} />
                             <div style={m(S.optionIcon, item.isChecked && S.optionIconActive)}>
                               {getOptionIcon(item.label)}
                             </div>
@@ -2305,15 +2639,12 @@ export default function TrafficPanel({ items, onOpenGreenWave }: TrafficPanelPro
                   <GWButton
                     $disabled={gwDisabled}
                     onClick={() => !gwDisabled && onOpenGreenWave?.()}
+                    onMouseEnter={() => handleInfoHover(gwDisabled
+                      ? t('GreenWaveDisabledTooltip', 'Only available with custom phases')
+                      : t('GreenWaveTooltip', 'Configure green wave')
+                    )}
+                    onMouseLeave={handleInfoLeave}
                   >
-                    <TooltipInfoIcon
-                      tooltip={gwDisabled
-                        ? t('GreenWaveDisabledTooltip', 'Only available with custom phases')
-                        : t('GreenWaveTooltip', 'Configure green wave')
-                      }
-                      onHoverStart={handleInfoHover}
-                      onHoverEnd={handleInfoLeave}
-                    />
                     {t('GreenWaveButton', 'Green Wave')}
                   </GWButton>
                 )}
@@ -2337,14 +2668,18 @@ export default function TrafficPanel({ items, onOpenGreenWave }: TrafficPanelPro
               {hasPhaseData ? (
                 <>
                   <PhaseStatsRow>
-                    <div style={S.phaseStatBoxLeft}>
+                    <div style={m(S.phaseStatBoxLeft, { cursor: 'help' })}
+                      onMouseEnter={() => handleInfoHover(t('TimerTooltip', 'Elapsed time / target duration of the current phase.'))}
+                      onMouseLeave={handleInfoLeave}>
                       <div style={S.phaseStatBoxIcon}><ClockIcon /></div>
                       <div style={m(S.phaseStatBoxValue, timerFontStyle)}>
                         {timerText}
                       </div>
                       <div style={S.phaseStatBoxLabel}>{t('Timer', 'Timer')}</div>
                     </div>
-                    <div style={S.phaseStatBox}>
+                    <div style={m(S.phaseStatBox, { cursor: 'help' })}
+                      onMouseEnter={() => handleInfoHover(t('PhaseTooltip', 'Currently active phase number / total configured phases.'))}
+                      onMouseLeave={handleInfoLeave}>
                       <div style={S.phaseStatBoxIcon}><LayersIcon /></div>
                       <div style={m(S.phaseStatBoxValue, phaseFontStyle)}>
                         {phaseText}
@@ -2354,19 +2689,27 @@ export default function TrafficPanel({ items, onOpenGreenWave }: TrafficPanelPro
                   </PhaseStatsRow>
 
                   <PhaseStatTileRow>
-                    <PhaseStatTile>
+                    <PhaseStatTile style={{ cursor: 'help' }}
+                      onMouseEnter={() => handleInfoHover(t('PhasePriorityTooltip', 'Highest signal priority waiting for this phase (0/100/104/110).'))}
+                      onMouseLeave={handleInfoLeave}>
                       <PhaseStatTileValue>{phasePriority}</PhaseStatTileValue>
                       <span style={m(S.phaseStatTileLabel, priorityLabelStyle)}>{priorityLabel}</span>
                     </PhaseStatTile>
-                    <PhaseStatTile>
+                    <PhaseStatTile style={{ cursor: 'help' }}
+                      onMouseEnter={() => handleInfoHover(t('PhaseLastRunTooltip', 'Phase switches since this phase was last active.'))}
+                      onMouseLeave={handleInfoLeave}>
                       <PhaseStatTileValue>{phaseTurnsSinceLastRun}</PhaseStatTileValue>
                       <span style={m(S.phaseStatTileLabel, lastRunLabelStyle)}>{lastRunLabel}</span>
                     </PhaseStatTile>
-                    <PhaseStatTile>
+                    <PhaseStatTile style={{ cursor: 'help' }}
+                      onMouseEnter={() => handleInfoHover(t('PhaseCarFlowTooltip', 'Average traffic flow over the last 3 green cycles.'))}
+                      onMouseLeave={handleInfoLeave}>
                       <PhaseStatTileValue>{(Math.round(phaseCarFlow * 100) / 100).toFixed(2)}</PhaseStatTileValue>
                       <span style={m(S.phaseStatTileLabel, carFlowLabelStyle)}>{carFlowLabel}</span>
                     </PhaseStatTile>
-                    <PhaseStatTile>
+                    <PhaseStatTile style={{ cursor: 'help' }}
+                      onMouseEnter={() => handleInfoHover(t('PhaseWeightedWaitingTooltip', 'Scheduling urgency for Standard mode phase selection.'))}
+                      onMouseLeave={handleInfoLeave}>
                       <PhaseStatTileValue>{(Math.round(phaseWeightedWaiting * 100) / 100).toFixed(2)}</PhaseStatTileValue>
                       <span style={m(S.phaseStatTileLabel, weightedWaitingLabelStyle)}>{weightedWaitingLabel}</span>
                     </PhaseStatTile>
@@ -2392,49 +2735,58 @@ export default function TrafficPanel({ items, onOpenGreenWave }: TrafficPanelPro
                   </div>
 
                   <div style={S.flowStatsRow}>
-                    <FlowStatBox $disabled={!isCustomPhase} $position="first">
-                      <TooltipInfoIcon tooltip={t('OnApproachTooltip', 'Vehicles on approach roads')} onHoverStart={handleInfoHover} onHoverEnd={handleInfoLeave} />
+                    <FlowStatBox $disabled={!isCustomPhase} $position="first"
+                      onMouseEnter={() => handleInfoHover(t('OnApproachTooltip', 'Vehicles on approach roads'))}
+                      onMouseLeave={handleInfoLeave} style={{ cursor: 'help' }}>
                       <div style={m(S.flowStatIconWide, !isCustomPhase && S.flowStatIconWideDisabled)}>
                         <CarQueueIcon />
                       </div>
                       <div style={m(S.flowStatValue, !isCustomPhase && S.flowStatValueDisabled)}>
-                        {isCustomPhase ? (trafficSummary.waitingVehicles ?? 0) : '--'}
+                        {isCustomPhase ? ts.waitingVehicles : '--'}
                       </div>
                       <div style={m(S.flowStatLabel, waitingLabelStyle)}>{waitingLabel}</div>
                     </FlowStatBox>
-                    <FlowStatBox $disabled={!isCustomPhase} $position="middle">
-                      <TooltipInfoIcon tooltip={t('PeakHourTooltip', 'Hour with highest throughput (24h)')} onHoverStart={handleInfoHover} onHoverEnd={handleInfoLeave} />
+                    <FlowStatBox $disabled={!isCustomPhase} $position="middle"
+                      onMouseEnter={() => handleInfoHover(t('PeakHourTooltip', 'Hour with highest throughput (24h)'))}
+                      onMouseLeave={handleInfoLeave} style={{ cursor: 'help' }}>
                       <Clock style={m(S.flowStatIcon, !isCustomPhase && S.flowStatIconDisabled)} />
                       <div style={m(S.flowStatValue, !isCustomPhase && S.flowStatValueDisabled)}>
                         {isCustomPhase ? peakHourLabel : '--:--'}
                       </div>
                       <div style={m(S.flowStatLabel, peakLabelStyle)}>{peakLabel}</div>
                     </FlowStatBox>
-                    <FlowStatBox $disabled={!isCustomPhase} $position="middle">
-                      <TooltipInfoIcon tooltip={t('MaxVPHTooltip', 'Maximum throughput in 24h')} onHoverStart={handleInfoHover} onHoverEnd={handleInfoLeave} />
+                    <FlowStatBox $disabled={!isCustomPhase} $position="middle"
+                      onMouseEnter={() => handleInfoHover(t('MaxVPHTooltip', 'Maximum throughput in 24h'))}
+                      onMouseLeave={handleInfoLeave} style={{ cursor: 'help' }}>
                       <Car style={m(S.flowStatIcon, !isCustomPhase && S.flowStatIconDisabled)} />
                       <div style={m(S.flowStatValue, !isCustomPhase && S.flowStatValueDisabled)}>
                         {isCustomPhase && maxVPH > 0 ? Math.round(maxVPH).toLocaleString() : '--'}
                       </div>
                       <div style={m(S.flowStatLabel, maxVphLabelStyle)}>{maxVphLabel}</div>
                     </FlowStatBox>
-                    <FlowStatBox $disabled={!isCustomPhase} $position="last">
-                      <TooltipInfoIcon tooltip={t('OccupiedLanesTooltip', 'Occupied / Total incoming lanes')} onHoverStart={handleInfoHover} onHoverEnd={handleInfoLeave} />
+                    <FlowStatBox $disabled={!isCustomPhase} $position="last"
+                      onMouseEnter={() => handleInfoHover(t('OccupiedLanesTooltip', 'Occupied / Total incoming lanes'))}
+                      onMouseLeave={handleInfoLeave} style={{ cursor: 'help' }}>
                       <div style={S.laneBarContainer}>
                         <LaneBar
-                          occupied={isCustomPhase ? trafficSummary.occupiedLanes : 0}
-                          total={trafficSummary.incomingLanes}
+                          occupied={isCustomPhase ? ts.occupiedLanes : 0}
+                          total={ts.incomingLanes}
                           disabled={!isCustomPhase}
                         />
                       </div>
                       <div style={m(S.flowStatValue, !isCustomPhase && S.flowStatValueDisabled)}>
-                        {isCustomPhase ? `${trafficSummary.occupiedLanes}/${trafficSummary.incomingLanes}` : '--'}
+                        {isCustomPhase ? `${ts.occupiedLanes}/${ts.incomingLanes}` : '--'}
                       </div>
                       <div style={m(S.flowStatLabel, occupiedLabelStyle)}>{occupiedLabel}</div>
                     </FlowStatBox>
                   </div>
 
-                  <FlowIndicator $status={flowStatus === 'disabled' ? 'low' : flowStatus}>
+                  <FlowIndicator
+                    $status={flowStatus === 'disabled' ? 'low' : flowStatus}
+                    onMouseEnter={() => handleInfoHover(getFlowTooltip(flowStatus, t))}
+                    onMouseLeave={handleInfoLeave}
+                    style={{ cursor: 'help' }}
+                  >
                     <FlowDot $status={flowStatus} />
                     <span>{flowStatus === 'disabled' ? t('NoData', 'No Data') : getFlowLabel(flowStatus, t)}</span>
                   </FlowIndicator>
@@ -2444,28 +2796,48 @@ export default function TrafficPanel({ items, onOpenGreenWave }: TrafficPanelPro
                 <div style={S.card}>
                   <div style={S.cardHeader}>
                     <div style={S.cardTitle}>{t('Activity24h', '24h Activity')}</div>
+                    {/* V426.01: Raw/Smooth Toggle — nur sichtbar wenn Daten vorhanden */}
+                    {isCustomPhase && historyData.length > 0 && (
+                      <ChartToggleWrapper onClick={handleChartToggle}
+                        onMouseEnter={() => handleInfoHover(t('ChartToggleTooltip', 'Toggle between raw and smoothed chart view.'))}
+                        onMouseLeave={handleInfoLeave}>
+                        <ChartToggleOption $active={!effectiveSmoothed} style={{ fontSize: getToggleFontSize(t('ChartRaw', 'RAW')) }}>
+                          {t('ChartRaw', 'RAW')}
+                        </ChartToggleOption>
+                        <ChartToggleOption $active={effectiveSmoothed} style={{ fontSize: getToggleFontSize(t('ChartSmooth', 'SMOOTH')) }}>
+                          {t('ChartSmooth', 'SMOOTH')}
+                        </ChartToggleOption>
+                        <ChartToggleTrack $active={effectiveSmoothed}>
+                          <ChartToggleKnob $active={effectiveSmoothed} />
+                        </ChartToggleTrack>
+                      </ChartToggleWrapper>
+                    )}
                   </div>
 
                   {isCustomPhase && historyData.length > 0 ? (
                     <SparklineSection>
                       <SparklineRow>
                         <SparklineYAxis>
-                          <span>{Math.round(maxVPH)}</span>
+                          <span>{displayMaxVPH}</span>
+                          <span style={{ opacity: 0.6 }}>{Math.round(displayMaxVPH / 2)}</span>
                           <span>0</span>
                         </SparklineYAxis>
                         <SparklineWrap>
                           <Sparkline
-                            data={historyData}
+                            data={displayHistoryData.length > 0 ? [...displayHistoryData, currentVPH].slice(-48) : [currentVPH]}
+                            smoothed={effectiveSmoothed}
                             color={WERDER_GREEN_LIGHT}
                             gradientId="traffic_24h_spark"
-                            maxValue={maxVPH > 0 ? maxVPH : 1}
+                            maxValue={displayMaxVPH > 0 ? displayMaxVPH : 1}
                             liveValue={currentVPH}
                           />
                         </SparklineWrap>
                       </SparklineRow>
                       <SparklineLabels>
                         <span>-24h</span>
+                        <span>-18h</span>
                         <span>-12h</span>
+                        <span>-6h</span>
                         <span>{t('Now', 'Now')}</span>
                       </SparklineLabels>
                     </SparklineSection>
@@ -2605,21 +2977,27 @@ export default function TrafficPanel({ items, onOpenGreenWave }: TrafficPanelPro
                           <PhaseControlsSection onClick={e => e.stopPropagation()}>
                             <PhaseControlsTitle>{t('Options', 'Options')}</PhaseControlsTitle>
 
-                            <PhaseCheckboxRow onClick={() => handlePhaseOptionToggle(idx, 'PrioritiseTrack')}>
+                            <PhaseCheckboxRow onClick={() => handlePhaseOptionToggle(idx, 'PrioritiseTrack')}
+                              onMouseEnter={() => handleInfoHover(t('PrioritiseTrackTooltip', 'Trams keep elevated signal priority. Trains unaffected.'))}
+                              onMouseLeave={handleInfoLeave}>
                               <PhaseCheckboxBox $checked={phase.prioritiseTrack}>
                                 {phase.prioritiseTrack && <PhaseCheckboxCheck />}
                               </PhaseCheckboxBox>
                               <PhaseCheckboxLabel>{t('PrioritiseTrack', 'Prioritize Vehicles')}</PhaseCheckboxLabel>
                             </PhaseCheckboxRow>
 
-                            <PhaseCheckboxRow onClick={() => handlePhaseOptionToggle(idx, 'PrioritisePublicCar')}>
+                            <PhaseCheckboxRow onClick={() => handlePhaseOptionToggle(idx, 'PrioritisePublicCar')}
+                              onMouseEnter={() => handleInfoHover(t('PrioritisePublicCarTooltip', 'Buses on transit lanes receive elevated signal priority.'))}
+                              onMouseLeave={handleInfoLeave}>
                               <PhaseCheckboxBox $checked={phase.prioritisePublicCar}>
                                 {phase.prioritisePublicCar && <PhaseCheckboxCheck />}
                               </PhaseCheckboxBox>
                               <PhaseCheckboxLabel>{t('PrioritisePublicCar', 'Prioritize Public Transit')}</PhaseCheckboxLabel>
                             </PhaseCheckboxRow>
 
-                            <PhaseCheckboxRow onClick={() => handlePhaseOptionToggle(idx, 'PrioritisePedestrian')}>
+                            <PhaseCheckboxRow onClick={() => handlePhaseOptionToggle(idx, 'PrioritisePedestrian')}
+                              onMouseEnter={() => handleInfoHover(t('PrioritisePedestrianTooltip', 'Pedestrians at crosswalks receive elevated signal priority.'))}
+                              onMouseLeave={handleInfoLeave}>
                               <PhaseCheckboxBox $checked={phase.prioritisePedestrian}>
                                 {phase.prioritisePedestrian && <PhaseCheckboxCheck />}
                               </PhaseCheckboxBox>

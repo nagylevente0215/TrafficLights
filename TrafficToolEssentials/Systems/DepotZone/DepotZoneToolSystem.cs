@@ -64,6 +64,12 @@ public partial class DepotZoneToolSystem : ToolBaseSystem
     private int m_HoveredEdgeIndex = -1;
     private int m_DraggedVertexIndex = -1;
     private float3 m_DragStartPosition;
+    // V426.98 (H-2): true wenn der gerade gezogene Vertex via InsertVertexOnEdge FRISCH eingefügt wurde
+    // (InsertZoneVertex committet sofort ins ECS). Beim Abbrechen (ESC/Rechtsklick/StopZoneEditing) muss
+    // ein solcher Vertex GELÖSCHT werden (Insert rückgängig) — beim Verschieben eines BESTEHENDEN Vertex
+    // hingegen NUR die lokale Position reverten (sonst Datenverlust). Finalisiert wird der Insert erst
+    // beim Maus-Loslassen (MoveZoneVertex).
+    private bool m_DraggedVertexWasInserted = false;
     private List<float3> m_EditingZonePoints = new List<float3>();
 
     // Constants
@@ -700,6 +706,12 @@ public partial class DepotZoneToolSystem : ToolBaseSystem
         if (m_DraggedVertexIndex >= 0)
         {
             Mod.LogDebug("[DepotZoneToolSystem] V403: Drag cancelled, changes discarded");
+            // V426.98 (H-2): Ein frisch via InsertVertexOnEdge eingefügter, nie finalisierter Vertex muss
+            // auch hier (Panel schließen / Zonenwechsel) entfernt werden, sonst bliebe er im Polygon hängen.
+            // VOR dem Nullen von m_EditingZoneEntity. DeleteZoneVertex ist geguarded (no-op bei ungültiger
+            // Entity, die in diesem Pfad vorkommen kann — z.B. Stop wegen zerstörter Entity).
+            if (m_DraggedVertexWasInserted)
+                m_DepotZoneSystem.DeleteZoneVertex(m_EditingZoneEntity, m_DraggedVertexIndex);
         }
 
         m_EditMode = EditMode.None;
@@ -707,6 +719,7 @@ public partial class DepotZoneToolSystem : ToolBaseSystem
         m_HoveredVertexIndex = -1;
         m_HoveredEdgeIndex = -1;
         m_DraggedVertexIndex = -1;
+        m_DraggedVertexWasInserted = false; // V426.98 (H-2)
         m_EditingZonePoints.Clear();  // NICHT auf null setzen, wird wiederverwendet!
 
         // V409: Overlay-Aktivierung entfernt — wird jetzt zentral über UISystem.UpdateOverlayVisibility() gesteuert
@@ -848,6 +861,7 @@ public partial class DepotZoneToolSystem : ToolBaseSystem
                 m_EditMode = EditMode.DraggingVertex;
                 m_DraggedVertexIndex = m_HoveredVertexIndex;
                 m_DragStartPosition = m_EditingZonePoints[m_DraggedVertexIndex];
+                m_DraggedVertexWasInserted = false; // V426.98 (H-2): bestehender Vertex → Cancel = Revert, NICHT löschen
                 if (Mod.IsDebugLoggingEnabled)
                     Mod.LogDebug($"[V404] Started drag: vertex={m_DraggedVertexIndex}");
             }
@@ -927,6 +941,7 @@ public partial class DepotZoneToolSystem : ToolBaseSystem
 
             m_EditMode = EditMode.EditVertices;
             m_DraggedVertexIndex = -1;
+            m_DraggedVertexWasInserted = false; // V426.98 (H-2): per Maus-Loslassen finalisiert → Vertex bleibt
         }
 
         // Right Click during drag — Cancel
@@ -935,9 +950,7 @@ public partial class DepotZoneToolSystem : ToolBaseSystem
         {
             if (Mod.IsDebugLoggingEnabled)
                 Mod.LogDebug("[V404] Drag canceled via right-click");
-            m_EditingZonePoints[m_DraggedVertexIndex] = m_DragStartPosition;
-            m_EditMode = EditMode.EditVertices;
-            m_DraggedVertexIndex = -1;
+            CancelVertexDrag(); // V426.98 (H-2): frisch eingefügten Vertex löschen, bestehenden nur reverten
         }
 
         // V403.2: ESC cancels drag (same as right-click)
@@ -946,10 +959,34 @@ public partial class DepotZoneToolSystem : ToolBaseSystem
         {
             if (Mod.IsDebugLoggingEnabled)
                 Mod.LogDebug("[V404] Drag canceled via ESC");
-            m_EditingZonePoints[m_DraggedVertexIndex] = m_DragStartPosition;
-            m_EditMode = EditMode.EditVertices;
-            m_DraggedVertexIndex = -1;
+            CancelVertexDrag(); // V426.98 (H-2): frisch eingefügten Vertex löschen, bestehenden nur reverten
         }
+    }
+
+    /// <summary>
+    /// V426.98 (H-2): Bricht den aktuellen Vertex-Drag ab. Ein via InsertVertexOnEdge frisch eingefügter,
+    /// noch nicht per Maus-Loslassen finalisierter Vertex wird KOMPLETT entfernt (Insert rückgängig).
+    /// Ein bestehender, nur verschobener Vertex wird auf seine Startposition zurückgesetzt (lokales Revert;
+    /// der ECS-Buffer wurde dabei nie geändert). Danach zurück in den EditVertices-Modus.
+    /// </summary>
+    private void CancelVertexDrag()
+    {
+        if (m_DraggedVertexIndex >= 0)
+        {
+            if (m_DraggedVertexWasInserted)
+            {
+                // DeleteZoneVertex ist geguarded (Entity.Null/!Exists/<=3 Punkte → no-op) — auch im Randfall sicher.
+                m_DepotZoneSystem.DeleteZoneVertex(m_EditingZoneEntity, m_DraggedVertexIndex);
+                RefreshEditingZonePoints();
+            }
+            else if (m_DraggedVertexIndex < m_EditingZonePoints.Count)
+            {
+                m_EditingZonePoints[m_DraggedVertexIndex] = m_DragStartPosition;
+            }
+        }
+        m_EditMode = EditMode.EditVertices;
+        m_DraggedVertexIndex = -1;
+        m_DraggedVertexWasInserted = false;
     }
 
     private void InsertVertexOnEdge(int edgeIndex, float3 mousePos)
@@ -972,6 +1009,7 @@ public partial class DepotZoneToolSystem : ToolBaseSystem
             m_DraggedVertexIndex = edgeIndex + 1;
             m_DragStartPosition = closestOnEdge;
             m_EditMode = EditMode.DraggingVertex;
+            m_DraggedVertexWasInserted = true; // V426.98 (H-2): frisch eingefügt → Cancel = Vertex löschen
         }
     }
 

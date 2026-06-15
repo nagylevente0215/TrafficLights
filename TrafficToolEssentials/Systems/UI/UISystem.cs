@@ -9,6 +9,7 @@ using Game;
 using Game.Common;
 using Game.Rendering;
 using Game.SceneFlow;
+using Game.Simulation;
 using Game.UI;
 using Unity.Collections;
 using Unity.Entities;
@@ -85,7 +86,10 @@ public partial class UISystem : UISystemBase
     
     // V421.00: Stats-Update alle 2 Sekunden (schneller für Live-Dashboard)
     private int m_DashboardUpdateCounter = 0;
-    private const int DASHBOARD_UPDATE_INTERVAL = 30; // V422.22: 120→30 (~4x per second at 60fps, flüssigeres Dashboard)
+    private int m_IntersectionOverviewCounter = 0;
+    private SimulationSystem m_SimulationSystem;      // V426.56: Pause-Detection via frameIndex
+    private uint m_LastSimFrameIndex = 0;             // V426.56: Letzter bekannter Simulation-Frame
+    private const int DASHBOARD_UPDATE_INTERVAL = 60; // V426.26: 30→60 (~1x per second at 60fps, synchron mit Timer)
 
     // V420.33: Timer-Update jede Sekunde (schnell für Sekunden-Anzeige)
     private int m_TimerUpdateCounter = 0;
@@ -156,6 +160,7 @@ public partial class UISystem : UISystemBase
         m_DebugDisplayGroup = -1;
 
         m_CameraUpdateSystem = World.GetOrCreateSystemManaged<CameraUpdateSystem>();
+        m_SimulationSystem = World.GetOrCreateSystemManaged<SimulationSystem>();
         m_CityConfigurationSystem = World.GetOrCreateSystemManaged<Game.City.CityConfigurationSystem>();
         m_TimeSystem = World.GetOrCreateSystemManaged<Game.Simulation.TimeSystem>();  // V172
         m_RenderSystem = World.GetOrCreateSystemManaged<RenderSystem>();
@@ -191,6 +196,8 @@ public partial class UISystem : UISystemBase
 #endif
         // V400.43: Depot Zone Bindings (EIGENSTAENDIG)
         AddDepotZoneBindings();
+        // V426.08: Intersection Overview bindings
+        AddIntersectionOverviewBindings();
         SetupKeyBindings();
         UpdateLocale();
 
@@ -255,6 +262,20 @@ public partial class UISystem : UISystemBase
         }
 #endif
 
+        // V426.56: IO-Refresh nur wenn Simulation läuft (frameIndex rückt vor)
+        // Bei Pause: Counter eingefroren, kein unnötiger Refresh mit identischen Daten
+        uint currentSimFrame = m_SimulationSystem.frameIndex;
+        if (currentSimFrame != m_LastSimFrameIndex)
+        {
+            m_LastSimFrameIndex = currentSimFrame;
+            m_IntersectionOverviewCounter++;
+            if (m_IntersectionOverviewCounter >= 300)
+            {
+                m_IntersectionOverviewCounter = 0;
+                m_IntersectionOverviewBinding.Update();
+            }
+        }
+
         // V400.43: Update Depot Zone Bindings (Drawing State + Zone Count)
         UpdateDepotZoneBindings();
     }
@@ -307,6 +328,9 @@ public partial class UISystem : UISystemBase
         // V402.3.1 MOD-H1: Reset selected entity — alte Entity existiert nicht mehr nach Load
         m_SelectedEntity = Entity.Null;
 
+        // V426.02: Increment session counter — signals frontend to clear per-intersection preferences
+        m_SessionCounter++;
+
         Mod.LogDebug($"[UISystem] V400.77: UI states reset (Mode={mode})");
 
         // Reset sync groups for new savegame - this will reload groups for the current city
@@ -328,6 +352,9 @@ public partial class UISystem : UISystemBase
         // WICHTIG: ClearEdgeInfo() disposed NativeArrays korrekt vor Clear!
         ClearEdgeInfo();
         Mod.LogDebug("[UISystem] V421.02: EdgeInfo cache cleared for savegame hot reload");
+
+        // V426.08: Reset Intersection Overview caches
+        ResetIntersectionOverviewCaches();
 
         // V421.02: Reset UIBindings caches (History, EMA stats)
         ResetUIBindingsCaches();
@@ -365,7 +392,8 @@ public partial class UISystem : UISystemBase
 
     public void SetMainPanelState(MainPanelState state)
     {
-        UpdateEntity();
+        // V425.05: Panel-State-Wechsel triggert keine Re-Init — nur UI-State ändert sich
+        UpdateEntity(addUpdated: false);
         m_MainPanelState = state;
         m_MainPanelBinding.Update();
         RedrawIcon();
@@ -431,6 +459,9 @@ public partial class UISystem : UISystemBase
         }
     }
 
+    // V426.02: Increments on each game load — signals frontend to clear per-intersection preferences
+    public static int m_SessionCounter { get; private set; } = 0;
+
     public static string GetLocaleCode()
     {
         string locale = Utils.LocalisationUtils.GetAutoLocale(GameManager.instance.localizationManager.activeLocaleId, CultureInfo.CurrentCulture.Name);
@@ -479,7 +510,8 @@ public partial class UISystem : UISystemBase
 
     public void SaveSelectedEntity()
     {
-        UpdateEntity();
+        // V425.05: Keine redundante Re-Init beim Deselektieren — re-init passiert bereits bei jeder echten Änderung
+        UpdateEntity(addUpdated: false);
         ChangeSelectedEntity(Entity.Null);
         m_MainPanelBinding.Update();
     }
@@ -501,11 +533,33 @@ public partial class UISystem : UISystemBase
             }
             else
             {
+                // V426.85 (Audit B-4): Sync-MITGLIEDSCHAFTS-Felder IMMER frisch vom Entity übernehmen,
+                // statt den (potenziell stale) UI-Cache zurückzuschreiben. Sonst reanimiert ein
+                // Phasen-/Pattern-Edit nach "Aus Gruppe entfernen" die alte SyncGroupId
+                // (Zombie-Membership), die im Savegame persistiert und von
+                // ReconstructGroupsFromIntersections sogar gelöschte Gruppen wiedererweckt. Diese
+                // Felder setzen ausschließlich die Sync-Bindings (CallUpdateSyncSettings/
+                // CallSetPhaseMode) — die schreiben direkt aufs Entity UND refreshen den Cache,
+                // verlassen sich also NIE auf UpdateEntity. BEWUSST aus dem Cache bleiben:
+                // m_SyncPhaseIndex (Sprint-2-Remap besitzt ihn dort) sowie Pattern/Pedestrian-Felder
+                // (werden im Panel editiert); m_Timer wie bisher via keepTimer.
+                var liveCtl = EntityManager.GetComponentData<CustomTrafficLights>(m_SelectedEntity);
                 if (keepTimer)
                 {
-                    var customTrafficLights = EntityManager.GetComponentData<CustomTrafficLights>(m_SelectedEntity);
-                    m_CustomTrafficLights.m_Timer = customTrafficLights.m_Timer;
+                    m_CustomTrafficLights.m_Timer = liveCtl.m_Timer;
                 }
+                m_CustomTrafficLights.SetSyncGroupId(liveCtl.m_SyncGroupId);
+                m_CustomTrafficLights.SetUseSyncedCycle(liveCtl.m_UseSyncedCycle);
+                m_CustomTrafficLights.SetCycleOffsetSeconds(liveCtl.m_CycleOffsetSeconds);
+                m_CustomTrafficLights.SetUseSequentialPhases(liveCtl.m_UseSequentialPhases);
+                m_CustomTrafficLights.CopySyncGroupDefinitionFrom(liveCtl); // eingebettete Gruppendaten (Name/BaseCycle/TimeWindows)
+                // V426.90 (B1-1): m_AvoidSignalGroup ist ein reines Runtime-Feld (nicht serialisiert, nie
+                // user-editiert) — das SyncGroupSystem schreibt es jeden Tick aufs Entity. Frisch lesen,
+                // damit der stale Selektionszeit-Cache-Wert den aktuellen Sync-Stand nicht für ~1 Frame
+                // überschreibt. m_ManualSignalGroup bleibt BEWUSST aus dem Cache: UpdateManualSignalGroup
+                // setzt es via Cache + UpdateEntity(addUpdated:false) — fresh-read würde die manuelle
+                // User-Phasenwahl zerstören (analog m_SyncPhaseIndex/Sprint-2).
+                m_CustomTrafficLights.m_AvoidSignalGroup = liveCtl.m_AvoidSignalGroup;
                 EntityManager.SetComponentData<CustomTrafficLights>(m_SelectedEntity, m_CustomTrafficLights);
             }
 

@@ -2342,6 +2342,13 @@ export default function DepotZonesPanel({ onClose, selectedLineId, selectedLineN
     let isMounted = true;
 
     if (selectedLineId && activeTab === 'assign') {
+      // V426.97 (F4-1): selectedZoneId/currentLineZoneId SYNCHRON nullen BEVOR der async
+      // getLineDepotZone-Call startet. Sonst zeigt/sendet die NEUE Linie während des In-Flight-Fensters
+      // noch die Zone der ALTEN Linie (Race bei schnellem Linienwechsel → stille Falsch-Zuweisung).
+      // null deaktiviert zugleich den Submit-Pfad (handleAssignZone returnt bei selectedZoneId===null),
+      // bis der Call den echten Wert liefert. Kurzer, korrekter Flicker statt falscher Zuweisung.
+      setSelectedZoneId(null);
+      setCurrentLineZoneId(null);
       call('C2VM.TLE', 'tle.getLineDepotZone', selectedLineId)
         .then((result: unknown) => {
           if (!isMounted) return;

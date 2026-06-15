@@ -77,6 +77,10 @@ namespace C2VM.TrafficToolEssentials.Systems.UI
             m_TransitPanelVisible = visible;
             m_TransitOperationsSystem?.SetPanelVisible(visible);
             m_VehicleStatsSystem?.SetPanelVisible(visible);
+            // V426.92 (D2-1): Beim Öffnen den Throttle-Counter „füllen", damit der nächste
+            // UpdateTransitBindings()-Tick SOFORT pusht statt bis zu ~2s auf das Intervall zu warten.
+            if (visible)
+                m_TransitUpdateCounter = TRANSIT_UPDATE_INTERVAL;
         }
 
         /// <summary>
@@ -265,6 +269,15 @@ namespace C2VM.TrafficToolEssentials.Systems.UI
 
         private void UpdateTransitBindings()
         {
+            // V426.92 (D2-1): Visibility-Gate — bei geschlossenem Panel weder Counter ticken noch
+            // Bindings pushen (m_VehicleStatsBinding/m_TransitDataBinding rufen sonst alle ~2s ihre
+            // Getter auf, obwohl niemand zuschaut). m_TransitPanelVisible wird vom Frontend per
+            // Trigger gesetzt (Mount=true / Unmount=false). Kein Race mit dem SYNC call('transitLines')
+            // (GetTransitLinesByTypeJson) — dort wurde der Check in V399.22 bewusst entfernt; hier wird
+            // nur der periodische Push gegatet. Prompt-Refresh beim Öffnen via Counter-Prime oben.
+            if (!m_TransitPanelVisible)
+                return;
+
             // V418.38: Bindings nur alle ~2 Sekunden updaten (nicht jeden Frame)
             m_TransitUpdateCounter++;
             if (m_TransitUpdateCounter < TRANSIT_UPDATE_INTERVAL)

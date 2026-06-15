@@ -11,7 +11,7 @@ namespace C2VM.TrafficToolEssentials;
 
 [FileLocation("ModsSettings/C2VM.TrafficToolEssentials/Settings")]
 [SettingsUITabOrder(kTabGeneral, kTabKeyBindings)]
-[SettingsUIGroupOrder(kGroupGeneral, kGroupDefault, kGroupDepotZones, kGroupVersion, kGroupMainPanel, kGroupKeyBindingReset)]
+[SettingsUIGroupOrder(kGroupGeneral, kGroupIntersectionDefaults, kGroupFeatures, kGroupAdvanced, kGroupAbout, kGroupMainPanel, kGroupKeyBindingReset)]
 [SettingsUIShowGroupName]
 public class Settings : ModSetting
 {
@@ -19,20 +19,20 @@ public class Settings : ModSetting
 
     public const string kTabKeyBindings = "TabKeyBindings";
 
+    // V424: Settings Restructuring — neue Gruppen
     public const string kGroupGeneral = "GroupGeneral";
 
-    public const string kGroupLanguage = "GroupLanguage";
+    public const string kGroupIntersectionDefaults = "GroupIntersectionDefaults";
 
-    public const string kGroupDefault = "GroupDefault";
+    public const string kGroupFeatures = "GroupFeatures";
 
-    public const string kGroupVersion = "GroupVersion";
+    public const string kGroupAdvanced = "GroupAdvanced";
+
+    public const string kGroupAbout = "GroupAbout";
 
     public const string kGroupMainPanel = "GroupMainPanel";
 
     public const string kGroupKeyBindingReset = "GroupKeyBindingReset";
-
-    // V400.55: Depot Zones Settings Group
-    public const string kGroupDepotZones = "GroupDepotZones";
 
     public const string kKeyboardBindingMainPanelToggle = "KeyboardBindingMainPanelToggle";
 
@@ -46,11 +46,14 @@ public class Settings : ModSetting
 
         public bool m_DefaultExclusivePedestrian;
 
+        public bool m_ChartSmoothedDefault;
+
         public Values(Settings settings)
         {
             m_DefaultSplitPhasing = settings.m_DefaultSplitPhasing;
             m_DefaultAlwaysGreenKerbsideTurn = settings.m_DefaultAlwaysGreenKerbsideTurn;
             m_DefaultExclusivePedestrian = settings.m_DefaultExclusivePedestrian;
+            m_ChartSmoothedDefault = settings.m_ChartSmoothedDefault;
         }
     }
 
@@ -65,12 +68,23 @@ public class Settings : ModSetting
         set
         {
             m_Locale = value;
-            Colossal.Localization.LocalizationManager localizationManager = Game.SceneFlow.GameManager.instance.localizationManager;
-            localizationManager.GetType().GetTypeInfo().GetDeclaredMethod("NotifyActiveDictionaryChanged").Invoke(localizationManager, null);
+            // V423: Null-guard — SetDefaults() wird im Constructor aufgerufen,
+            // GameManager.instance könnte zu diesem Zeitpunkt noch nicht bereit sein.
+            var gameManager = Game.SceneFlow.GameManager.instance;
+            if (gameManager?.localizationManager != null)
+            {
+                Colossal.Localization.LocalizationManager localizationManager = gameManager.localizationManager;
+                var method = localizationManager.GetType().GetTypeInfo().GetDeclaredMethod("NotifyActiveDictionaryChanged");
+                method?.Invoke(localizationManager, null);
+            }
         }
     }
 
     public string m_Locale { get; private set; }
+
+    // V426.02: Default chart smoothing preference
+    [SettingsUISection(kTabGeneral, kGroupGeneral)]
+    public bool m_ChartSmoothedDefault { get; set; }
 
     [SettingsUISection(kTabGeneral, kGroupGeneral)]
     public bool m_CompatibilityModeOption
@@ -93,38 +107,37 @@ public class Settings : ModSetting
     [SettingsUIHideByCondition(typeof(Settings), "IsTrue")]
     public bool m_CompatibilityMode { get; private set; }
 
-    [SettingsUISection(kTabGeneral, kGroupVersion)]
+    [SettingsUISection(kTabGeneral, kGroupAbout)]
     public string m_ReleaseChannel => IsNotCanary() ? "Stable" : "Canary";
 
-    [SettingsUISection(kTabGeneral, kGroupVersion)]
+    [SettingsUISection(kTabGeneral, kGroupAbout)]
     public string m_TleVersion => Mod.m_InformationalVersion.Substring(0, System.Math.Min(20, Mod.m_InformationalVersion.Length));
 
-    [SettingsUISection(kTabGeneral, kGroupVersion)]
+    [SettingsUISection(kTabGeneral, kGroupAbout)]
     public string m_LaneSystemVersion => C2VM.CommonLibraries.LaneSystem.Mod.m_InformationalVersion.Substring(0, System.Math.Min(20, C2VM.CommonLibraries.LaneSystem.Mod.m_InformationalVersion.Length));
 
-    [SettingsUISection(kTabGeneral, kGroupDefault)]
+    [SettingsUISection(kTabGeneral, kGroupIntersectionDefaults)]
     [SettingsUIHideByCondition(typeof(Settings), "IsCompatibilityMode")]
     public bool m_DefaultSplitPhasing { get; set; }
 
-    [SettingsUISection(kTabGeneral, kGroupDefault)]
+    [SettingsUISection(kTabGeneral, kGroupIntersectionDefaults)]
     [SettingsUIHideByCondition(typeof(Settings), "IsCompatibilityMode")]
     public bool m_DefaultAlwaysGreenKerbsideTurn { get; set; }
 
-    [SettingsUISection(kTabGeneral, kGroupDefault)]
+    [SettingsUISection(kTabGeneral, kGroupIntersectionDefaults)]
     [SettingsUIHideByCondition(typeof(Settings), "IsCompatibilityMode")]
     public bool m_DefaultExclusivePedestrian { get; set; }
 
     // V130: Debug logging option - controls verbose logging for Green Wave and other debug messages
-    [SettingsUISection(kTabGeneral, kGroupDefault)]
-    [SettingsUIHideByCondition(typeof(Settings), "IsCompatibilityMode")]
+    [SettingsUISection(kTabGeneral, kGroupAdvanced)]
     public bool m_DebugLogging { get; set; }
 
     // V400.55: Depot Zones Global Toggle — eigene Gruppe in Settings UI
-    [SettingsUISection(kTabGeneral, kGroupDepotZones)]
+    [SettingsUISection(kTabGeneral, kGroupFeatures)]
     [SettingsUIHideByCondition(typeof(Settings), "IsCompatibilityMode")]
     public bool m_DepotZonesEnabled { get; set; }
 
-    [SettingsUISection(kTabGeneral, kGroupDefault)]
+    [SettingsUISection(kTabGeneral, kGroupIntersectionDefaults)]
     [SettingsUIButton]
     [SettingsUIConfirmation(null, null)]
     [SettingsUIDisableByCondition(typeof(Settings), "IsNotInGame")]
@@ -142,7 +155,7 @@ public class Settings : ModSetting
         }
     }
 
-    [SettingsUISection(kTabGeneral, kGroupVersion)]
+    [SettingsUISection(kTabGeneral, kGroupAbout)]
     [SettingsUIButton]
     [SettingsUIConfirmation(null, null)]
     [SettingsUIHideByCondition(typeof(Settings), "IsNotCanary")]
@@ -189,57 +202,25 @@ public class Settings : ModSetting
         RegisterInOptionsUI();
         RegisterKeyBindings();
         
-        // V234: COC Recovery - wrap LoadSettings in try-catch
-        // If the .coc file is corrupt, LoadSettings may throw an exception.
-        // Since SetDefaults() was already called, we have valid default values.
         try
         {
             AssetDatabase.global.LoadSettings(nameof(Settings), this);
         }
         catch (System.Exception ex)
         {
-            // Log the error
-            Mod.LogWarn($"[COC Recovery] Failed to load settings: {ex.Message}");
-            Mod.LogDebug("[COC Recovery] Using default settings and creating new .coc file");
-            
-            // Delete the corrupt file
-            DeleteCorruptSettingsFile();
-            
-            // Save a fresh valid .coc file with default values
+            // V423: Settings-Datei konnte nicht geladen werden (korrupt oder inkompatibel).
+            // SetDefaults() wurde bereits aufgerufen — Default-Werte sind aktiv.
+            // ApplyAndSave() lässt die Engine eine korrekte neue .coc-Datei schreiben.
+            Mod.LogWarn($"[Settings Recovery] Failed to load settings, using defaults: {ex.Message}");
             try
             {
                 ApplyAndSave();
-                Mod.LogDebug("[COC Recovery] Successfully created new settings file");
+                Mod.LogInfo("[Settings Recovery] Created new settings file with defaults");
             }
             catch (System.Exception saveEx)
             {
-                Mod.LogWarn($"[COC Recovery] Could not save new settings: {saveEx.Message}");
+                Mod.LogWarn($"[Settings Recovery] Could not save default settings: {saveEx.Message}");
             }
-        }
-    }
-    
-    /// <summary>
-    /// V234: Deletes a corrupt settings .coc file so it can be recreated.
-    /// </summary>
-    private void DeleteCorruptSettingsFile()
-    {
-        try
-        {
-            string localLowPath = System.Environment.GetFolderPath(System.Environment.SpecialFolder.LocalApplicationData);
-            localLowPath = System.IO.Path.Combine(System.IO.Directory.GetParent(localLowPath).FullName, "LocalLow");
-            string settingsDir = System.IO.Path.Combine(localLowPath, "Colossal Order", "Cities Skylines II", 
-                "ModsSettings", "C2VM.TrafficToolEssentials");
-            string cocFile = System.IO.Path.Combine(settingsDir, "Settings.coc");
-            
-            if (System.IO.File.Exists(cocFile))
-            {
-                System.IO.File.Delete(cocFile);
-                Mod.LogDebug($"[COC Recovery] Deleted corrupt file: {cocFile}");
-            }
-        }
-        catch (System.Exception ex)
-        {
-            Mod.LogWarn($"[COC Recovery] Could not delete corrupt file: {ex.Message}");
         }
     }
 
@@ -249,6 +230,7 @@ public class Settings : ModSetting
         m_DefaultSplitPhasing = false;
         m_DefaultAlwaysGreenKerbsideTurn = false;
         m_DefaultExclusivePedestrian = false;
+        m_ChartSmoothedDefault = true;
         m_DebugLogging = false;  // V130: Default off for performance
         m_DepotZonesEnabled = true;  // V418.68: Depot Zones default ON — feature works immediately when zones are created
         m_SuppressCanaryWarningVersion = "";

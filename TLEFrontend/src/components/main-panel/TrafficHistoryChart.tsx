@@ -258,12 +258,13 @@ export default function TrafficHistoryChart({
               />
             )}
 
-            {/* Current value dot */}
+            {/* V426: Current value indicator (square — circles get distorted by preserveAspectRatio="none") */}
             {hasData && (
-              <circle
-                cx={CHART_WIDTH - CHART_PADDING}
-                cy={currentY}
-                r="4"
+              <rect
+                x={CHART_WIDTH - CHART_PADDING - 3}
+                y={currentY - 3}
+                width="6"
+                height="6"
                 fill={color}
               />
             )}

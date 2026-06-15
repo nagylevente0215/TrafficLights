@@ -39,6 +39,7 @@ public struct CustomPhaseProcessor
             // regelt Tram-Vorrang (Priority 104-110) gegenüber Fußgängern automatisch.
             // Loop 2 (Track-Overlap-Einschränkung) behält den Skip bewusst bei,
             // damit Unsafe Crosswalks NICHT auf "nur ohne Tram" eingeschränkt werden.
+            // V425: Entfernte Crosswalks (Crosswalk+Unsafe OHNE Track-Overlap) werden im Ped-Signal-Block unten vom Signal ausgenommen.
             if (job.m_MasterLaneData.HasComponent(subLane))
             {
                 continue;
@@ -113,16 +114,44 @@ public struct CustomPhaseProcessor
                         laneSignal.m_GroupMask = groupMask.m_Track.m_Straight.m_GoGroupMask;
                     }
                 }
+                // V425: Entfernte Crosswalks von Ped-Signal-Zuweisung ausnehmen
+                // CS2 markiert entfernte Crosswalks als Crosswalk+Unsafe (Lane bleibt bestehen).
+                // Tram-Crosswalks sind ebenfalls Crosswalk+Unsafe, haben aber Track-Overlap.
+                // Unterscheidung über Overlap: Track-Overlap → Tram → Signal zuweisen.
+                //                              Kein Track-Overlap → entfernt → m_GroupMask bleibt ushort.MaxValue (Zeile 54).
                 if ((pedestrianLane.m_Flags & PedestrianLaneFlags.Crosswalk) != 0)
                 {
-                    if (NodeUtils.IsCrossingStopLine(ref job, subLane, sourceEdge))
+                    bool assignPedSignal = true;
+
+                    if ((pedestrianLane.m_Flags & PedestrianLaneFlags.Unsafe) != 0)
                     {
-                        laneSignal.m_GroupMask = groupMask.m_PedestrianStopLine.m_GoGroupMask;
+                        // Crosswalk+Unsafe: Prüfe ob Tram-Crosswalk (Track-Overlap) oder entfernter Crosswalk
+                        assignPedSignal = false;
+                        if (job.m_Overlaps.HasBuffer(subLane))
+                        {
+                            foreach (var overlap in job.m_Overlaps[subLane])
+                            {
+                                if (job.m_ExtraTypeHandle.m_TrackLane.HasComponent(overlap.m_Other))
+                                {
+                                    assignPedSignal = true; // Tram-Crosswalk → Signal zuweisen (V422.13)
+                                    break;
+                                }
+                            }
+                        }
                     }
-                    else
+
+                    if (assignPedSignal)
                     {
-                        laneSignal.m_GroupMask = groupMask.m_PedestrianNonStopLine.m_GoGroupMask;
+                        if (NodeUtils.IsCrossingStopLine(ref job, subLane, sourceEdge))
+                        {
+                            laneSignal.m_GroupMask = groupMask.m_PedestrianStopLine.m_GoGroupMask;
+                        }
+                        else
+                        {
+                            laneSignal.m_GroupMask = groupMask.m_PedestrianNonStopLine.m_GoGroupMask;
+                        }
                     }
+                    // Entfernter Crosswalk: m_GroupMask bleibt ushort.MaxValue → Fußgänger queren frei
                 }
             }
 
@@ -279,79 +308,14 @@ public struct CustomPhaseProcessor
         // END V132/V133: BICYCLE LANE SEPARATE SIGNAL CONTROL
         // =====================================================================
 
-        // Set up pedestrian crossings at tracks
-        for (int i = 0; i < subLanes.Length; i++)
-        {
-            Entity subLane = subLanes[i].m_SubLane;
-            bool isPedestrian = job.m_PedestrianLaneData.TryGetComponent(subLane, out var pedestrianLane);
-            if (!isPedestrian)
-            {
-                continue;
-            }
-            if ((pedestrianLane.m_Flags & (PedestrianLaneFlags.Crosswalk | PedestrianLaneFlags.Unsafe)) == (PedestrianLaneFlags.Crosswalk | PedestrianLaneFlags.Unsafe))
-            {
-                continue;
-            }
-            if (job.m_MasterLaneData.HasComponent(subLane))
-            {
-                continue;
-            }
-            var laneConnection = NodeUtils.GetLaneConnectionFromNodeSubLane(subLane, laneConnectionMap, true);
-            var sourceEdge = laneConnection.m_SourceEdge == Entity.Null ? laneConnection.m_DestEdge : laneConnection.m_SourceEdge;
-            var edgePosition = NodeUtils.GetEdgePosition(ref job, nodeEntity, sourceEdge);
-            if (CustomPhaseUtils.TryGet(edgeGroupMasks, sourceEdge, edgePosition, out EdgeGroupMask groupMask) >= 0)
-            {
-                if ((groupMask.m_Options & EdgeGroupMask.Options.PerLaneSignal) != 0)
-                {
-                    continue;
-                }
-            }
-            LaneSignal laneSignal = new LaneSignal();
-            if (job.m_LaneSignalData.HasComponent(subLane))
-            {
-                laneSignal = job.m_LaneSignalData[subLane];
-            }
-            ExtraLaneSignal extraLaneSignal = new ExtraLaneSignal();
-            laneSignal.m_GroupMask = ushort.MaxValue;
-            laneSignal.m_Default = 0;
-            if (job.m_Overlaps.HasBuffer(subLane))
-            {
-                bool hasCarLane = false;
-                foreach (var overlap in job.m_Overlaps[subLane])
-                {
-                    if (job.m_CarLaneData.HasComponent(overlap.m_Other))
-                    {
-                        hasCarLane = true;
-                        break;
-                    }
-                    if (!job.m_ExtraTypeHandle.m_TrackLane.HasComponent(overlap.m_Other))
-                    {
-                        continue;
-                    }
-                    if (job.m_LaneSignalData.TryGetComponent(overlap.m_Other, out var overlapSignal))
-                    {
-                        laneSignal.m_GroupMask &= (ushort)~overlapSignal.m_GroupMask;
-                    }
-                }
-                if (hasCarLane)
-                {
-                    continue;
-                }
-            }
+        // V426.15: Loop 4 DEAKTIVIERT — war "Set up pedestrian crossings at tracks"
+        // ROOT CAUSE des Stuck-Forever Bugs: Dieser Loop überschrieb die korrekte
+        // Signal-Zuweisung aus Loop 1 und entfernte Track-Phasen von Crosswalks.
+        // Da Tram+Fußgänger dieselbe Phase teilen (Loop 1), wurde die einzige
+        // grüne Phase entfernt → MASK=0 → Fußgänger konnten NIE queren.
+        // CS2's natives Tram-Vorrang-System regelt Tram/Fußgänger-Konflikte.
+        // ProcessLanes wird NUR für CustomPhase aufgerufen — Loop 1 reicht.
 
-            Simulation.PatchedTrafficLightSystem.UpdateLaneSignal(trafficLights, ref laneSignal, ref extraLaneSignal);
-            if (!job.m_LaneSignalData.HasComponent(subLane))
-            {
-                job.m_CommandBuffer.AddComponent(unfilteredChunkIndex, subLane, laneSignal);
-            }
-            if (!job.m_ExtraTypeHandle.m_ExtraLaneSignal.HasComponent(subLane))
-            {
-                job.m_CommandBuffer.AddComponent(unfilteredChunkIndex, subLane, extraLaneSignal);
-            }
-            job.m_CommandBuffer.SetComponent(unfilteredChunkIndex, subLane, laneSignal);
-            job.m_CommandBuffer.SetComponent(unfilteredChunkIndex, subLane, extraLaneSignal);
-        }
-        
         // V200: Dispose laneConnectionMap - Allocator.Temp, no longer needed
         laneConnectionMap.Dispose();
     }

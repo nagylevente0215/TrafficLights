@@ -133,7 +133,7 @@ const HintText = styled.div`
 // =============================================================================
 
 // TTE Logo — C6a Radar Design
-const TTEIcon = ({ size = 32 }: { size?: number }) => (
+const TTEIcon = ({ size = 36 }: { size?: number }) => (
   <svg width={size} height={size} viewBox="0 0 100 100" fill="none">
     <circle cx="50" cy="50" r="44" fill="none" stroke="rgba(255,255,255,0.3)" strokeWidth="1.5"/>
     <line x1="50" y1="6" x2="50" y2="12" stroke="rgba(255,255,255,0.5)" strokeWidth="2"/>
@@ -198,7 +198,7 @@ export default function JunctionSelection({ onClose }: JunctionSelectionProps) {
       <Header>
         <HeaderLeft>
           <HeaderIconBox>
-            <TTEIcon size={32} />
+            <TTEIcon size={36} />
           </HeaderIconBox>
           <HeaderTitle>{t('EditIntersectionPhases', 'Kreuzungsphasen bearbeiten')}</HeaderTitle>
         </HeaderLeft>

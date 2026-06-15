@@ -71,198 +71,9 @@ public class Mod : IMod
 
     private static C2VM.TrafficToolEssentials.Systems.TrafficLightSystems.Simulation.PatchedTrafficLightSystem m_PatchedTrafficLightSystem;
 
-    /// <summary>
-    /// Static constructor - runs as early as possible when the assembly is loaded.
-    /// This attempts to migrate/fix the old .coc file BEFORE the game tries to parse it.
-    /// </summary>
     static Mod()
     {
-        RepairCorruptCocFile();
         DeleteLegacyCocFile();
-    }
-
-    /// <summary>
-    /// V236: Repairs corrupt .coc files by OVERWRITING them with valid defaults.
-    /// This runs in static constructor - but the game may have already cached the file.
-    /// After this fix, a RESTART will load the valid file.
-    /// </summary>
-    private static void RepairCorruptCocFile()
-    {
-        string logPath = null;
-        try
-        {
-            string localLowPath = System.Environment.GetFolderPath(System.Environment.SpecialFolder.LocalApplicationData);
-            localLowPath = System.IO.Path.Combine(System.IO.Directory.GetParent(localLowPath).FullName, "LocalLow");
-            string cs2Path = System.IO.Path.Combine(localLowPath, "Colossal Order", "Cities Skylines II");
-            
-            // V236 DEBUG: Write a log file to verify this code runs
-            logPath = System.IO.Path.Combine(cs2Path, "TTE_COC_Recovery_Debug.log");
-            System.IO.File.AppendAllText(logPath, $"\n[{System.DateTime.Now:yyyy-MM-dd HH:mm:ss}] === RepairCorruptCocFile() V236 START ===\n");
-
-            // Main settings file
-            string settingsDir = System.IO.Path.Combine(cs2Path, "ModsSettings", "C2VM.TrafficToolEssentials");
-            string mainCocFile = System.IO.Path.Combine(settingsDir, "Settings.coc");
-            
-            System.IO.File.AppendAllText(logPath, $"  Checking: {mainCocFile}\n");
-            
-            if (System.IO.File.Exists(mainCocFile))
-            {
-                System.IO.File.AppendAllText(logPath, $"    EXISTS - checking if corrupt...\n");
-                
-                bool isCorrupt = IsFilePotentiallyCorrupt(mainCocFile, logPath);
-                
-                if (isCorrupt)
-                {
-                    System.IO.File.AppendAllText(logPath, $"    CORRUPT! Overwriting with valid default...\n");
-                    
-                    // V236: OVERWRITE with valid COC content (not just delete!)
-                    // This ensures the file is valid for the next game start
-                    string validCocContent = GetValidDefaultCocContent();
-                    
-                    try 
-                    { 
-                        System.IO.File.WriteAllText(mainCocFile, validCocContent);
-                        System.IO.File.AppendAllText(logPath, $"    OVERWRITTEN with valid content ({validCocContent.Length} bytes)\n");
-                        System.IO.File.AppendAllText(logPath, $"    NOTE: Game may still show error THIS session (cached old version)\n");
-                        System.IO.File.AppendAllText(logPath, $"    RESTART the game and it should work!\n");
-                    }
-                    catch (System.Exception ex)
-                    {
-                        System.IO.File.AppendAllText(logPath, $"    OVERWRITE FAILED: {ex.Message}\n");
-                    }
-                }
-                else
-                {
-                    System.IO.File.AppendAllText(logPath, $"    OK - file appears valid\n");
-                }
-            }
-            else
-            {
-                System.IO.File.AppendAllText(logPath, $"    Does not exist - creating default...\n");
-                
-                // V236: Create directory and file if it doesn't exist
-                try
-                {
-                    if (!System.IO.Directory.Exists(settingsDir))
-                    {
-                        System.IO.Directory.CreateDirectory(settingsDir);
-                    }
-                    System.IO.File.WriteAllText(mainCocFile, GetValidDefaultCocContent());
-                    System.IO.File.AppendAllText(logPath, $"    Created default settings file\n");
-                }
-                catch (System.Exception ex)
-                {
-                    System.IO.File.AppendAllText(logPath, $"    CREATE FAILED: {ex.Message}\n");
-                }
-            }
-
-            // Delete legacy files
-            string[] legacyCocFiles = new string[]
-            {
-                System.IO.Path.Combine(cs2Path, "C2VM-TrafficToolEssentials.coc"),
-                System.IO.Path.Combine(cs2Path, "C2VM-TrafficLightsEnhancement.coc"),
-                System.IO.Path.Combine(cs2Path, "ModsSettings", "C2VM.TrafficLightsEnhancement", "Settings.coc")
-            };
-
-            foreach (string cocFile in legacyCocFiles)
-            {
-                if (System.IO.File.Exists(cocFile))
-                {
-                    try { System.IO.File.Delete(cocFile); } catch { }
-                }
-            }
-            
-            System.IO.File.AppendAllText(logPath, $"[{System.DateTime.Now:yyyy-MM-dd HH:mm:ss}] === RepairCorruptCocFile() V236 END ===\n");
-        }
-        catch (System.Exception ex)
-        {
-            // Don't crash the game if this fails - just silently continue
-            if (logPath != null)
-            {
-                try { System.IO.File.AppendAllText(logPath, $"  EXCEPTION: {ex.Message}\n"); } catch { }
-            }
-        }
-    }
-
-    /// <summary>
-    /// V418.68: Returns a valid default COC file content.
-    /// This is the minimal valid structure for a TTE settings file.
-    /// IMPORTANT: Keep in sync with Settings.cs fields!
-    /// </summary>
-    private static string GetValidDefaultCocContent()
-    {
-        return @"{
-  ""$version"": 1,
-  ""$type"": ""C2VM.TrafficToolEssentials.Settings, C2VM.TrafficToolEssentials"",
-  ""Locale"": ""auto"",
-  ""CompatibilityMode"": false,
-  ""DefaultSplitPhasing"": false,
-  ""DefaultAlwaysGreenKerbsideTurn"": false,
-  ""DefaultExclusivePedestrian"": false,
-  ""DebugLogging"": false,
-  ""DepotZonesEnabled"": true,
-  ""SuppressCanaryWarningVersion"": """",
-  ""MainPanelToggle"": {
-    ""$type"": ""Game.Input.ProxyBinding, Game"",
-    ""m_Modifiers"": [],
-    ""m_Combos"": [{
-      ""$type"": ""Game.Input.InputCombination, Game"",
-      ""m_Path"": ""<Keyboard>/k"",
-      ""m_Modifiers"": []
-    }]
-  },
-  ""IntersectionToolToggle"": {
-    ""$type"": ""Game.Input.ProxyBinding, Game"",
-    ""m_Modifiers"": [],
-    ""m_Combos"": [{
-      ""$type"": ""Game.Input.InputCombination, Game"",
-      ""m_Path"": ""<Keyboard>/j"",
-      ""m_Modifiers"": []
-    }]
-  }
-}";
-    }
-
-    /// <summary>
-    /// V236: Checks if a COC file is potentially corrupt.
-    /// Returns true if the file appears to be corrupt and should be replaced.
-    /// </summary>
-    private static bool IsFilePotentiallyCorrupt(string filePath, string logPath)
-    {
-        try
-        {
-            string content = System.IO.File.ReadAllText(filePath);
-            
-            // Empty file = corrupt
-            if (string.IsNullOrWhiteSpace(content))
-            {
-                if (logPath != null) System.IO.File.AppendAllText(logPath, $"      Reason: File is empty\n");
-                return true;
-            }
-            
-            // File should be valid JSON starting with { and ending with }
-            string trimmed = content.Trim();
-            if (!trimmed.StartsWith("{"))
-            {
-                if (logPath != null) System.IO.File.AppendAllText(logPath, $"      Reason: File doesn't start with {{\n");
-                return true;
-            }
-            
-            if (!trimmed.EndsWith("}"))
-            {
-                if (logPath != null) System.IO.File.AppendAllText(logPath, $"      Reason: File doesn't end with }}\n");
-                return true;
-            }
-            
-            if (logPath != null) System.IO.File.AppendAllText(logPath, $"      All checks passed - file is valid\n");
-            return false;
-        }
-        catch (System.Exception ex)
-        {
-            if (logPath != null) System.IO.File.AppendAllText(logPath, $"      Reason: Exception reading file: {ex.Message}\n");
-            // If we can't read it, assume it's corrupt
-            return true;
-        }
     }
 
     /// <summary>
@@ -375,6 +186,14 @@ public class Mod : IMod
             {
                 System.IO.Directory.Delete(oldSettingsFolder, true);
                 LogDebug($"Deleted legacy settings folder: {oldSettingsFolder}");
+            }
+
+            // V424.01: Remove orphaned debug log from V234/V236 COC recovery (removed in V423.00)
+            string debugLogFile = System.IO.Path.Combine(cs2Path, "TTE_COC_Recovery_Debug.log");
+            if (System.IO.File.Exists(debugLogFile))
+            {
+                System.IO.File.Delete(debugLogFile);
+                LogDebug($"Deleted orphaned debug log: {debugLogFile}");
             }
         }
         catch (System.Exception ex)

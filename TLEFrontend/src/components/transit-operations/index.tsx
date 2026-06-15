@@ -7,6 +7,7 @@ import { bindValue, useValue } from 'cs2/api';
 import { LocaleContext } from '@/context';
 import { getString } from '@/localisations';
 import Scrollable from '@/components/common/scrollable';
+import IntersectionOverview from '@/components/intersection-overview';
 import {
   OPS_AMBER, OPS_AMBER_LIGHT,
   OPS_TEAL, OPS_TEAL_LIGHT
@@ -14,7 +15,7 @@ import {
 
 // V400.29: EXAKT wie Traffic Light Tool Sparkline
 const CHART_GREEN = 'rgba(100, 210, 160, 0.9)';  // Mint-Gruen wie Traffic Light Tool
-const CHART_GREEN_GLOW = 'rgba(100, 210, 160, 0.35)';  // Fuer subtilen Glow
+// V426.41: CHART_GREEN_GLOW entfernt (Glow-Linie eliminiert, IV-Convention)
 
 // V416.1: Individualverkehr Farben
 const IV_COLORS = {
@@ -129,6 +130,31 @@ const getHeroLabelFontSize = (text: string): string => {
   return '10rem'; // Standard
 };
 
+// V426.46: Dynamische Font-Reduktion für Header (IO-Convention)
+// V426.76: Natural Sort — funktioniert ohne Intl.Collator (Cohtml hat kein Intl)
+const naturalCompare = (a: string, b: string): number => {
+  const aParts = a.toLowerCase().split(/(\d+)/);
+  const bParts = b.toLowerCase().split(/(\d+)/);
+  for (let i = 0; i < Math.min(aParts.length, bParts.length); i++) {
+    const aNum = parseInt(aParts[i], 10);
+    const bNum = parseInt(bParts[i], 10);
+    if (!isNaN(aNum) && !isNaN(bNum)) {
+      if (aNum !== bNum) return aNum - bNum;
+    } else {
+      if (aParts[i] < bParts[i]) return -1;
+      if (aParts[i] > bParts[i]) return 1;
+    }
+  }
+  return a.length - b.length;
+};
+
+const getHeaderFontSize = (text: string, colWidth: number): string | undefined => {
+  const estWidth = text.length * 6.5 + Math.max(0, text.length - 1) * 0.5;
+  if (estWidth <= colWidth * 0.85) return undefined;
+  if (estWidth <= colWidth) return '9rem';
+  return '8rem';
+};
+
 // ========================================
 // Spacing
 // ========================================
@@ -150,10 +176,10 @@ const COL = {
   name: 180,       // Line name field (was 130)
   vehicles: 55,    // Vehicle count (was 45)
   pax: 65,         // Current passengers (was 55)
-  paxChart: 130,   // PAX (1H) mini chart (was 105)
+  paxChart: 118,   // V426.49: PAX (1H) mini chart (kompensiert Divider auf vehicles+pax+waiting)
   waiting: 65,     // Waiting passengers (was 55)
-  waitChart: 130,  // WARTEN (1H) mini chart (was 105)
-  occupancy: 110,  // Occupancy bar + percentage (was 70)
+  waitChart: 118,  // V426.49: WARTEN (1H) mini chart (kompensiert Divider)
+  occupancy: 98,   // V426.49: Occupancy (kompensiert Divider)
   expand: 32,      // Expand/collapse icon (was 28)
 };
 // Total width calculation for min-width
@@ -282,24 +308,33 @@ const TabBar = styled.div`
   border-bottom: 1rem solid rgba(255, 255, 255, 0.06);
 `;
 
-// V418.84: Tabs with equal width (310rem = 930/3), text adapts via font-size scaling
-const Tab = styled.div<{ $active?: boolean; $isLast?: boolean }>`
-  width: 310rem;
+// V426.11: Tabs with equal width (232.5rem = 930/4), text adapts via font-size scaling
+const Tab = styled.div<{ $active?: boolean; $isLast?: boolean; $length?: number }>`
+  width: 232.5rem;
   padding: ${SP.md} ${SP.sm};
   text-align: center;
-  font-size: 12rem;
+  font-size: ${(p: { $active?: boolean; $isLast?: boolean; $length?: number }) => {
+    const len = p.$length || 0;
+    // V426.96: Schwellwerte angehoben — die längsten Labels (bis 24 Zeichen, z.B. ru
+    // "Индивидуальный транспорт") bleiben gut lesbar. Tab-Breite 232.5rem hat reichlich Platz
+    // (24 Zeichen × ~0.6 × 10rem ≈ 144rem < 216.5rem nutzbar). "Individualverkehr" (de, 17) → 11rem.
+    if (len <= 11) return '12rem';
+    if (len <= 18) return '11rem';
+    if (len <= 24) return '10rem';
+    return '9rem';
+  }};
   font-weight: 600;
   cursor: pointer;
   border-radius: 0;
   overflow: hidden;
   white-space: nowrap;
-  color: ${(p: { $active?: boolean; $isLast?: boolean }) => p.$active ? OPS_AMBER_LIGHT : 'var(--textColorDim)'};
-  background: ${(p: { $active?: boolean; $isLast?: boolean }) => p.$active ? 'rgba(0, 0, 0, 0.2)' : 'transparent'};
-  border-bottom: 2rem solid ${(p: { $active?: boolean; $isLast?: boolean }) => p.$active ? OPS_AMBER : 'transparent'};
-  border-right: ${(p: { $active?: boolean; $isLast?: boolean }) => p.$isLast ? 'none' : '1rem solid rgba(255, 255, 255, 0.08)'};
+  color: ${(p: { $active?: boolean; $isLast?: boolean; $length?: number }) => p.$active ? OPS_AMBER_LIGHT : 'var(--textColorDim)'};
+  background: ${(p: { $active?: boolean; $isLast?: boolean; $length?: number }) => p.$active ? 'rgba(0, 0, 0, 0.2)' : 'transparent'};
+  border-bottom: 2rem solid ${(p: { $active?: boolean; $isLast?: boolean; $length?: number }) => p.$active ? OPS_AMBER : 'transparent'};
+  border-right: ${(p: { $active?: boolean; $isLast?: boolean; $length?: number }) => p.$isLast ? 'none' : '1rem solid rgba(255, 255, 255, 0.08)'};
   &:hover {
-    color: ${(p: { $active?: boolean; $isLast?: boolean }) => p.$active ? OPS_AMBER_LIGHT : 'var(--textColor)'};
-    background: ${(p: { $active?: boolean; $isLast?: boolean }) => p.$active ? 'rgba(0, 0, 0, 0.2)' : 'rgba(255, 255, 255, 0.04)'};
+    color: ${(p: { $active?: boolean; $isLast?: boolean; $length?: number }) => p.$active ? OPS_AMBER_LIGHT : 'var(--textColor)'};
+    background: ${(p: { $active?: boolean; $isLast?: boolean; $length?: number }) => p.$active ? 'rgba(0, 0, 0, 0.2)' : 'rgba(255, 255, 255, 0.04)'};
   }
 `;
 
@@ -377,7 +412,7 @@ const getTransitIcon = (typeId: number) => {
 // V400.23: Modern pill-style sub-tab container
 const SubTabBar = styled.div`
   display: flex;
-  gap: ${SP.sm};
+  gap: 0; /* V426.92 (A1-1): Cohtml ignoriert gap → Abstand via margin-right auf SubTab ($isLast) */
   padding: ${SP.sm};
   background: rgba(0, 0, 0, 0.25);
   border-radius: 0;
@@ -388,6 +423,8 @@ const SubTabBar = styled.div`
 // V413.27: More subtle inactive background, removed lift effect
 const SubTab = styled.div<{ $active?: boolean; $isLast?: boolean }>`
   flex: 1;
+  /* V426.92 (A1-1): ersetzt das von Cohtml ignorierte gap der SubTabBar */
+  margin-right: ${(p: { $isLast?: boolean }) => p.$isLast ? '0' : SP.sm};
   display: flex;
   flex-direction: row;
   align-items: center;
@@ -446,10 +483,12 @@ const SubTabText = styled.div<{ $length?: number }>`
   text-align: center;
   font-size: ${(p: { $length?: number }) => {
     const len = p.$length || 0;
-    if (len <= 5) return '1em';
-    if (len <= 8) return '0.9em';
-    if (len <= 11) return '0.8em';
-    return '0.7em';
+    // V426.96: Bereich gestaucht (Min 0.85em statt 0.7em). Längster Untertab über alle 15 Sprachen
+    // ist "Straßenbahn" (de, 11 Zeichen) → jetzt 0.85em statt 0.8em (+6%); effektiv ×0.75 (SubTab-Basis).
+    // 4 Untertabs flex:1 — bewusst moderat gehalten, um Overflow im schmalen Container zu vermeiden.
+    if (len <= 6) return '1em';
+    if (len <= 9) return '0.92em';
+    return '0.85em';
   }};
 `;
 
@@ -846,11 +885,15 @@ const IV_HeroIcon = styled.span`
 `;
 
 // V418.16: Etwas kleinere Schrift
+// V426.77: Overflow-Schutz (Sicherheitsnetz für Card-Titel)
 const IV_HeroLabel = styled.span`
   color: rgba(255, 255, 255, 0.6);
   font-size: 10rem;
   text-transform: uppercase;
   letter-spacing: 0.5rem;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
 `;
 
 // V418.16: Kleinere Schrift + mehr Abstand zum Badge
@@ -886,10 +929,12 @@ const IV_LKWLegend = styled.div`
   justify-content: flex-start;
 `;
 
-// V418.1: Kein margin-bottom mehr nötig (kein wrap)
+// V426.77: flex-shrink + min-width:0 damit Items bei langen Labels schrumpfen
 const IV_LKWItem = styled.div`
   display: flex;
   align-items: center;
+  flex-shrink: 1;
+  min-width: 0;
   margin-right: ${SP.sm};
   &:last-child { margin-right: 0; }
 `;
@@ -901,9 +946,15 @@ const IV_LKWValue = styled.span<{ $color: string }>`
   margin-right: 4rem;
 `;
 
+// V426.77: Overflow-Schutz für Legenden-Labels (Sicherheitsnetz nach Locale-Kürzung)
 const IV_LKWLabel = styled.span`
   color: rgba(255, 255, 255, 0.5);
   font-size: 10rem;
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
 `;
 
 // V418.18: Info Cards entfernt — Passagiere + Cargo jetzt in Stacked Columns
@@ -1263,11 +1314,12 @@ const IV_Chart24h: React.FC<IV_Chart24hProps> = ({
             strokeLinejoin="round"
           />
 
-          {/* Current Value Dot */}
-          <circle
-            cx={chartWidth}
-            cy={currentY}
-            r="5"
+          {/* V426: Current value indicator (square — Cohtml distorts circles) */}
+          <rect
+            x={chartWidth - 4}
+            y={currentY - 4}
+            width="8"
+            height="8"
             fill={color}
             stroke="rgba(0,0,0,0.3)"
             strokeWidth="2"
@@ -1327,9 +1379,12 @@ const Row = styled.div<{ $gap?: string }>`
 // ========================================
 
 // V400.23: More generous spacing for KPI cards
+// V426.92 (A1-1): HINWEIS — KpiRow/KpiBox/KpiValue/KpiLabel sind aktuell TOTER Code
+// (nur via `void`-Statement referenziert, nie gerendert). Pattern hier trotzdem Cohtml-korrekt
+// gehalten, falls reaktiviert. Kandidat für Löschung in einem separaten Cleanup.
 const KpiRow = styled.div`
   display: flex;
-  gap: ${SP.md};
+  gap: 0; /* V426.92 (A1-1): Cohtml ignoriert gap → Abstand via margin-right auf KpiBox */
   padding: ${SP.md} ${SP.lg};
   margin-bottom: ${SP.md};
 `;
@@ -1337,6 +1392,9 @@ const KpiRow = styled.div`
 // V400.23: Softer KPI boxes with gradient background
 const KpiBox = styled.div<{ $accent?: string }>`
   flex: 1;
+  /* V426.92 (A1-1): ersetzt das von Cohtml ignorierte gap der KpiRow */
+  margin-right: ${SP.md};
+  &:last-child { margin-right: 0; }
   background: linear-gradient(135deg, rgba(0, 0, 0, 0.25), rgba(0, 0, 0, 0.15));
   border-radius: 0;
   padding: ${SP.lg} ${SP.xl};
@@ -1510,7 +1568,7 @@ const HeaderCell = styled.div<{ $width: number; $align?: string; $divider?: bool
   display: flex;
   align-items: center;
   justify-content: ${(p) => p.$align === 'center' ? 'center' : 'flex-start'};
-  gap: 3rem;
+  gap: 5rem;
   font-size: 10rem;
   font-weight: 700;
   text-transform: uppercase;
@@ -1520,11 +1578,12 @@ const HeaderCell = styled.div<{ $width: number; $align?: string; $divider?: bool
     color: ${(p) => p.$sortable ? 'rgba(255, 255, 255, 0.8)' : 'rgba(255, 255, 255, 0.5)'};
   }
 `;
-// V400.30: Sort indicator - kompakt
-const SortArrow = styled.span<{ $active?: boolean }>`
-  font-size: 7rem;
-  color: ${(p) => p.$active ? OPS_AMBER : 'rgba(255, 255, 255, 0.4)'};
-`;
+// V426.68: SVG Sort Icon (Material Design chevron paths, Apache 2.0)
+const SortIcon = ({ active, asc }: { active?: boolean; asc?: boolean }) => (
+  <svg width="12" height="12" viewBox="0 0 24 24" fill="none" style={{ flexShrink: 0 }}>
+    <path d={asc ? "M7.41,15.41L12,10.83L16.59,15.41L18,14L12,8L6,14L7.41,15.41Z" : "M7.41,8.58L12,13.17L16.59,8.58L18,10L12,16L6,10L7.41,8.58Z"} fill={active ? OPS_AMBER : 'rgba(255, 255, 255, 0.35)'} />
+  </svg>
+);
 
 // V413.18: Kein cursor/hover hier - nur auf LineRow (damit Details nicht klickbar sind)
 const LineItem = styled.div<{ $borderColor?: string }>`
@@ -2008,19 +2067,20 @@ const ExpandIcon = styled.span`
 `;
 
 // V413.18: Hellerer Hintergrund (nicht mehr "void") - wie CS2 Panels
+// V426.42: Padding komprimiert (IO-Convention: SP.xl→SP.md)
 const LineDetails = styled.div`
-  padding: ${SP.xl};
+  padding: ${SP.md};
   background: linear-gradient(180deg, rgba(30, 40, 55, 0.6), rgba(25, 35, 50, 0.5));
   border-top: 1rem solid rgba(255, 255, 255, 0.08);
   margin-top: ${SP.xs};
 `;
 
-// V413.13: Tool Cards 2x2 Grid
+// V426.42: Margins komprimiert (weniger Abstand zum Chart darüber)
 const ToolCardsGrid = styled.div`
   display: flex;
   flex-direction: column;
-  margin-top: ${SP.lg};
-  padding-top: ${SP.lg};
+  margin-top: ${SP.sm};
+  padding-top: ${SP.sm};
   border-top: 1rem solid rgba(255, 255, 255, 0.06);
 `;
 
@@ -2206,15 +2266,17 @@ const PlaceholderLine = styled.div`
 
 
 // V400.23: Chart container with gradient background
+// V426.42: Padding + Margin komprimiert (IO-Convention)
 const ChartContainer = styled.div`
   background: linear-gradient(180deg, rgba(0, 0, 0, 0.2), rgba(0, 0, 0, 0.1));
   border-radius: 0;
-  padding: ${SP.xl};
-  margin-top: ${SP.md};
+  padding: ${SP.lg};
+  margin-top: ${SP.sm};
   border: 1rem solid rgba(255, 255, 255, 0.06);
 `;
 
 // V400.23: Softer stats row with gradient
+// V426.42: margin-bottom komprimiert (IO-Convention: SP.md→SP.sm)
 const DetailStatsRow = styled.div`
   display: flex;
   align-items: stretch;
@@ -2222,7 +2284,7 @@ const DetailStatsRow = styled.div`
   border-radius: 0;
   border: 1rem solid rgba(255, 255, 255, 0.06);
   overflow: hidden;
-  margin-bottom: ${SP.md};
+  margin-bottom: ${SP.sm};
 `;
 
 const DetailStatCell = styled.div<{ $isLast?: boolean }>`
@@ -2231,16 +2293,18 @@ const DetailStatCell = styled.div<{ $isLast?: boolean }>`
   flex-direction: column;
   align-items: center;
   justify-content: center;
-  padding: 14rem 8rem;
+  padding: ${SP.sm} ${SP.xs};
   text-align: center;
   border-right: ${(p: { $isLast?: boolean }) => p.$isLast ? 'none' : '1rem solid rgba(255, 255, 255, 0.08)'};
 `;
 
+// V426.44: IO-Convention (1.1em, 2rem margin) + nowrap für % Symbol
 const DetailStatValue = styled.div<{ $color?: string }>`
-  font-size: 1.2em;
+  font-size: 1.1em;
   font-weight: 700;
+  white-space: nowrap;
   color: ${(p: { $color?: string }) => p.$color || OPS_AMBER_LIGHT};
-  margin-bottom: 4rem;
+  margin-bottom: 2rem;
 `;
 
 const DetailStatLabel = styled.div`
@@ -3023,46 +3087,37 @@ const AreaChart = React.memo(function AreaChart({
           <ChartDivider $pos={50} />
           <ChartDivider $pos={75} style={{ background: 'rgba(255, 255, 255, 0.06)' }} />
           <svg width="100%" height="100%" viewBox={`0 0 ${width} ${chartHeight}`} preserveAspectRatio="none">
-            {/* V400.30: Grid lines - volle Breite */}
+            {/* V426.41: Dashed grid (IV-Convention) */}
             <line x1={0} y1={0} x2={width} y2={0}
-              stroke="rgba(255,255,255,0.06)" strokeWidth="0.5" />
+              stroke="rgba(255,255,255,0.1)" strokeWidth="1" strokeDasharray="4,4" />
             <line x1={0} y1={chartHeight / 2} x2={width} y2={chartHeight / 2}
-              stroke="rgba(255,255,255,0.06)" strokeWidth="0.5" />
+              stroke="rgba(255,255,255,0.1)" strokeWidth="1" strokeDasharray="4,4" />
             <line x1={0} y1={chartHeight} x2={width} y2={chartHeight}
-              stroke="rgba(255,255,255,0.06)" strokeWidth="0.5" />
+              stroke="rgba(255,255,255,0.1)" strokeWidth="1" strokeDasharray="4,4" />
 
-            {/* V400.29: Trend line wie Traffic Light Tool */}
+            {/* V426.41: Single line (kein Glow) + Rect-Indikator (IV-Convention) */}
             {hasData && points && (
-              <>
-                {/* Subtle glow */}
-                <polyline
-                  points={points}
-                  fill="none"
-                  stroke={CHART_GREEN_GLOW}
-                  strokeWidth="4"
-                  strokeLinecap="round"
-                  strokeLinejoin="round"
-                />
-                {/* V413.34: Main line - slightly thicker for elegance */}
-                <polyline
-                  points={points}
-                  fill="none"
-                  stroke={color}
-                  strokeWidth="2"
-                  strokeLinecap="round"
-                  strokeLinejoin="round"
-                />
-              </>
+              <polyline
+                points={points}
+                fill="none"
+                stroke={color}
+                strokeWidth="2"
+                strokeLinecap="round"
+                strokeLinejoin="round"
+              />
             )}
 
-            {/* V413.34: Live dot - slightly larger */}
+            {/* V426.41: Now-Indikator (Quadrat — Cohtml verzerrt Kreise) */}
             {hasData && (
-              <>
-                {/* Glow */}
-                <circle cx={lastX} cy={lastY} r="6" fill={CHART_GREEN_GLOW} />
-                {/* Core dot */}
-                <circle cx={lastX} cy={lastY} r="4" fill={color} />
-              </>
+              <rect
+                x={lastX - 4}
+                y={lastY - 4}
+                width="8"
+                height="8"
+                fill={color}
+                stroke="rgba(0,0,0,0.3)"
+                strokeWidth="2"
+              />
             )}
           </svg>
         </AreaChartArea>
@@ -3400,7 +3455,7 @@ interface TransitOperationsPanelProps {
 export default function TransitOperationsPanel({ onClose, onOpenDepotZones, expandedLines: controlledExpandedLines, onExpandedLinesChange }: TransitOperationsPanelProps) {
   const locale = useContext(LocaleContext);
 
-  const [activeTab, setActiveTab] = useState<'overview' | 'transit' | 'individual'>('overview');
+  const [activeTab, setActiveTab] = useState<'overview' | 'transit' | 'individual' | 'intersections'>('overview');
   const [activeTransitType, setActiveTransitType] = useState(0);
   const [transitLines, setTransitLines] = useState<any[]>([]);
   // V418.59: Multi-Expand — Support both controlled and uncontrolled modes
@@ -3429,17 +3484,17 @@ export default function TransitOperationsPanel({ onClose, onOpenDepotZones, expa
   }, [onExpandedLinesChange]);
 
   // V400.26: Sorting state
-  const [sortColumn, setSortColumn] = useState<string | null>(null);
-  const [sortDirection, setSortDirection] = useState<'asc' | 'desc'>('desc');
+  const [sortColumn, setSortColumn] = useState<string | null>('name'); // V426.70: Default nach Linienname → stabile Reihenfolge
+  const [sortDirection, setSortDirection] = useState<'asc' | 'desc'>('asc'); // V426.70: Alphabetisch aufsteigend
 
   // V400.26: Sort handler
   const handleSort = useCallback((column: string) => {
     if (sortColumn === column) {
-      // Toggle direction
       setSortDirection(prev => prev === 'asc' ? 'desc' : 'asc');
     } else {
       setSortColumn(column);
-      setSortDirection('desc');
+      // V426.76: Name startet ASC (alphabetisch), numerische Spalten starten DESC
+      setSortDirection(column === 'name' ? 'asc' : 'desc');
     }
   }, [sortColumn]);
 
@@ -3498,7 +3553,7 @@ export default function TransitOperationsPanel({ onClose, onOpenDepotZones, expa
   }, [vehicleStatsJson]);
 
   // Callbacks
-  const handleTabChange = useCallback((tab: 'overview' | 'transit' | 'individual') => {
+  const handleTabChange = useCallback((tab: 'overview' | 'transit' | 'individual' | 'intersections') => {
     setActiveTab(tab);
   }, []);
 
@@ -3789,6 +3844,14 @@ export default function TransitOperationsPanel({ onClose, onOpenDepotZones, expa
   const sortedTransitLines = useMemo(() => {
     if (!sortColumn) return transitLines;
     return [...transitLines].sort((a: any, b: any) => {
+      // V426.67: String-Sort für Linienname, numerisch für alles andere
+      // V426.76: naturalCompare statt localeCompare (Cohtml hat kein Intl.Collator)
+      if (sortColumn === 'name') {
+        const aName = a.name || '';
+        const bName = b.name || '';
+        const cmp = naturalCompare(aName, bName);
+        return sortDirection === 'asc' ? cmp : -cmp;
+      }
       const aVal = a[sortColumn] || 0;
       const bVal = b[sortColumn] || 0;
       return sortDirection === 'asc' ? aVal - bVal : bVal - aVal;
@@ -3814,7 +3877,7 @@ export default function TransitOperationsPanel({ onClose, onOpenDepotZones, expa
         <HeaderLeft>
           <LiveBadge>
             <LiveDot />
-            <LiveText>LIVE</LiveText>
+            <LiveText>{t('TRANSIT_Live')}</LiveText>
           </LiveBadge>
           <HeaderDivider />
           <PanelTitle>{t('TRANSIT_PanelTitle')}</PanelTitle>
@@ -3827,21 +3890,29 @@ export default function TransitOperationsPanel({ onClose, onOpenDepotZones, expa
       </PanelHeader>
 
       <TabBar>
-        <Tab $active={activeTab === 'overview'} onClick={() => handleTabChange('overview')}>
+        <Tab $active={activeTab === 'overview'} $length={t('TRANSIT_Overview').length} onClick={() => handleTabChange('overview')}>
           {t('TRANSIT_Overview')}
         </Tab>
-        <Tab $active={activeTab === 'transit'} onClick={() => handleTabChange('transit')}>
+        <Tab $active={activeTab === 'transit'} $length={t('TRANSIT_PublicTransit').length} onClick={() => handleTabChange('transit')}>
           {t('TRANSIT_PublicTransit')}
         </Tab>
-        <Tab $active={activeTab === 'individual'} $isLast onClick={() => handleTabChange('individual')}>
+        <Tab $active={activeTab === 'individual'} $length={t('TRANSIT_IndividualTraffic').length} onClick={() => handleTabChange('individual')}>
           {t('TRANSIT_IndividualTraffic')}
+        </Tab>
+        <Tab $active={activeTab === 'intersections'} $isLast $length={t('TRANSIT_Intersections').length} onClick={() => handleTabChange('intersections')}>
+          {t('TRANSIT_Intersections')}
         </Tab>
       </TabBar>
 
       <Scrollable>
         {/* ============ OVERVIEW ============ */}
-        {/* V418.83: display statt && — CSS pre-injection für instant Tab-Wechsel */}
-        <div style={{ display: activeTab === 'overview' ? 'flex' : 'none', flexDirection: 'column', paddingTop: '16rem' }}>
+        {/* V418.83 → V426.94 (B3-1): display:none ersetzt durch &&-Gating. Versteckte Tabs wurden
+            sonst bei jedem ~2s-Tick mit-reconciled (Charts/Listen/Gauges); jetzt echtes Unmount → keine
+            Hintergrund-Arbeit. Trade-off ggü. V418.83 (instant Tab-Wechsel): kurzer Re-Mount + transiente
+            Sub-State-Resets (AreaChart-Flash; unbestätigter Inline-Edit verworfen). Nach B4-1 (IO-
+            Paginierung) ist der Re-Mount-Aufwand vernachlässigbar. */}
+        {activeTab === 'overview' && (
+        <div style={{ display: 'flex', flexDirection: 'column', paddingTop: '16rem' }}>
 
             {/* Row 1: Hero Cards */}
           <OV_Row>
@@ -4014,16 +4085,16 @@ export default function TransitOperationsPanel({ onClose, onOpenDepotZones, expa
               <OV_GaugeContent>
                 <OV_GaugeValueWrap>
                   <OV_GaugeValue $color={
-                    (vehicleStats.roadCondition || 0) >= 70 ? '#4ade80' :
-                    (vehicleStats.roadCondition || 0) >= 40 ? '#fbbf24' : '#ef4444'
+                    (vehicleStats.roadCondition ?? 100) >= 70 ? '#4ade80' :
+                    (vehicleStats.roadCondition ?? 100) >= 40 ? '#fbbf24' : '#ef4444'
                   }>
-                    {vehicleStats.roadCondition || 0}
+                    {vehicleStats.roadCondition ?? 100}
                   </OV_GaugeValue>
                   <OV_GaugeValueLabel>%</OV_GaugeValueLabel>
                 </OV_GaugeValueWrap>
                 <OV_GaugeBarWrap>
                   <OV_GaugeBarOuter>
-                    <OV_GaugeBarFill $pct={vehicleStats.roadCondition || 0} />
+                    <OV_GaugeBarFill $pct={vehicleStats.roadCondition ?? 100} />
                   </OV_GaugeBarOuter>
                   <OV_GaugeBarLabels>
                     <OV_GaugeBarLabel $color="#ef4444">{t('TRANSIT_Poor')}</OV_GaugeBarLabel>
@@ -4076,7 +4147,7 @@ export default function TransitOperationsPanel({ onClose, onOpenDepotZones, expa
                     <OV_TrafficControlIcon color="#6b7280" />
                   </OV_TTEBadgeIcon>
                   <OV_TTEBadgeValue $color="#6b7280">0</OV_TTEBadgeValue>
-                  <OV_TTEBadgeLabel $color="#6b7280">Kontrollzonen</OV_TTEBadgeLabel>
+                  <OV_TTEBadgeLabel $color="#6b7280">{t('TRANSIT_OV_ControlZones', 'Control Zones')}</OV_TTEBadgeLabel>
                 </OV_TTEBadge>
               </OV_TTEGrid>
             </OV_TTEPanel>
@@ -4095,10 +4166,12 @@ export default function TransitOperationsPanel({ onClose, onOpenDepotZones, expa
           </OV_Row>
 
         </div>
+        )}
 
         {/* ============ TRANSIT TAB ============ */}
-        {/* V418.83: display statt && — CSS pre-injection für instant Tab-Wechsel */}
-        <div style={{ display: activeTab === 'transit' ? 'flex' : 'none', flexDirection: 'column' }}>
+        {/* V418.83 → V426.94 (B3-1): display:none → &&-Gating (Begründung siehe Overview-Tab oben). */}
+        {activeTab === 'transit' && (
+        <div style={{ display: 'flex', flexDirection: 'column' }}>
             <SubTabBar>
               {TRANSIT_TYPE_KEYS.map((type, index) => (
                 <SubTab key={type.id}
@@ -4131,20 +4204,22 @@ export default function TransitOperationsPanel({ onClose, onOpenDepotZones, expa
               {/* V400.71: Header mit Localization Keys */}
               <LineListHeader>
                 <HeaderCell $width={COL.badge}><HeaderTagIcon><TagIcon /></HeaderTagIcon></HeaderCell>
-                <HeaderCell $width={COL.name} $divider>{t('TRANSIT_HeaderLine')}</HeaderCell>
-                <HeaderCell $width={COL.vehicles} $align="center" $sortable onClick={() => handleSort('vehicles')}>
-                  {t('TRANSIT_HeaderVehicles')}<SortArrow $active={sortColumn === 'vehicles'}>{sortColumn === 'vehicles' && sortDirection === 'asc' ? '\u25B2' : '\u25BC'}</SortArrow>
+                <HeaderCell $width={COL.name} $divider $sortable $active={sortColumn === 'name'} onClick={() => handleSort('name')}>
+                  <SortIcon active={sortColumn === 'name'} asc={sortColumn === 'name' && sortDirection === 'asc'} />{t('TRANSIT_HeaderLine')}
                 </HeaderCell>
-                <HeaderCell $width={COL.pax} $align="center" $sortable onClick={() => handleSort('passengers')}>
-                  {t('TRANSIT_HeaderPax')}<SortArrow $active={sortColumn === 'passengers'}>{sortColumn === 'passengers' && sortDirection === 'asc' ? '\u25B2' : '\u25BC'}</SortArrow>
+                <HeaderCell $width={COL.vehicles} $align="center" $divider $sortable onClick={() => handleSort('vehicles')} style={{ fontSize: getHeaderFontSize(t('TRANSIT_HeaderVehicles', 'Veh'), COL.vehicles) }}>
+                  <SortIcon active={sortColumn === 'vehicles'} asc={sortColumn === 'vehicles' && sortDirection === 'asc'} />{t('TRANSIT_HeaderVehicles')}
+                </HeaderCell>
+                <HeaderCell $width={COL.pax} $align="center" $divider $sortable onClick={() => handleSort('passengers')} style={{ fontSize: getHeaderFontSize(t('TRANSIT_HeaderPax', 'Pax'), COL.pax) }}>
+                  <SortIcon active={sortColumn === 'passengers'} asc={sortColumn === 'passengers' && sortDirection === 'asc'} />{t('TRANSIT_HeaderPax')}
                 </HeaderCell>
                 <HeaderCell $width={COL.paxChart} $align="center" $divider>{t('TRANSIT_HeaderPax1h')}</HeaderCell>
-                <HeaderCell $width={COL.waiting} $align="center" $sortable onClick={() => handleSort('waitingPassengers')}>
-                  {t('TRANSIT_HeaderWaiting')}<SortArrow $active={sortColumn === 'waitingPassengers'}>{sortColumn === 'waitingPassengers' && sortDirection === 'asc' ? '\u25B2' : '\u25BC'}</SortArrow>
+                <HeaderCell $width={COL.waiting} $align="center" $divider $sortable onClick={() => handleSort('waitingPassengers')} style={{ fontSize: getHeaderFontSize(t('TRANSIT_HeaderWaiting', 'Wait'), COL.waiting) }}>
+                  <SortIcon active={sortColumn === 'waitingPassengers'} asc={sortColumn === 'waitingPassengers' && sortDirection === 'asc'} />{t('TRANSIT_HeaderWaiting')}
                 </HeaderCell>
                 <HeaderCell $width={COL.waitChart} $align="center" $divider>{t('TRANSIT_HeaderWaiting1h')}</HeaderCell>
-                <HeaderCell $width={COL.occupancy} $align="center" $sortable onClick={() => handleSort('occupancy')}>
-                  {t('TRANSIT_HeaderOccupancy')}<SortArrow $active={sortColumn === 'occupancy'}>{sortColumn === 'occupancy' && sortDirection === 'asc' ? '\u25B2' : '\u25BC'}</SortArrow>
+                <HeaderCell $width={COL.occupancy} $align="center" $sortable onClick={() => handleSort('occupancy')} style={{ fontSize: getHeaderFontSize(t('TRANSIT_HeaderOccupancy', 'Occ'), COL.occupancy) }}>
+                  <SortIcon active={sortColumn === 'occupancy'} asc={sortColumn === 'occupancy' && sortDirection === 'asc'} />{t('TRANSIT_HeaderOccupancy')}
                 </HeaderCell>
                 <HeaderCell $width={COL.expand}></HeaderCell>
               </LineListHeader>
@@ -4175,11 +4250,11 @@ export default function TransitOperationsPanel({ onClose, onOpenDepotZones, expa
                         onSave={handleSetLineName}
                       />
                       {/* Col 3: Vehicles (COL.vehicles) */}
-                      <ValueCell $width={COL.vehicles}>
+                      <ValueCell $width={COL.vehicles} $divider>
                         {line.vehicles || 0}
                       </ValueCell>
                       {/* Col 4: Passengers (COL.pax) */}
-                      <ValueCell $width={COL.pax}>
+                      <ValueCell $width={COL.pax} $divider>
                         {formatNumber(line.passengers || 0)}
                       </ValueCell>
                       {/* Col 5: Pax Trend Chart (COL.paxChart) - with divider */}
@@ -4190,7 +4265,7 @@ export default function TransitOperationsPanel({ onClose, onOpenDepotZones, expa
                         divider
                       />
                       {/* Col 6: Waiting (COL.waiting) */}
-                      <ValueCell $width={COL.waiting} $color={OPS_TEAL}>
+                      <ValueCell $width={COL.waiting} $color={OPS_TEAL} $divider>
                         {formatNumber(line.waitingPassengers || 0)}
                       </ValueCell>
                       {/* Col 7: Waiting Trend Chart (COL.waitChart) - with divider */}
@@ -4206,7 +4281,7 @@ export default function TransitOperationsPanel({ onClose, onOpenDepotZones, expa
                           <OccBarFill $pct={line.occupancy || 0} />
                         </OccBarOuter>
                         <OccLabel $pct={line.occupancy || 0}>
-                          {Math.round(line.occupancy || 0)}%
+                          {`${Math.round(line.occupancy || 0)}%`}
                         </OccLabel>
                       </OccWrap>
                       {/* Col 9: Expand (COL.expand) */}
@@ -4236,7 +4311,7 @@ export default function TransitOperationsPanel({ onClose, onOpenDepotZones, expa
                               : (line.occupancy || 0) > 75 ? '#F59E0B'
                               : '#22C55E'
                             }>
-                              {Math.round(line.occupancy || 0)}%
+                              {`${Math.round(line.occupancy || 0)}%`}
                             </DetailStatValue>
                             <DetailStatLabel>{t('TRANSIT_Occupancy')}</DetailStatLabel>
                           </DetailStatCell>
@@ -4259,7 +4334,7 @@ export default function TransitOperationsPanel({ onClose, onOpenDepotZones, expa
                           <AreaChart
                             data={line.history || []}
                             currentValue={line.passengers}
-                            height={120}
+                            height={80}
                             gradientId={`ln24_${line.id}`}
                             t={t}
                           />
@@ -4352,10 +4427,12 @@ export default function TransitOperationsPanel({ onClose, onOpenDepotZones, expa
               </LineList>
             </LineListWrapper>
         </div>
+        )}
 
         {/* ============ INDIVIDUAL TAB ============ */}
-        {/* V418.83: display statt && — CSS pre-injection für instant Tab-Wechsel */}
-        <div style={{ display: activeTab === 'individual' ? 'flex' : 'none', flexDirection: 'column' }}>
+        {/* V418.83 → V426.94 (B3-1): display:none → &&-Gating (Begründung siehe Overview-Tab oben). */}
+        {activeTab === 'individual' && (
+        <div style={{ display: 'flex', flexDirection: 'column' }}>
             {/* V418.29: Hero Cards Row — jetzt oben */}
             <IV_HeroRow>
               {/* ===== PKW + Fahrraeder (breit, mit Bar) ===== */}
@@ -4364,7 +4441,7 @@ export default function TransitOperationsPanel({ onClose, onOpenDepotZones, expa
                 <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: '2rem' }}>
                   <div style={{ display: 'flex', alignItems: 'center' }}>
                     <IV_HeroIcon style={{ display: 'flex' }}><IvCarIcon color={IV_COLORS.pkw} /></IV_HeroIcon>
-                    <IV_HeroLabel>{t('TRANSIT_PersonalCars')}</IV_HeroLabel>
+                    <IV_HeroLabel style={{ fontSize: getHeroLabelFontSize(t('TRANSIT_PersonalCars')) }}>{t('TRANSIT_PersonalCars')}</IV_HeroLabel>
                   </div>
                   {/* V418.93: Fahrraeder Badge rechts */}
                   <div style={{ display: 'flex', alignItems: 'center' }}>
@@ -4413,7 +4490,7 @@ export default function TransitOperationsPanel({ onClose, onOpenDepotZones, expa
               <IV_HeroCardWide $accent={IV_COLORS.lkw}>
                 <IV_HeroHeader>
                   <IV_HeroIcon style={{ display: 'flex' }}><IvTruckIcon color={IV_COLORS.lkw} /></IV_HeroIcon>
-                  <IV_HeroLabel>{t('TRANSIT_Trucks')}</IV_HeroLabel>
+                  <IV_HeroLabel style={{ fontSize: getHeroLabelFontSize(t('TRANSIT_Trucks')) }}>{t('TRANSIT_Trucks')}</IV_HeroLabel>
                 </IV_HeroHeader>
                 <IV_HeroValue>{formatNumber(vehicleStats.trucks || 0)}</IV_HeroValue>
 
@@ -4457,7 +4534,7 @@ export default function TransitOperationsPanel({ onClose, onOpenDepotZones, expa
                 <IV_HeroCardHalf $accent={IV_COLORS.service} $accentTop={IV_COLORS.service}>
                   <IV_HeroHeaderCompact>
                     <IV_HeroIcon style={{ display: 'flex' }}><IvServiceIcon color={IV_COLORS.service} /></IV_HeroIcon>
-                    <IV_HeroLabel>{t('TRANSIT_Service')}</IV_HeroLabel>
+                    <IV_HeroLabel style={{ fontSize: getHeroLabelFontSize(t('TRANSIT_Service')) }}>{t('TRANSIT_Service')}</IV_HeroLabel>
                   </IV_HeroHeaderCompact>
                   <IV_HeroValueCompact>{formatNumber(vehicleStats.serviceVehicles || 0)}</IV_HeroValueCompact>
                 </IV_HeroCardHalf>
@@ -4465,7 +4542,7 @@ export default function TransitOperationsPanel({ onClose, onOpenDepotZones, expa
                 <IV_HeroCardHalf $accent={IV_COLORS.taxi} $accentBottom={IV_COLORS.taxi}>
                   <IV_HeroHeaderCompact>
                     <IV_HeroIcon style={{ display: 'flex' }}><IvTaxiIcon color={IV_COLORS.taxi} /></IV_HeroIcon>
-                    <IV_HeroLabel>{t('TRANSIT_Taxis')}</IV_HeroLabel>
+                    <IV_HeroLabel style={{ fontSize: getHeroLabelFontSize(t('TRANSIT_Taxis')) }}>{t('TRANSIT_Taxis')}</IV_HeroLabel>
                   </IV_HeroHeaderCompact>
                   <IV_HeroValueCompact>{formatNumber(vehicleStats.taxis || 0)}</IV_HeroValueCompact>
                 </IV_HeroCardHalf>
@@ -4562,7 +4639,9 @@ export default function TransitOperationsPanel({ onClose, onOpenDepotZones, expa
                 <IV_StatsContainer>
                   {/* V418.9: Nur Straßenzustand, vereinfacht */}
                   {(() => {
-                    const roadCondition = vehicleStats.roadCondition ?? 87;
+                    // V426.92 (G-2): Backend-Default ist 100 (m_CachedRoadCondition, VehicleStatsSystem)
+                    // → konsistenter Fallback bei noch fehlenden Daten (Panel gerade geöffnet) statt Magic-87.
+                    const roadCondition = vehicleStats.roadCondition ?? 100;
                     return (
                       <IV_GaugeCard>
                         <IV_GaugeTitle>{t('TRANSIT_RoadCondition')}</IV_GaugeTitle>
@@ -4584,6 +4663,12 @@ export default function TransitOperationsPanel({ onClose, onOpenDepotZones, expa
               </IV_ChartStatsRow>
             </IV_ChartWrap>
         </div>
+        )}
+
+        {/* ============ INTERSECTIONS TAB ============ */}
+        {activeTab === 'intersections' && (
+          <IntersectionOverview t={t} />
+        )}
       </Scrollable>
     </PanelContainer>
   );

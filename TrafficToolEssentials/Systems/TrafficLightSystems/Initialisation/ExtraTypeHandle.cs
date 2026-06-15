@@ -31,6 +31,10 @@ public struct ExtraTypeHandle
 
     public ComponentTypeHandle<CustomTrafficLights> m_CustomTrafficLights;
 
+    // V426.86 (C-8): node-lokaler RW-Write in PredefinedPatternsProcessor.ResetExtraLaneSignal (Z.733)
+    // im Parallel-Init-Job → Attribut nötig (sonst Dev-Build-Safety-Exception). isReadOnly geht NICHT,
+    // da geschrieben wird; kein echter Race, weil jede SubLane genau einem Node gehört.
+    [NativeDisableParallelForRestriction]
     public ComponentLookup<ExtraLaneSignal> m_ExtraLaneSignal;
 
     public BufferTypeHandle<EdgeGroupMask> m_EdgeGroupMask;
