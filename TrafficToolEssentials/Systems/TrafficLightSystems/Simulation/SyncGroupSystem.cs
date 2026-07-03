@@ -486,7 +486,7 @@ public partial class SyncGroupSystem : GameSystemBase
 
         if (m_ToRemoveStatesCache.Count > 0 || m_ToRemoveCyclesCache.Count > 0 || m_ToRemoveRefsCache.Count > 0 || m_ToRemoveWarningsCache.Count > 0 || m_ToRemoveBlockedCache.Count > 0)
         {
-            Mod.LogDebug($"[GW-DEBUG] V118/V119/V266: Cleanup removed {m_ToRemoveStatesCache.Count} states, {m_ToRemoveCyclesCache.Count} cycles, {m_ToRemoveRefsCache.Count} refs, {m_ToRemoveWarningsCache.Count} warnings, {m_ToRemoveBlockedCache.Count} blocked");
+            if (Mod.IsDebugLoggingEnabled) Mod.LogDebug($"[GW-DEBUG] V118/V119/V266: Cleanup removed {m_ToRemoveStatesCache.Count} states, {m_ToRemoveCyclesCache.Count} cycles, {m_ToRemoveRefsCache.Count} refs, {m_ToRemoveWarningsCache.Count} warnings, {m_ToRemoveBlockedCache.Count} blocked"); // V426.115: Guards gegen String-Interpolation GC-Druck
         }
     }
     
@@ -542,7 +542,7 @@ public partial class SyncGroupSystem : GameSystemBase
                 // Debug log every 300 frames (~5 seconds)
                 if (m_FrameCounter % 300 == 1 && buffer.Length > 0)
                 {
-                    Mod.LogDebug($"[SyncGroupSystem] UpdateSync: frame {m_FrameCounter}, {buffer.Length} groups, timer={buffer[0].m_GroupTimer}");
+                    if (Mod.IsDebugLoggingEnabled) Mod.LogDebug($"[SyncGroupSystem] UpdateSync: frame {m_FrameCounter}, {buffer.Length} groups, timer={buffer[0].m_GroupTimer}"); // V426.115: Guards gegen String-Interpolation GC-Druck
                 }
                 
                 // V422.21: Compute TL-tick delta from simulation frames
@@ -572,7 +572,7 @@ public partial class SyncGroupSystem : GameSystemBase
                         // zu uint Underflow führen (z.B. 10 - 999990 = ~4 Milliarden!)
                         group.m_GoTimestamp = 0;
                         timerWasReset = true; // V420.97: Mark that reset occurred
-                        Mod.LogDebug($"[GW-DEBUG] V121: Timer reset for Group[{group.m_GroupId}] - GoTimestamp also reset to prevent underflow");
+                        if (Mod.IsDebugLoggingEnabled) Mod.LogDebug($"[GW-DEBUG] V121: Timer reset for Group[{group.m_GroupId}] - GoTimestamp also reset to prevent underflow");
                     }
                     buffer[i] = group;
                 }
@@ -620,12 +620,18 @@ public partial class SyncGroupSystem : GameSystemBase
                 m_CustomTrafficLightsLookup = GetComponentLookup<CustomTrafficLights>(false);
                 m_SyncGroupManagerLookup = GetComponentLookup<SyncGroupManager>(false);
 
-                // IMPORTANT: Reconstruct groups from intersection data
-                // This is how we restore groups from savegames
-                ReconstructGroupsFromIntersections();
+                // V426.103 (A2): NICHT-destruktive Merge statt der destruktiven ReconstructGroupsFromIntersections.
+                // Reconstruct macht buffer.Clear()+Rebuild → setzt laufende m_GroupTimer/m_GoTimestamp zurück
+                // (Green-Wave-Flicker beim Panel-Open) UND verwirft vom User angelegte Null-Mitglieder-Gruppen.
+                // Merge ergänzt nur fehlende, referenzierte Gruppen und löscht nie. (Unter Option Y deserialisiert
+                // der Buffer ohnehin gefüllt → Merge ist dann ein No-Op; greift nur, wenn der Buffer leer/teilweise
+                // ist.) ReconstructGroupsFromIntersections bleibt als künftige explizite User-Reparatur erhalten,
+                // nur vom Panel-/Load-Pfad entkoppelt.
+                MergeGroupsFromIntersections();
                 
                 var buffer = m_SyncGroupLookup[m_ManagerEntity];
-                Mod.LogDebug($"[SyncGroupSystem] EnsureGroupsLoaded: Reconstructed {buffer.Length} groups from intersections");
+                // V426.103 (A2): nicht-destruktiver Merge — Log-Text entsprechend (kein „Reconstructed" mehr).
+                if (Mod.IsDebugLoggingEnabled) Mod.LogDebug($"[SyncGroupSystem] EnsureGroupsLoaded: Buffer hat jetzt {buffer.Length} Gruppen (nach nicht-destruktivem Merge)"); // V426.115: Guards gegen String-Interpolation GC-Druck
             }
         }
     }
@@ -692,7 +698,7 @@ public partial class SyncGroupSystem : GameSystemBase
             buffer.Add(group);
             addedGroupIds.Add(ctl.m_SyncGroupId);
             
-            Mod.LogDebug($"[SyncGroupSystem] Reconstructed group '{group.GetName()}' (ID={ctl.m_SyncGroupId}) from intersection");
+            if (Mod.IsDebugLoggingEnabled) Mod.LogDebug($"[SyncGroupSystem] Reconstructed group '{group.GetName()}' (ID={ctl.m_SyncGroupId}) from intersection"); // V426.115: Guards gegen String-Interpolation GC-Druck
         }
         
         }
@@ -706,9 +712,132 @@ public partial class SyncGroupSystem : GameSystemBase
         manager.m_NextGroupId = maxGroupId + 1;
         m_SyncGroupManagerLookup[m_ManagerEntity] = manager;
         
-        Mod.LogDebug($"[SyncGroupSystem] Reconstruction complete: {buffer.Length} groups, NextGroupId={manager.m_NextGroupId}");
+        if (Mod.IsDebugLoggingEnabled) Mod.LogDebug($"[SyncGroupSystem] Reconstruction complete: {buffer.Length} groups, NextGroupId={manager.m_NextGroupId}");
     }
-    
+
+    /// <summary>
+    /// V426.103 (A2): NICHT-destruktive Variante von ReconstructGroupsFromIntersections.
+    /// Ergänzt NUR Gruppen, die von Kreuzungen referenziert werden (m_SyncGroupId != 0), aber im
+    /// (deserialisierten) SyncGroup-Buffer FEHLEN. Sie ruft NIE buffer.Clear()/RemoveAt:
+    ///  - bereits vorhandene Gruppen bleiben unangetastet → laufende m_GroupTimer/m_GoTimestamp überleben
+    ///    (kein Green-Wave-Flicker/Re-Sync beim Panel-Open, anders als bei der destruktiven Reconstruct);
+    ///  - vom User angelegte, noch leere Gruppen (0 Mitglieder) gehen NICHT verloren.
+    /// Korrekt gelöschte Gruppen tragen auf ihren Ex-Mitgliedern m_SyncGroupId == 0
+    /// (DeleteGroup → ClearIntersectionReferencesToGroup bzw. RemoveIntersectionFromGroup rufen SetSyncGroupId(0))
+    /// → werden vom id-Guard übersprungen, also nicht ergänzt.  // V426.104: Methodennamen statt veralteter Zeilen-Refs
+    /// Bei mehreren Mitgliedern derselben Id: deterministischer Tiebreak (niedrigster Entity.Index gewinnt),
+    /// damit dieselbe Save jedes Mal identisch rekonstruiert (statt query-/chunk-reihenfolge-abhängig).
+    /// m_NextGroupId wird NIE gesenkt (Id-Reuse vermeiden).
+    /// </summary>
+    private void MergeGroupsFromIntersections()
+    {
+        if (m_ManagerEntity == Entity.Null) return;
+
+        var buffer = m_SyncGroupLookup[m_ManagerEntity];
+
+        // Bereits vorhandene Gruppen-Ids erfassen — diese NIE überschreiben/löschen.
+        var existing = new HashSet<uint>();
+        uint maxGroupId = 0;
+        for (int i = 0; i < buffer.Length; i++)
+        {
+            uint id = buffer[i].m_GroupId;
+            existing.Add(id);
+            if (id > maxGroupId) maxGroupId = id;
+        }
+
+        // Pro FEHLENDER Id den deterministischen Gewinner (niedrigster Entity.Index) ermitteln.
+        var winnerEntity = new Dictionary<uint, Entity>();
+        var winnerCtl = new Dictionary<uint, CustomTrafficLights>();
+        var divergent = new HashSet<uint>();
+
+        // V229: gecachte Query gegen Memory-Leak.
+        var query = GetOrCreateReadOnlyTrafficLightsQuery();
+        NativeArray<Entity> entities = default;
+        try
+        {
+            entities = query.ToEntityArray(Unity.Collections.Allocator.Temp);
+            foreach (var entity in entities)
+            {
+                var ctl = m_CustomTrafficLightsLookup[entity];
+                uint id = ctl.m_SyncGroupId;
+                if (id == 0) continue;                       // nicht in einer Gruppe (inkl. gelöschte → id 0)
+                if (id > maxGroupId) maxGroupId = id;
+                if (existing.Contains(id)) continue;          // vorhandene Buffer-Gruppe NICHT anfassen
+
+                if (!winnerEntity.TryGetValue(id, out var curWinner))
+                {
+                    winnerEntity[id] = entity;
+                    winnerCtl[id] = ctl;
+                }
+                else
+                {
+                    // Divergenz-Erkennung (Normalfall: identische Defs via PropagateGroupSettingsToIntersections).
+                    var w = winnerCtl[id];
+                    bool same = w.m_SyncGroupName.Equals(ctl.m_SyncGroupName)
+                        && w.m_SyncGroupBaseCycle == ctl.m_SyncGroupBaseCycle
+                        && w.m_SyncGroupAlwaysActive == ctl.m_SyncGroupAlwaysActive
+                        && w.m_SyncGroupTW1Start == ctl.m_SyncGroupTW1Start && w.m_SyncGroupTW1End == ctl.m_SyncGroupTW1End
+                        && w.m_SyncGroupTW2Start == ctl.m_SyncGroupTW2Start && w.m_SyncGroupTW2End == ctl.m_SyncGroupTW2End
+                        && w.m_SyncGroupTW3Start == ctl.m_SyncGroupTW3Start && w.m_SyncGroupTW3End == ctl.m_SyncGroupTW3End;
+                    if (!same) divergent.Add(id);
+                    // Niedrigster Entity.Index gewinnt (deterministisch).
+                    if (entity.Index < curWinner.Index ||
+                        (entity.Index == curWinner.Index && entity.Version < curWinner.Version))
+                    {
+                        winnerEntity[id] = entity;
+                        winnerCtl[id] = ctl;
+                    }
+                }
+            }
+        }
+        finally
+        {
+            if (entities.IsCreated)
+                entities.Dispose();
+        }
+
+        // Fehlende Gruppen aus dem jeweiligen Gewinner ergänzen — Feld-Kopie identisch zur
+        // Feld-Kopie in ReconstructGroupsFromIntersections, nur additiv.  // V426.104: Methodenname statt veralteter Zeilen-Ref
+        foreach (var kv in winnerEntity)
+        {
+            uint id = kv.Key;
+            var ctl = winnerCtl[id];
+            var group = new SyncGroup(
+                id,
+                ctl.m_SyncGroupName.ToString(),
+                ctl.m_SyncGroupBaseCycle
+            );
+            group.m_AlwaysActive = ctl.m_SyncGroupAlwaysActive;
+            group.m_TimeWindow1Start = ctl.m_SyncGroupTW1Start;
+            group.m_TimeWindow1End = ctl.m_SyncGroupTW1End;
+            group.m_TimeWindow2Start = ctl.m_SyncGroupTW2Start;
+            group.m_TimeWindow2End = ctl.m_SyncGroupTW2End;
+            group.m_TimeWindow3Start = ctl.m_SyncGroupTW3Start;
+            group.m_TimeWindow3End = ctl.m_SyncGroupTW3End;
+            buffer.Add(group);
+
+            if (divergent.Contains(id))
+            {
+                Mod.LogInfo($"[SyncGroupSystem] MergeGroups: divergierende Def-Kopien für Gruppe ID={id} — deterministischer Gewinner Entity.Index={kv.Value.Index} ('{group.GetName()}').");
+            }
+            else
+            {
+                if (Mod.IsDebugLoggingEnabled) Mod.LogDebug($"[SyncGroupSystem] MergeGroups: Gruppe ID={id} ('{group.GetName()}') aus Kreuzungsdaten ergänzt."); // V426.115: Guards gegen String-Interpolation GC-Druck
+            }
+        }
+
+        // NextGroupId nie senken (Id-Reuse vermeiden); nur anheben, falls eine höhere Id existiert.
+        var manager = m_SyncGroupManagerLookup[m_ManagerEntity];
+        uint candidate = maxGroupId + 1;
+        if (candidate > manager.m_NextGroupId)
+        {
+            manager.m_NextGroupId = candidate;
+            m_SyncGroupManagerLookup[m_ManagerEntity] = manager;
+        }
+
+        if (Mod.IsDebugLoggingEnabled) Mod.LogDebug($"[SyncGroupSystem] MergeGroups complete: {buffer.Length} Gruppen, NextGroupId={manager.m_NextGroupId}");
+    }
+
     /// <summary>
     /// Updates BaseCycleDuration for all groups.
     /// Called after loading to ensure correct values.
@@ -723,7 +852,7 @@ public partial class SyncGroupSystem : GameSystemBase
         {
             UpdateGroupBaseCycle(buffer[i].m_GroupId);
         }
-        Mod.LogDebug($"[SyncGroupSystem] Updated BaseCycle for {buffer.Length} groups");
+        if (Mod.IsDebugLoggingEnabled) Mod.LogDebug($"[SyncGroupSystem] Updated BaseCycle for {buffer.Length} groups"); // V426.115: Guards gegen String-Interpolation GC-Druck
     }
 
     protected override void OnUpdate()
@@ -770,7 +899,7 @@ public partial class SyncGroupSystem : GameSystemBase
         try
         {
         entities = m_SyncedIntersectionsQuery.ToEntityArray(Allocator.Temp);
-        
+
         // V118: Periodic cleanup of orphaned dictionary entries
         // Every 600 frames (~10 seconds), check for dead entities
         uint cleanupFrame = groups.Length > 0 ? groups[0].m_GroupTimer : 0;
@@ -929,7 +1058,7 @@ public partial class SyncGroupSystem : GameSystemBase
                     ctl.m_AvoidSignalGroup = 0;
                     ctl.SetManualSignalGroup(0);
                     m_CustomTrafficLightsLookup[entity] = ctl;
-                    Mod.LogDebug($"[GW-DEBUG] V118: Cleared overrides for ORPHAN Entity[{entity.Index}] (group {ctl.m_SyncGroupId} not found)");
+                    if (Mod.IsDebugLoggingEnabled) Mod.LogDebug($"[GW-DEBUG] V118: Cleared overrides for ORPHAN Entity[{entity.Index}] (group {ctl.m_SyncGroupId} not found)");
                 }
                 skippedNoGroup++;
                 continue;
@@ -1012,7 +1141,15 @@ public partial class SyncGroupSystem : GameSystemBase
             ushort entityOffset = ctl.m_CycleOffsetSeconds;
             
             // Get the longest cycle duration in this group (for sync period)
-            uint maxCycleDuration = GetMaxCycleDurationInGroup(groups, group.m_GroupId, entities);
+            // V426.106 (Sprint-7 B-1): Cache-Read statt O(E)-Recompute pro Entity (war O(E²)/Tick).
+            // m_GroupDataCache wurde am Anfang DESSELBEN ApplySyncToIntersections-Aufrufs in
+            // PreComputeGroupStates PASS 1 (:2489) via DEMSELBEN GetMaxCycleDurationInGroup befüllt; die Inputs
+            // (m_SyncGroupId/m_UseSyncedCycle/Phasen-Durations) sind innerhalb eines Ticks eingefroren →
+            // Cache == Recompute (verhaltensidentisch; Safety-Scan: kein Write dieser Felder im Sync-Pfad).
+            // TryGetValue + Recompute-Fallback (provably unreachable, rein defensiv) + UNVERÄNDERTER ==0→600.
+            uint maxCycleDuration = m_GroupDataCache.TryGetValue(group.m_GroupId, out var gdB1)
+                ? gdB1.maxCycleDuration
+                : GetMaxCycleDurationInGroup(groups, group.m_GroupId, entities);
             if (maxCycleDuration == 0)
                 maxCycleDuration = 600; // Fallback: ~10 seconds
             
@@ -1339,7 +1476,7 @@ public partial class SyncGroupSystem : GameSystemBase
                                 decisionReason = "SYNCED_IN_P1_STUCK_RESYNC";
                                 phasesReleased++;
 
-                                Mod.LogDebug($"[GW-V420.92] Entity[{entity.Index}] stuck in P1 for {timeInPhase} TL-ticks " +
+                                if (Mod.IsDebugLoggingEnabled) Mod.LogDebug($"[GW-V420.92] Entity[{entity.Index}] stuck in P1 for {timeInPhase} TL-ticks " +
                                     $"(threshold: {stuckThreshold}, P1 max: {ourP1MaxDuration}) - triggering RESYNC!");
                             }
                         }
@@ -1359,7 +1496,7 @@ public partial class SyncGroupSystem : GameSystemBase
                         if (isNewCycleEntry)
                         {
                             SetGroupGoTimestamp(group.m_GroupId, group.m_GroupTimer);
-                            Mod.LogDebug($"[GW-V264] SYNCED: Set GoTimestamp={group.m_GroupTimer} for Group[{group.m_GroupId}] (old={currentGoTimestamp})");
+                            if (Mod.IsDebugLoggingEnabled) Mod.LogDebug($"[GW-V264] SYNCED: Set GoTimestamp={group.m_GroupTimer} for Group[{group.m_GroupId}] (old={currentGoTimestamp})");
                         }
                         avoidPhase = 0;
                         decisionReason = "SYNCED_REF_IN_P1";
@@ -1656,9 +1793,9 @@ public partial class SyncGroupSystem : GameSystemBase
                         if (isNewCycleEntry)
                         {
                             SetGroupGoTimestamp(group.m_GroupId, group.m_GroupTimer);
-                            Mod.LogDebug($"[GW-V264] Set GoTimestamp={group.m_GroupTimer} for Group[{group.m_GroupId}] - REF entered P1 (new cycle, old={currentGoTimestamp})");
+                            if (Mod.IsDebugLoggingEnabled) Mod.LogDebug($"[GW-V264] Set GoTimestamp={group.m_GroupTimer} for Group[{group.m_GroupId}] - REF entered P1 (new cycle, old={currentGoTimestamp})"); // V426.115: Guards gegen String-Interpolation GC-Druck
                         }
-                        
+
                         // Already in sync phase - check if all others are ALSO in sync phase!
                         // Not just "ready" - they must actually BE in P1!
                         bool allInSyncPhase = AreAllOthersInSyncPhase(group.m_GroupId, entity, entities);
@@ -1816,7 +1953,7 @@ public partial class SyncGroupSystem : GameSystemBase
                                 decisionReason = "OTHER_IN_P1_STUCK_RESYNC";
                                 phasesReleased++;
 
-                                Mod.LogDebug($"[GW-V420.92] Entity[{entity.Index}] (UNSYNCED) stuck in P1 for {timeInPhase} TL-ticks " +
+                                if (Mod.IsDebugLoggingEnabled) Mod.LogDebug($"[GW-V420.92] Entity[{entity.Index}] (UNSYNCED) stuck in P1 for {timeInPhase} TL-ticks " +
                                     $"(threshold: {stuckThreshold}) - triggering RESYNC!");
                             }
                         }
@@ -2576,7 +2713,13 @@ public partial class SyncGroupSystem : GameSystemBase
         for (int g = 0; g < groups.Length; g++)
         {
             uint groupId = groups[g].m_GroupId;
-            uint maxCycleDuration = GetMaxCycleDurationInGroup(groups, groupId, entities);
+            // V426.106 (Sprint-7 R-2): Cache-Read statt Recompute (gleicher Wert wie PreComputeGroupStates
+            // PASS 1 :2489, läuft im selben ApplySyncToIntersections-Aufruf zuvor; dazwischen werden nur die
+            // m_CycleWarnings-HashSets geleert, NICHT m_GroupDataCache). TryGetValue + Recompute-Fallback
+            // (defensiv) + UNVERÄNDERTER ==0→continue.
+            uint maxCycleDuration = m_GroupDataCache.TryGetValue(groupId, out var gdR2)
+                ? gdR2.maxCycleDuration
+                : GetMaxCycleDurationInGroup(groups, groupId, entities);
             if (maxCycleDuration == 0)
                 continue; // Keine Mitglieder mit gültigem Zyklus → nichts zu vergleichen
 
@@ -2646,9 +2789,9 @@ public partial class SyncGroupSystem : GameSystemBase
         // ohne auf REF zu warten. ForceGroupResync tat dies bereits, TriggerGroupResync fehlte.
         SetGroupGoTimestamp(groupId, 0);
 
-        Mod.LogDebug($"[GW-DEBUG] Group[{groupId}] re-sync triggered - all entities set to BARRIER");
+        if (Mod.IsDebugLoggingEnabled) Mod.LogDebug($"[GW-DEBUG] Group[{groupId}] re-sync triggered - all entities set to BARRIER"); // V426.115: Guards gegen String-Interpolation GC-Druck
     }
-    
+
     /// <summary>
     /// Checks if all entities in a group are OUT of the sync phase (P1).
     /// Used in BARRIER state to ensure everyone is aligned before starting sync.
@@ -3035,12 +3178,12 @@ public partial class SyncGroupSystem : GameSystemBase
                     // Also reset GoTimestamp
                     SetGroupGoTimestamp(groupId, 0);
 
-                    Mod.LogDebug($"[GW-V211] Group[{groupId}] reference changed: Entity[{(currentRef != Entity.Null ? currentRef.Index.ToString() : "none")}] -> Entity[{bestCandidate.Index}] (offset={lowestOffset}s) - TRIGGERING RE-SYNC!");
+                    if (Mod.IsDebugLoggingEnabled) Mod.LogDebug($"[GW-V211] Group[{groupId}] reference changed: Entity[{(currentRef != Entity.Null ? currentRef.Index.ToString() : "none")}] -> Entity[{bestCandidate.Index}] (offset={lowestOffset}s) - TRIGGERING RE-SYNC!"); // V426.115: Guards gegen String-Interpolation GC-Druck
                 }
             }
         }
     }
-    
+
     /// <summary>
     /// V211: Gets the offset of the reference entity for a group.
     /// Used to calculate relative offsets.
@@ -3301,7 +3444,7 @@ public partial class SyncGroupSystem : GameSystemBase
                 group.m_BaseCycleDuration = baseCycleDuration;
                 buffer[i] = group;
                 
-                Mod.LogDebug($"[SyncGroupSystem] V263: Updated Group[{groupId}] BaseCycle to {baseCycleDuration} (maxCycleDuration={maxCycleDuration}), {intersectionCount} intersections");
+                if (Mod.IsDebugLoggingEnabled) Mod.LogDebug($"[SyncGroupSystem] V263: Updated Group[{groupId}] BaseCycle to {baseCycleDuration} (maxCycleDuration={maxCycleDuration}), {intersectionCount} intersections"); // V426.115: Guards gegen String-Interpolation GC-Druck
                 break;
             }
         }
@@ -3612,7 +3755,7 @@ public partial class SyncGroupSystem : GameSystemBase
         
         if (clearedCount > 0)
         {
-            Mod.LogDebug($"[SyncGroupSystem] Cleared {clearedCount} intersection references to deleted group {groupId}");
+            if (Mod.IsDebugLoggingEnabled) Mod.LogDebug($"[SyncGroupSystem] Cleared {clearedCount} intersection references to deleted group {groupId}"); // V426.115: Guards gegen String-Interpolation GC-Druck
         }
     }
 
@@ -3747,13 +3890,16 @@ public partial class SyncGroupSystem : GameSystemBase
                 group.m_TimeWindow3End = tw3End;
                 buffer[i] = group;
                 
-                if (alwaysActive)
+                if (Mod.IsDebugLoggingEnabled) // V426.115: Guards gegen String-Interpolation GC-Druck
                 {
-                    Mod.LogDebug($"[SyncGroupSystem] Group {groupId} set to always active");
-                }
-                else
-                {
-                    Mod.LogDebug($"[SyncGroupSystem] Group {groupId} time windows: {tw1Start}-{tw1End}, {tw2Start}-{tw2End}, {tw3Start}-{tw3End}");
+                    if (alwaysActive)
+                    {
+                        Mod.LogDebug($"[SyncGroupSystem] Group {groupId} set to always active");
+                    }
+                    else
+                    {
+                        Mod.LogDebug($"[SyncGroupSystem] Group {groupId} time windows: {tw1Start}-{tw1End}, {tw2Start}-{tw2End}, {tw3Start}-{tw3End}");
+                    }
                 }
                 
                 // Propagate to all intersections in this group
@@ -3830,7 +3976,7 @@ public partial class SyncGroupSystem : GameSystemBase
         
         if (updateCount > 0)
         {
-            Mod.LogDebug($"[SyncGroupSystem] Propagated group {groupId} settings to {updateCount} intersections");
+            if (Mod.IsDebugLoggingEnabled) Mod.LogDebug($"[SyncGroupSystem] Propagated group {groupId} settings to {updateCount} intersections"); // V426.115: Guards gegen String-Interpolation GC-Druck
         }
     }
 
@@ -3864,7 +4010,7 @@ public partial class SyncGroupSystem : GameSystemBase
         // Only log when count > 0 or for debugging
         if (count > 0)
         {
-            Mod.LogDebug($"[CountIntersections] Group {groupId}: {count} intersections (of {entities.Length} total CTL entities)");
+            if (Mod.IsDebugLoggingEnabled) Mod.LogDebug($"[CountIntersections] Group {groupId}: {count} intersections (of {entities.Length} total CTL entities)"); // V426.115: Guards gegen String-Interpolation GC-Druck
         }
         
         }
@@ -4108,10 +4254,10 @@ public partial class SyncGroupSystem : GameSystemBase
             SetIntersectionOffset(previous.Entity, newPreviousOffset);
         }
         
-        Mod.LogDebug($"[SyncGroupSystem] Moved intersection {entity.Index} up in group {groupId}");
+        if (Mod.IsDebugLoggingEnabled) Mod.LogDebug($"[SyncGroupSystem] Moved intersection {entity.Index} up in group {groupId}"); // V426.115: Guards gegen String-Interpolation GC-Druck
         return true;
     }
-    
+
     /// <summary>
     /// Moves an intersection down in the group order (increases its offset to be after the next one).
     /// </summary>
@@ -4167,10 +4313,10 @@ public partial class SyncGroupSystem : GameSystemBase
             SetIntersectionOffset(next.Entity, newNextOffset);
         }
         
-        Mod.LogDebug($"[SyncGroupSystem] Moved intersection {entity.Index} down in group {groupId}");
+        if (Mod.IsDebugLoggingEnabled) Mod.LogDebug($"[SyncGroupSystem] Moved intersection {entity.Index} down in group {groupId}"); // V426.115: Guards gegen String-Interpolation GC-Druck
         return true;
     }
-    
+
     /// <summary>
     /// Sets the offset for an intersection in frames.
     /// </summary>
@@ -4260,7 +4406,7 @@ public partial class SyncGroupSystem : GameSystemBase
 
                     SetGroupGoTimestamp(groupId, 0);
 
-                    Mod.LogDebug($"[GW-V237] Group[{groupId}] reference IMMEDIATELY updated: Entity[{(currentRef != Entity.Null ? currentRef.Index.ToString() : "none")}] -> Entity[{bestCandidate.Index}] (offset={lowestOffset}s) - RE-SYNC TRIGGERED!");
+                    if (Mod.IsDebugLoggingEnabled) Mod.LogDebug($"[GW-V237] Group[{groupId}] reference IMMEDIATELY updated: Entity[{(currentRef != Entity.Null ? currentRef.Index.ToString() : "none")}] -> Entity[{bestCandidate.Index}] (offset={lowestOffset}s) - RE-SYNC TRIGGERED!"); // V426.115: Guards gegen String-Interpolation GC-Druck
                 }
             }
         }
@@ -4279,7 +4425,7 @@ public partial class SyncGroupSystem : GameSystemBase
     {
         ushort frames = (ushort)GreenWaveTimeConstants.RealSecondsToFrames(realSeconds);
         SetIntersectionOffset(entity, frames);
-        Mod.LogDebug($"[SyncGroupSystem] Set intersection {entity.Index} offset to {realSeconds}s ({frames} frames)");
+        if (Mod.IsDebugLoggingEnabled) Mod.LogDebug($"[SyncGroupSystem] Set intersection {entity.Index} offset to {realSeconds}s ({frames} frames)"); // V426.115: Guards gegen String-Interpolation GC-Druck
     }
     
     /// <summary>
@@ -4318,7 +4464,7 @@ public partial class SyncGroupSystem : GameSystemBase
 
         m_CustomTrafficLightsLookup[entity] = ctl;
 
-        Mod.LogDebug($"[SyncGroupSystem] Removed intersection {entity.Index} from group {oldGroupId}");
+        if (Mod.IsDebugLoggingEnabled) Mod.LogDebug($"[SyncGroupSystem] Removed intersection {entity.Index} from group {oldGroupId}"); // V426.115: Guards gegen String-Interpolation GC-Druck
         return true;
     }
 }

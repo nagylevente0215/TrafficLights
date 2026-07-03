@@ -136,7 +136,7 @@ public partial class ToolSystem : NetToolSystem
 
     protected override void OnGameLoadingComplete(Colossal.Serialization.Entities.Purpose purpose, Game.GameMode mode)
     {
-        Mod.LogDebug($"Searching for traffic light prefab asset entities");
+        if (Mod.IsDebugLoggingEnabled) Mod.LogDebug($"Searching for traffic light prefab asset entities"); // V426.115: Guards gegen String-Interpolation GC-Druck
         m_PrefabEntity = Entity.Null;
         m_RaycastResult = Entity.Null;  // V418.88: Reset to prevent stale Entity reference
 
@@ -163,7 +163,7 @@ public partial class ToolSystem : NetToolSystem
             if (m_PrefabSystem.TryGetPrefab(entityArray[i], out PrefabBase prefabBase) && prefabBase is NetPrefab)
             {
                 m_PrefabEntity = entityArray[i];
-                Mod.LogDebug($"{m_PrefabEntity} prefabBase.uiTag: {prefabBase.uiTag}");
+                if (Mod.IsDebugLoggingEnabled) Mod.LogDebug($"{m_PrefabEntity} prefabBase.uiTag: {prefabBase.uiTag}"); // V426.115
             }
         }
         

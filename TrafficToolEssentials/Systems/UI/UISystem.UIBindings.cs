@@ -190,7 +190,7 @@ public partial class UISystem : UISystemBase
         }
         catch (System.Exception ex)
         {
-            Mod.LogDebug($"[NavigateToIntersection] Failed for entity {entity.Index}: {ex.Message}");
+            if (Mod.IsDebugLoggingEnabled) Mod.LogDebug($"[NavigateToIntersection] Failed for entity {entity.Index}: {ex.Message}"); // V426.115: Guards gegen String-Interpolation GC-Druck
         }
     }
 
@@ -246,7 +246,7 @@ public partial class UISystem : UISystemBase
         }
         catch (System.Exception ex)
         {
-            Mod.LogDebug($"[SetIntersectionLabel] Error: {ex.Message}");
+            if (Mod.IsDebugLoggingEnabled) Mod.LogDebug($"[SetIntersectionLabel] Error: {ex.Message}"); // V426.115: Guards gegen String-Interpolation GC-Druck
         }
     }
 
@@ -1721,7 +1721,7 @@ public partial class UISystem : UISystemBase
         }
         
         m_ClipboardCountBinding.Update(m_PhaseClipboard.Count);
-        Mod.LogDebug($"[CopyPhases] Copied {m_PhaseClipboard.Count} phases to clipboard");
+        if (Mod.IsDebugLoggingEnabled) Mod.LogDebug($"[CopyPhases] Copied {m_PhaseClipboard.Count} phases to clipboard"); // V426.115: Guards gegen String-Interpolation GC-Druck
         return JsonConvert.SerializeObject(new { success = true, count = m_PhaseClipboard.Count });
     }
     
@@ -1838,7 +1838,7 @@ public partial class UISystem : UISystemBase
         UpdateEntity(addUpdated: true);
         NotifyPhaseTopologyChanged(); // V426.84 (B-2): Re-Sync nach Phase-Paste
 
-        Mod.LogDebug($"[PastePhases] Pasted {phasesToPaste} phases with masks");
+        if (Mod.IsDebugLoggingEnabled) Mod.LogDebug($"[PastePhases] Pasted {phasesToPaste} phases with masks"); // V426.115: Guards gegen String-Interpolation GC-Druck
         
         // Schedule delayed redraw so lane overlays update after game processes the changes
         ScheduleDelayedRedraw(0.5f);
@@ -1923,7 +1923,7 @@ public partial class UISystem : UISystemBase
         UpdateEntity();
         NotifyPhaseTopologyChanged(); // V426.84 (B-2): Re-Sync nach Multi-Delete
 
-        Mod.LogDebug($"[DeletePhases] Deleted {deletedCount} phases");
+        if (Mod.IsDebugLoggingEnabled) Mod.LogDebug($"[DeletePhases] Deleted {deletedCount} phases"); // V426.115: Guards gegen String-Interpolation GC-Druck
         return JsonConvert.SerializeObject(new { success = true, count = deletedCount });
     }
     
@@ -1932,7 +1932,7 @@ public partial class UISystem : UISystemBase
         int clearedCount = m_PhaseClipboard.Count;
         m_PhaseClipboard.Clear();
         m_ClipboardCountBinding.Update(0);
-        Mod.LogDebug($"[ClearClipboard] Cleared {clearedCount} phases from clipboard");
+        if (Mod.IsDebugLoggingEnabled) Mod.LogDebug($"[ClearClipboard] Cleared {clearedCount} phases from clipboard"); // V426.115: Guards gegen String-Interpolation GC-Druck
         return JsonConvert.SerializeObject(new { success = true, clearedCount = clearedCount });
     }
 
@@ -1946,7 +1946,7 @@ public partial class UISystem : UISystemBase
     {
         if (m_SelectedEntity == Entity.Null)
         {
-            Mod.LogDebug($"[UpdateSyncSettings] ERROR: No intersection selected!");
+            if (Mod.IsDebugLoggingEnabled) Mod.LogDebug($"[UpdateSyncSettings] ERROR: No intersection selected!"); // V426.115: Guards gegen String-Interpolation GC-Druck
             return JsonConvert.SerializeObject(new { success = false, error = "No intersection selected" });
         }
 
@@ -1960,15 +1960,15 @@ public partial class UISystem : UISystemBase
                 useSequentialPhases = false
             });
 
-            Mod.LogDebug($"[UpdateSyncSettings] Entity={m_SelectedEntity.Index}, Input: GroupId={input.syncGroupId}, UseSynced={input.useSyncedCycle}, Sequential={input.useSequentialPhases}");
+            if (Mod.IsDebugLoggingEnabled) Mod.LogDebug($"[UpdateSyncSettings] Entity={m_SelectedEntity.Index}, Input: GroupId={input.syncGroupId}, UseSynced={input.useSyncedCycle}, Sequential={input.useSequentialPhases}"); // V426.115
 
             if (!EntityManager.TryGetComponent<CustomTrafficLights>(m_SelectedEntity, out var ctl))
             {
-                Mod.LogDebug($"[UpdateSyncSettings] ERROR: No CustomTrafficLights component on entity {m_SelectedEntity.Index}!");
+                if (Mod.IsDebugLoggingEnabled) Mod.LogDebug($"[UpdateSyncSettings] ERROR: No CustomTrafficLights component on entity {m_SelectedEntity.Index}!"); // V426.115
                 return JsonConvert.SerializeObject(new { success = false, error = "No CustomTrafficLights component" });
             }
 
-            Mod.LogDebug($"[UpdateSyncSettings] BEFORE: Entity {m_SelectedEntity.Index} has SyncGroupId={ctl.m_SyncGroupId}");
+            if (Mod.IsDebugLoggingEnabled) Mod.LogDebug($"[UpdateSyncSettings] BEFORE: Entity {m_SelectedEntity.Index} has SyncGroupId={ctl.m_SyncGroupId}"); // V426.115
 
             // Store old group ID for updating BaseCycle when intersection moves
             uint oldGroupId = ctl.m_SyncGroupId;
@@ -2014,7 +2014,7 @@ public partial class UISystem : UISystemBase
                                 groups[i].m_TimeWindow2Start, groups[i].m_TimeWindow2End,
                                 groups[i].m_TimeWindow3Start, groups[i].m_TimeWindow3End
                             );
-                            Mod.LogDebug($"[UpdateSyncSettings] Copied group '{groups[i].GetName()}' definition to intersection");
+                            if (Mod.IsDebugLoggingEnabled) Mod.LogDebug($"[UpdateSyncSettings] Copied group '{groups[i].GetName()}' definition to intersection"); // V426.115
                             break;
                         }
                     }
@@ -2057,17 +2057,20 @@ public partial class UISystem : UISystemBase
             
             // Verify the change was applied
             var ctlAfter = EntityManager.GetComponentData<CustomTrafficLights>(m_SelectedEntity);
-            Mod.LogDebug($"[UpdateSyncSettings] AFTER: Entity {m_SelectedEntity.Index} has SyncGroupId={ctlAfter.m_SyncGroupId}");
-            Mod.LogDebug($"[UpdateSyncSettings] m_CustomTrafficLights also updated to SyncGroupId={m_CustomTrafficLights.m_SyncGroupId}");
+            if (Mod.IsDebugLoggingEnabled) // V426.115: Guards gegen String-Interpolation GC-Druck
+            {
+                Mod.LogDebug($"[UpdateSyncSettings] AFTER: Entity {m_SelectedEntity.Index} has SyncGroupId={ctlAfter.m_SyncGroupId}");
+                Mod.LogDebug($"[UpdateSyncSettings] m_CustomTrafficLights also updated to SyncGroupId={m_CustomTrafficLights.m_SyncGroupId}");
+            }
             
             m_MainPanelBinding.Update();
 
-            Mod.LogDebug($"[UpdateSyncSettings] SUCCESS: GroupId={input.syncGroupId}, UseSynced={input.useSyncedCycle}, Offset={offset}, PhaseIdx={phaseIndex}");
+            if (Mod.IsDebugLoggingEnabled) Mod.LogDebug($"[UpdateSyncSettings] SUCCESS: GroupId={input.syncGroupId}, UseSynced={input.useSyncedCycle}, Offset={offset}, PhaseIdx={phaseIndex}"); // V426.115
             return JsonConvert.SerializeObject(new { success = true });
         }
         catch (System.Exception ex)
         {
-            Mod.LogDebug($"[UpdateSyncSettings] EXCEPTION: {ex.Message}");
+            if (Mod.IsDebugLoggingEnabled) Mod.LogDebug($"[UpdateSyncSettings] EXCEPTION: {ex.Message}"); // V426.115
             return JsonConvert.SerializeObject(new { success = false, error = ex.Message });
         }
     }
@@ -2104,13 +2107,13 @@ public partial class UISystem : UISystemBase
 
             m_MainPanelBinding.Update();
 
-            Mod.LogDebug($"[SetPhaseMode] Entity={m_SelectedEntity.Index}, Sequential={input.useSequentialPhases}");
+            if (Mod.IsDebugLoggingEnabled) Mod.LogDebug($"[SetPhaseMode] Entity={m_SelectedEntity.Index}, Sequential={input.useSequentialPhases}"); // V426.115
 
             return JsonConvert.SerializeObject(new { success = true });
         }
         catch (System.Exception ex)
         {
-            Mod.LogDebug($"[SetPhaseMode] ERROR: {ex.Message}");
+            if (Mod.IsDebugLoggingEnabled) Mod.LogDebug($"[SetPhaseMode] ERROR: {ex.Message}"); // V426.115
             return JsonConvert.SerializeObject(new { success = false, error = ex.Message });
         }
     }

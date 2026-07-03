@@ -737,6 +737,7 @@ public class PredefinedPatternsProcessor
             }
             extraLaneSignal.m_YieldGroupMask = 0;
             extraLaneSignal.m_IgnorePriorityGroupMask = 0;
+            extraLaneSignal.m_SourceSubLane = Entity.Null; // V426.108 (INIT-RECOVERY-1): Clear stale entity reference
             Simulation.PatchedTrafficLightSystem.UpdateLaneSignal(trafficLights, ref laneSignal, ref extraLaneSignal);
             job.m_LaneSignalData[subLane] = laneSignal;
             job.m_ExtraTypeHandle.m_ExtraLaneSignal[subLane] = extraLaneSignal;

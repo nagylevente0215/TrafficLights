@@ -51,7 +51,8 @@ public struct ExtraLaneSignal : IComponentData, IQueryTypeParameter, ISerializab
         }
         if (schemaVersion >= 3)
         {
-            reader.Read(out m_SourceSubLane);
+            reader.Read(out Entity _); // V426.108 (ELS-1): Drain entity bytes; refs are stale after load
+            // m_SourceSubLane stays Entity.Null from Initialisation()
         }
     }
 

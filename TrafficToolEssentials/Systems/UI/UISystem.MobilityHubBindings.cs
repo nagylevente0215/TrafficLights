@@ -185,7 +185,7 @@ public partial class UISystem
                 {
                     m_ZoneOverlaySystem.Enabled = isOpen;
                 }
-                Mod.LogDebug($"[UISystem] V372: Panel {(isOpen ? "opened" : "closed")}, ZoneOverlay.Enabled={isOpen}");
+                if (Mod.IsDebugLoggingEnabled) Mod.LogDebug($"[UISystem] V372: Panel {(isOpen ? "opened" : "closed")}, ZoneOverlay.Enabled={isOpen}"); // V426.115: Guards gegen String-Interpolation GC-Druck
             }
         ));
 

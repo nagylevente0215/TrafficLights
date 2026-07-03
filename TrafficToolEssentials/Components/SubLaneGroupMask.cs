@@ -49,6 +49,7 @@ public struct SubLaneGroupMask : IBufferElementData, ISerializable, IJsonWritabl
         reader.Read(out m_Pedestrian);
         m_Position = subLanePosition;
         m_Options = (Options)options;
+        m_SchemaVersion = 1; // V426.108 (SGM-2): Always re-serialize with current schema
     }
 
     public void Write(IJsonWriter writer)

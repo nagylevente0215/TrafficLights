@@ -244,7 +244,11 @@ public struct DepotZoneData : IComponentData, ISerializable
         reader.Read(out m_ZoneId);
         reader.Read(out m_Color);
         reader.Read(out string zoneName);
-        m_ZoneName = new FixedString64Bytes(zoneName ?? "");
+        // V426.108 (DZS-1): Truncate on read to prevent ArgumentException from corrupt/future saves
+        string safeZoneName = zoneName ?? "";
+        while (safeZoneName.Length > 0 && System.Text.Encoding.UTF8.GetByteCount(safeZoneName) > 61)
+            safeZoneName = safeZoneName.Substring(0, safeZoneName.Length - 1);
+        m_ZoneName = new FixedString64Bytes(safeZoneName);
         reader.Read(out m_PointCount);
         reader.Read(out m_IsActive);
         reader.Read(out m_Centroid);

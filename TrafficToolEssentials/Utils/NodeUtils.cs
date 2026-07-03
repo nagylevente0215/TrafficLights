@@ -186,22 +186,16 @@ public partial struct NodeUtils
             }
             
             // V230 / V426.89 (E1-1): AsArray() liefert nur eine View (Allocator.None) → Dispose() darauf ist
-            // ein No-Op (gibt den NativeList-Buffer NICHT frei). BEIDE Pfade kopieren daher in ein
-            // allocator-eigenes NativeArray (das NodeUtils.Dispose korrekt freigibt) und disposen die innere
-            // NativeList sofort. Der frühere else-Zweig gab nur die View weiter und verließ sich auf den
-            // FALSCHEN Kommentar "Burst auto-disposes Allocator.Temp" — der Burst-Caller (Init) übergibt aber
-            // Allocator.TempJob (NICHT Temp; TempJob wird NICHT auto-rewound) → wachsender Native-Leak pro
-            // Edge/Node/Re-Init. TempJob-Dispose ist in Burst erlaubt (nur Allocator.Temp-Dispose crasht).
-            if (copyAndDisposeSubLaneList)
-            {
-                edgeInfo.m_SubLaneInfoList = new NativeArray<SubLaneInfo>(subLaneInfoList.AsArray(), allocator);
-                subLaneInfoList.Dispose();
-            }
-            else
-            {
-                edgeInfo.m_SubLaneInfoList = new NativeArray<SubLaneInfo>(subLaneInfoList.AsArray(), allocator);
-                subLaneInfoList.Dispose();
-            }
+            // ein No-Op (gibt den NativeList-Buffer NICHT frei). Daher Kopie in ein allocator-eigenes
+            // NativeArray (das NodeUtils.Dispose korrekt freigibt) und sofortiges Dispose der inneren NativeList.
+            // Der frühere else-Zweig gab nur die View weiter und verließ sich auf den FALSCHEN Kommentar
+            // "Burst auto-disposes Allocator.Temp" — der Burst-Caller (Init) übergibt aber Allocator.TempJob
+            // (NICHT Temp; wird NICHT auto-rewound) → wachsender Native-Leak. Seit V426.89 sind beide Zweige
+            // byte-identisch.
+            // V426.105 (Sprint-6 Perf-1): toter if/else kollabiert — beide Zweige waren byte-identisch, KEIN
+            // Verhaltensunterschied. `copyAndDisposeSubLaneList` bleibt als Parameter (Signatur-Stabilität).
+            edgeInfo.m_SubLaneInfoList = new NativeArray<SubLaneInfo>(subLaneInfoList.AsArray(), allocator);
+            subLaneInfoList.Dispose();
             edgeInfoList.Add(edgeInfo);
             
             // V200: Dispose subLaneMap - it's Allocator.Temp and no longer needed

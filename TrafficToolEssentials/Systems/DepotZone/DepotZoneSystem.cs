@@ -256,7 +256,7 @@ public partial class DepotZoneSystem : GameSystemBase
 
         if (count > 0)
         {
-            Mod.LogDebug($"[DepotZoneSystem] Clearing {count} existing zone(s) before load");
+            if (Mod.IsDebugLoggingEnabled) Mod.LogDebug($"[DepotZoneSystem] Clearing {count} existing zone(s) before load"); // V426.115: Guards gegen String-Interpolation GC-Druck
 
             // V400.87: Batch-Delete ist sicherer als Schleife mit einzelnen DestroyEntity calls
             EntityManager.DestroyEntity(entities);
@@ -388,7 +388,7 @@ public partial class DepotZoneSystem : GameSystemBase
 
         if (zones.Length == 0 || depots.Length == 0)
         {
-            Mod.LogDebug($"[DepotZoneSystem] Cache rebuilt (empty: {zones.Length} zones, {depots.Length} depots)");
+            if (Mod.IsDebugLoggingEnabled) Mod.LogDebug($"[DepotZoneSystem] Cache rebuilt (empty: {zones.Length} zones, {depots.Length} depots)"); // V426.115: Guards gegen String-Interpolation GC-Druck
             return;
         }
 
@@ -487,7 +487,7 @@ public partial class DepotZoneSystem : GameSystemBase
             Mod.LogWarn($"[DepotZoneSystem] V401.26: {overlapCount} depot(s) skipped due to zone overlap!");
         }
 
-        Mod.LogDebug($"[DepotZoneSystem] Cache rebuilt ({zones.Length} zones, {depots.Length} depots, {totalMappings} mappings)");
+        if (Mod.IsDebugLoggingEnabled) Mod.LogDebug($"[DepotZoneSystem] Cache rebuilt ({zones.Length} zones, {depots.Length} depots, {totalMappings} mappings)"); // V426.115
 
         // V401.27: Notify dispatch system to rebuild its lookup (AFTER our cache is complete!)
         var dispatchSystem = World.GetExistingSystemManaged<DepotZoneDispatchSystem>();
@@ -559,7 +559,7 @@ public partial class DepotZoneSystem : GameSystemBase
         }
         else
         {
-            Mod.LogDebug($"[DepotZoneSystem] Zone {zoneId} contains {depotCount} depot(s)");
+            if (Mod.IsDebugLoggingEnabled) Mod.LogDebug($"[DepotZoneSystem] Zone {zoneId} contains {depotCount} depot(s)"); // V426.115
         }
 
         // V401.14: Invalidate cache - new zone needs depot mapping
@@ -594,7 +594,7 @@ public partial class DepotZoneSystem : GameSystemBase
         int clearedLines = ClearLineAssignmentsForZone(deletedZoneId);
         if (clearedLines > 0)
         {
-            Mod.LogDebug($"[DepotZoneSystem] Cleared {clearedLines} line assignment(s) for deleted zone {deletedZoneId}");
+            if (Mod.IsDebugLoggingEnabled) Mod.LogDebug($"[DepotZoneSystem] Cleared {clearedLines} line assignment(s) for deleted zone {deletedZoneId}"); // V426.115
         }
 
         // V401.53: Activity history destroyed with entity (persisted in component)
@@ -636,7 +636,7 @@ public partial class DepotZoneSystem : GameSystemBase
                 EntityManager.SetComponentData(lineEntity, assignment);
                 clearedCount++;
 
-                if (IsDebugLogging) Mod.LogInfo($"[DepotZoneSystem] V401.28: Cleared zone assignment for line {lineEntity.Index}");
+                if (Mod.IsDebugLoggingEnabled) Mod.LogDebug($"[DepotZoneSystem] V401.28: Cleared zone assignment for line {lineEntity.Index}"); // V426.115: Level+Konsistenz-Fix (IsDebugLogging/LogInfo -> Mod.IsDebugLoggingEnabled/LogDebug)
             }
         }
 
@@ -787,7 +787,11 @@ public partial class DepotZoneSystem : GameSystemBase
         if (!EntityManager.HasComponent<DepotZoneData>(zoneEntity)) return false;
 
         var zoneData = EntityManager.GetComponentData<DepotZoneData>(zoneEntity);
-        zoneData.m_ZoneName = new FixedString64Bytes(name ?? "");
+        // V426.108 (DZD-1): UTF-8 truncation guard (FixedString64Bytes max 61 UTF-8 bytes)
+        string safeName = name?.Trim() ?? "";
+        while (safeName.Length > 0 && System.Text.Encoding.UTF8.GetByteCount(safeName) > 61)
+            safeName = safeName.Substring(0, safeName.Length - 1);
+        zoneData.m_ZoneName = new FixedString64Bytes(safeName);
         EntityManager.SetComponentData(zoneEntity, zoneData);
         m_ZoneDataVersion++;  // V401.88: Notify overlay system
         return true;
@@ -816,11 +820,11 @@ public partial class DepotZoneSystem : GameSystemBase
             int cleared = ClearLineAssignmentsForZone(zoneData.m_ZoneId);
             if (cleared > 0)
             {
-                Mod.LogDebug($"[DepotZoneSystem] Zone {zoneData.m_ZoneId} deactivated, cleared {cleared} line assignment(s)");
+                if (Mod.IsDebugLoggingEnabled) Mod.LogDebug($"[DepotZoneSystem] Zone {zoneData.m_ZoneId} deactivated, cleared {cleared} line assignment(s)"); // V426.115
             }
         }
 
-        Mod.LogDebug($"[DepotZoneSystem] Zone {zoneData.m_ZoneId} active: {active}");
+        if (Mod.IsDebugLoggingEnabled) Mod.LogDebug($"[DepotZoneSystem] Zone {zoneData.m_ZoneId} active: {active}"); // V426.115
         m_ZoneDataVersion++;  // V401.88: Notify overlay system
         return true;
     }
@@ -1644,8 +1648,41 @@ public partial class DepotZoneSystem : GameSystemBase
         m_HasRecoveredAfterLoad = true;
 
         RecoverNextZoneId();
+        CleanupOrphanedAssignments(); // V426.108 (STALE-ZONE-1)
 
         Mod.LogInfo("[DepotZoneSystem] V400.87: Recovery complete");
+    }
+
+    // V426.108 (STALE-ZONE-1): Remove LineDepotZoneAssignments referencing deleted zones
+    private void CleanupOrphanedAssignments()
+    {
+        using var zoneEntities = m_ZoneQuery.ToEntityArray(Allocator.Temp);
+
+        var validZoneIds = new NativeHashSet<int>(zoneEntities.Length, Allocator.Temp);
+        for (int i = 0; i < zoneEntities.Length; i++)
+        {
+            var zoneData = EntityManager.GetComponentData<DepotZoneData>(zoneEntities[i]);
+            validZoneIds.Add(zoneData.m_ZoneId);
+        }
+
+        using var lineEntities = m_LineAssignmentQuery.ToEntityArray(Allocator.Temp);
+        int cleaned = 0;
+
+        for (int i = 0; i < lineEntities.Length; i++)
+        {
+            var assignment = EntityManager.GetComponentData<LineDepotZoneAssignment>(lineEntities[i]);
+            if (assignment.m_AssignedZoneId > 0 && !validZoneIds.Contains(assignment.m_AssignedZoneId))
+            {
+                assignment.ClearAssignment();
+                EntityManager.SetComponentData(lineEntities[i], assignment);
+                cleaned++;
+            }
+        }
+
+        validZoneIds.Dispose();
+
+        if (cleaned > 0)
+            Mod.LogInfo($"[DepotZoneSystem] V426.108 STALE-ZONE-1: Cleaned {cleaned} orphaned zone assignments");
     }
 
     private void RecoverNextZoneId()
@@ -1667,6 +1704,6 @@ public partial class DepotZoneSystem : GameSystemBase
         }
 
         m_NextZoneId = maxId + 1;
-        Mod.LogDebug($"[DepotZoneSystem] NextZoneId={m_NextZoneId}");
+        if (Mod.IsDebugLoggingEnabled) Mod.LogDebug($"[DepotZoneSystem] NextZoneId={m_NextZoneId}"); // V426.115
     }
 }

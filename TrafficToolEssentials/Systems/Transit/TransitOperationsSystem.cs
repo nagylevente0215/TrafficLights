@@ -702,7 +702,7 @@ namespace C2VM.TrafficToolEssentials.Systems.Transit
             // - Initialized = 0 triggers first-time setup in job
 
             if (count > 0)
-                Mod.LogDebug($"[TransitOps] Batch-added TransitHistoryComponent to {count} lines");
+                if (Mod.IsDebugLoggingEnabled) Mod.LogDebug($"[TransitOps] Batch-added TransitHistoryComponent to {count} lines"); // V426.115: Guards gegen String-Interpolation GC-Druck
         }
 
         protected override void OnUpdate()

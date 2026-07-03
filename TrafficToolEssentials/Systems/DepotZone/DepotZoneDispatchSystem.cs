@@ -335,7 +335,7 @@ public partial class DepotZoneDispatchSystem : GameSystemBase
     {
         base.OnGamePreload(purpose, mode);
 
-        Mod.LogDebug($"[DepotZoneDispatch] OnGamePreload (Purpose={purpose}, Mode={mode})");
+        if (IsDebugLogging) Mod.LogDebug($"[DepotZoneDispatch] OnGamePreload (Purpose={purpose}, Mode={mode})"); // V426.115
 
         // Clear on LoadGame AND NewGame
         if (purpose == Colossal.Serialization.Entities.Purpose.LoadGame ||
@@ -380,7 +380,7 @@ public partial class DepotZoneDispatchSystem : GameSystemBase
 
         if (count > 0)
         {
-            Mod.LogDebug($"[DepotZoneDispatch] Cleared {count} blocking request(s) before load");
+            if (IsDebugLogging) Mod.LogDebug($"[DepotZoneDispatch] Cleared {count} blocking request(s) before load"); // V426.115
         }
     }
 
@@ -436,7 +436,7 @@ public partial class DepotZoneDispatchSystem : GameSystemBase
         if (IsDebugLogging && m_SimulationSystem.frameIndex % 300 == 0)
         {
             int debugLineCount = m_ZoneRestrictedLineQuery.CalculateEntityCount();
-            Mod.LogInfo($"[DepotZoneDispatch] V401.22 DEBUG: Lines={debugLineCount}, ActiveZones={m_ZoneIdToEntity.Count}, Blocking={m_BlockingRequests.Count}");
+            Mod.LogDebug($"[DepotZoneDispatch] V401.22 DEBUG: Lines={debugLineCount}, ActiveZones={m_ZoneIdToEntity.Count}, Blocking={m_BlockingRequests.Count}");
         }
 
         // V401.11: Skip if feature is globally disabled
@@ -509,7 +509,7 @@ public partial class DepotZoneDispatchSystem : GameSystemBase
             int lineCount = m_ZoneRestrictedLineQuery.CalculateEntityCount();
             int zoneCount = m_ZoneIdToEntity.Count;
             int blockingCount = m_BlockingRequests.Count;
-            Mod.LogInfo($"[DepotZoneDispatch] === FRAME {m_SimulationSystem.frameIndex} === Lines:{lineCount} Depots:{depots.Length} ActiveZones:{zoneCount} Blocking:{blockingCount}");
+            Mod.LogDebug($"[DepotZoneDispatch] === FRAME {m_SimulationSystem.frameIndex} === Lines:{lineCount} Depots:{depots.Length} ActiveZones:{zoneCount} Blocking:{blockingCount}");
         }
 
         // PHASE 4: COLLECT (now includes blocking requests)
@@ -530,7 +530,7 @@ public partial class DepotZoneDispatchSystem : GameSystemBase
         ApplyDispatches(pendingDispatches, createdRequests, pathfindQueue);
 
         // Stats
-        if (m_RequestsCreatedThisFrame > 0)
+        if (m_RequestsCreatedThisFrame > 0 && IsDebugLogging) // V426.115
         {
             DebugLog($"[DepotZoneDispatch] Created {m_RequestsCreatedThisFrame} zone-restricted dispatch request(s)");
         }
@@ -585,7 +585,7 @@ public partial class DepotZoneDispatchSystem : GameSystemBase
                 toRemove.Add(lineEntity);
                 if (EntityManager.Exists(info.RequestEntity))
                     toDestroy.Add(info.RequestEntity);
-                DebugLog($"[DepotZoneDispatch] Blocking removed: Line {lineEntity.Index} deleted");
+                if (IsDebugLogging) DebugLog($"[DepotZoneDispatch] Blocking removed: Line {lineEntity.Index} deleted");
                 continue;
             }
 
@@ -604,7 +604,7 @@ public partial class DepotZoneDispatchSystem : GameSystemBase
                     toRemove.Add(lineEntity);
                     if (EntityManager.Exists(info.RequestEntity))
                         toDestroy.Add(info.RequestEntity);
-                    DebugLog($"[DepotZoneDispatch] Blocking removed: Zone {info.ZoneId} deleted, Line {lineEntity.Index} released");
+                    if (IsDebugLogging) DebugLog($"[DepotZoneDispatch] Blocking removed: Zone {info.ZoneId} deleted, Line {lineEntity.Index} released");
                     continue;
                 }
 
@@ -620,7 +620,7 @@ public partial class DepotZoneDispatchSystem : GameSystemBase
                     toRemove.Add(lineEntity);
                     if (EntityManager.Exists(info.RequestEntity))
                         toDestroy.Add(info.RequestEntity);
-                    DebugLog($"[DepotZoneDispatch] V401.40: Line {lineEntity.Index} restriction disabled, released to native");
+                    if (IsDebugLogging) DebugLog($"[DepotZoneDispatch] V401.40: Line {lineEntity.Index} restriction disabled, released to native");
                     continue;
                 }
 
@@ -633,7 +633,7 @@ public partial class DepotZoneDispatchSystem : GameSystemBase
                         LineEntity = lineEntity,
                         NewZoneId = currentAssignment.m_AssignedZoneId
                     });
-                    DebugLog($"[DepotZoneDispatch] V401.40: Line {lineEntity.Index} zone changed from {info.ZoneId} to {currentAssignment.m_AssignedZoneId}");
+                    if (IsDebugLogging) DebugLog($"[DepotZoneDispatch] V401.40: Line {lineEntity.Index} zone changed from {info.ZoneId} to {currentAssignment.m_AssignedZoneId}");
                     continue;
                 }
             }
@@ -649,7 +649,7 @@ public partial class DepotZoneDispatchSystem : GameSystemBase
                         LineEntity = lineEntity,
                         NewZoneId = currentAssignment.m_AssignedZoneId
                     });
-                    DebugLog($"[DepotZoneDispatch] V401.40: Line {lineEntity.Index} now zone-restricted, switching to zone {currentAssignment.m_AssignedZoneId}");
+                    if (IsDebugLogging) DebugLog($"[DepotZoneDispatch] V401.40: Line {lineEntity.Index} now zone-restricted, switching to zone {currentAssignment.m_AssignedZoneId}");
                     continue;
                 }
                 // Otherwise: still unrestricted, keep searching for non-zone depot
@@ -662,7 +662,7 @@ public partial class DepotZoneDispatchSystem : GameSystemBase
                 toRemove.Add(lineEntity);
                 if (EntityManager.Exists(info.RequestEntity))
                     toDestroy.Add(info.RequestEntity);
-                DebugLog($"[DepotZoneDispatch] Blocking orphaned: Line {lineEntity.Index} has different request");
+                if (IsDebugLogging) DebugLog($"[DepotZoneDispatch] Blocking orphaned: Line {lineEntity.Index} has different request");
                 continue;
             }
 
@@ -676,7 +676,7 @@ public partial class DepotZoneDispatchSystem : GameSystemBase
                 toRemove.Add(lineEntity);
                 if (EntityManager.Exists(info.RequestEntity))
                     toDestroy.Add(info.RequestEntity);
-                DebugLog($"[DepotZoneDispatch] V401.41: Blocking removed - Line {lineEntity.Index} disabled (RequireVehicles=0)");
+                if (IsDebugLogging) DebugLog($"[DepotZoneDispatch] V401.41: Blocking removed - Line {lineEntity.Index} disabled (RequireVehicles=0)");
                 continue;
             }
 
@@ -685,7 +685,7 @@ public partial class DepotZoneDispatchSystem : GameSystemBase
             if (currentFrame - info.CreatedFrame > BLOCKING_REQUEST_TIMEOUT_FRAMES)
             {
                 toRenew.Add(lineEntity);
-                DebugLog($"[DepotZoneDispatch] Blocking RENEWAL QUEUED: Line {lineEntity.Index}, Zone {info.ZoneId}");
+                if (IsDebugLogging) DebugLog($"[DepotZoneDispatch] Blocking RENEWAL QUEUED: Line {lineEntity.Index}, Zone {info.ZoneId}");
                 continue;
             }
 
@@ -725,7 +725,7 @@ public partial class DepotZoneDispatchSystem : GameSystemBase
             {
                 existingInfo.CreatedFrame = currentFrame;
                 m_BlockingRequests[lineEntity] = existingInfo;
-                DebugLog($"[DepotZoneDispatch] Blocking RENEWED: Line {lineEntity.Index}, Zone {existingInfo.ZoneId}");
+                if (IsDebugLogging) DebugLog($"[DepotZoneDispatch] Blocking RENEWED: Line {lineEntity.Index}, Zone {existingInfo.ZoneId}");
             }
         }
 
@@ -738,7 +738,7 @@ public partial class DepotZoneDispatchSystem : GameSystemBase
                 existingInfo.ZoneId = renewal.NewZoneId;
                 existingInfo.CreatedFrame = currentFrame;
                 m_BlockingRequests[renewal.LineEntity] = existingInfo;
-                DebugLog($"[DepotZoneDispatch] V401.40: Line {renewal.LineEntity.Index} zone updated to " +
+                if (IsDebugLogging) DebugLog($"[DepotZoneDispatch] V401.40: Line {renewal.LineEntity.Index} zone updated to " +
                          $"{(renewal.NewZoneId == -1 ? "non-zone" : $"zone {renewal.NewZoneId}")}");
             }
         }
@@ -790,7 +790,7 @@ public partial class DepotZoneDispatchSystem : GameSystemBase
                     m_TransportLineLookup[activation.LineEntity] = tl;
                 }
                 m_BlockingRequests.Remove(activation.LineEntity);
-                DebugLog($"[DepotZoneDispatch] Blocking orphaned: Line {activation.LineEntity.Index}, request externally deleted");
+                if (IsDebugLogging) DebugLog($"[DepotZoneDispatch] Blocking orphaned: Line {activation.LineEntity.Index}, request externally deleted");
                 continue;
             }
 
@@ -808,7 +808,7 @@ public partial class DepotZoneDispatchSystem : GameSystemBase
                     toDestroyInPhaseC.Add(activation.RequestEntity);
 
                 m_BlockingRequests.Remove(activation.LineEntity);
-                DebugLog($"[DepotZoneDispatch] Blocking removed: Line {activation.LineEntity.Index} no longer needs vehicle");
+                if (IsDebugLogging) DebugLog($"[DepotZoneDispatch] Blocking removed: Line {activation.LineEntity.Index} no longer needs vehicle");
                 continue;
             }
 
@@ -826,11 +826,11 @@ public partial class DepotZoneDispatchSystem : GameSystemBase
                     // V401.43: Check if this zone-depot allows unrestricted lines
                     if (!m_DepotsAllowingUnrestricted.Contains(activation.DepotEntity))
                     {
-                        DebugLog($"[DepotZoneDispatch] V401.43: Depot {activation.DepotEntity.Index} in restrictive zone, keep waiting");
+                        if (IsDebugLogging) DebugLog($"[DepotZoneDispatch] V401.43: Depot {activation.DepotEntity.Index} in restrictive zone, keep waiting");
                         continue;
                     }
                     // V401.43: Zone allows unrestricted - proceed with activation
-                    DebugLog($"[DepotZoneDispatch] V401.43: Depot {activation.DepotEntity.Index} in open zone, activation allowed");
+                    if (IsDebugLogging) DebugLog($"[DepotZoneDispatch] V401.43: Depot {activation.DepotEntity.Index} in open zone, activation allowed");
                 }
             }
             else
@@ -839,7 +839,7 @@ public partial class DepotZoneDispatchSystem : GameSystemBase
                 if (!m_ZoneIdToEntity.TryGetValue(activation.ZoneId, out Entity currentZoneEntity) ||
                     !m_DepotZoneSystem.IsDepotInZone(activation.DepotEntity, currentZoneEntity))
                 {
-                    DebugLog($"[DepotZoneDispatch] Blocking: Depot {activation.DepotEntity.Index} no longer in zone {activation.ZoneId}, keep waiting");
+                    if (IsDebugLogging) DebugLog($"[DepotZoneDispatch] Blocking: Depot {activation.DepotEntity.Index} no longer in zone {activation.ZoneId}, keep waiting");
                     continue;
                 }
             }
@@ -866,7 +866,7 @@ public partial class DepotZoneDispatchSystem : GameSystemBase
             {
                 m_BlockingRequests.Remove(activation.LineEntity);
                 m_RequestsCreatedThisFrame++;
-                DebugLog($"[DepotZoneDispatch] Blocking ACTIVATED: Line {activation.LineEntity.Index} -> Depot {activation.DepotEntity.Index}, Zone {activation.ZoneId}");
+                if (IsDebugLogging) DebugLog($"[DepotZoneDispatch] Blocking ACTIVATED: Line {activation.LineEntity.Index} -> Depot {activation.DepotEntity.Index}, Zone {activation.ZoneId}");
             }
             else
             {
@@ -1072,7 +1072,7 @@ public partial class DepotZoneDispatchSystem : GameSystemBase
                         if (m_BlockingRequests.Count >= MAX_BLOCKING_REQUESTS)
                         {
                             // Fallback: Release to native (nicht ideal, aber besser als Absturz)
-                            DebugLog($"[DepotZoneDispatch] V401.40 WARNING: Blocking queue full, " +
+                            if (IsDebugLogging) DebugLog($"[DepotZoneDispatch] V401.40 WARNING: Blocking queue full, " +
                                      $"line {lineEntity.Index} released to native system");
                             requestsToDestroy.Add(requestEntity);
                             depotsToClean.Add(depot);
@@ -1105,7 +1105,7 @@ public partial class DepotZoneDispatchSystem : GameSystemBase
                                 linesToClean.Add(lineEntity);
                             }
 
-                            DebugLog($"[DepotZoneDispatch] V401.40: Line {lineEntity.Index} already in blocking, " +
+                            if (IsDebugLogging) DebugLog($"[DepotZoneDispatch] V401.40: Line {lineEntity.Index} already in blocking, " +
                                      $"cleaned zone-depot {depot.Index}");
                             continue;
                         }
@@ -1144,7 +1144,7 @@ public partial class DepotZoneDispatchSystem : GameSystemBase
                             CreatedFrame = m_SimulationSystem.frameIndex
                         };
 
-                        DebugLog($"[DepotZoneDispatch] V401.40 REDIRECT: Line {lineEntity.Index} " +
+                        if (IsDebugLogging) DebugLog($"[DepotZoneDispatch] V401.40 REDIRECT: Line {lineEntity.Index} " +
                                  $"from zone-depot {depot.Index} (zone {zoneId}) to blocking " +
                                  $"(target: {(targetZoneId == -1 ? "non-zone" : $"zone {targetZoneId}")})");
 
@@ -1192,7 +1192,7 @@ public partial class DepotZoneDispatchSystem : GameSystemBase
             }
         }
 
-        if (totalFiltered > 0)
+        if (totalFiltered > 0 && IsDebugLogging) // V426.115
         {
             DebugLog($"[DepotZoneDispatch] V401.37: Filtered {totalFiltered} invalid dispatch(es) from zone-depot buffers");
         }
@@ -1275,7 +1275,7 @@ public partial class DepotZoneDispatchSystem : GameSystemBase
                                 }
                             }
 
-                            DebugLog($"[DepotZoneDispatch] V401.40 REDIRECT: Zone-line {lineEntity.Index} " +
+                            if (IsDebugLogging) DebugLog($"[DepotZoneDispatch] V401.40 REDIRECT: Zone-line {lineEntity.Index} " +
                                      $"from non-zone depot {depot.Index} to blocking (target: zone {lineZone.m_AssignedZoneId})");
                             protectedCount++;
                         }
@@ -1287,15 +1287,18 @@ public partial class DepotZoneDispatchSystem : GameSystemBase
                             linesToClean.Add(lineEntity);
                             protectedCount++;
 
-                            if (m_BlockingRequests.ContainsKey(lineEntity))
+                            if (IsDebugLogging) // V426.115
                             {
-                                DebugLog($"[DepotZoneDispatch] V401.40: Zone-line {lineEntity.Index} already in blocking, " +
-                                         $"fallback destroy from non-zone depot {depot.Index}");
-                            }
-                            else
-                            {
-                                DebugLog($"[DepotZoneDispatch] V401.40 WARNING: Blocking queue full, " +
-                                         $"zone-line {lineEntity.Index} fallback destroy from non-zone depot {depot.Index}");
+                                if (m_BlockingRequests.ContainsKey(lineEntity))
+                                {
+                                    DebugLog($"[DepotZoneDispatch] V401.40: Zone-line {lineEntity.Index} already in blocking, " +
+                                             $"fallback destroy from non-zone depot {depot.Index}");
+                                }
+                                else
+                                {
+                                    DebugLog($"[DepotZoneDispatch] V401.40 WARNING: Blocking queue full, " +
+                                             $"zone-line {lineEntity.Index} fallback destroy from non-zone depot {depot.Index}");
+                                }
                             }
                         }
                     }
@@ -1382,7 +1385,7 @@ public partial class DepotZoneDispatchSystem : GameSystemBase
                             }
                         }
 
-                        DebugLog($"[DepotZoneDispatch] V401.40 REDIRECT: Zone-line {bufLineEntity.Index} buffer " +
+                        if (IsDebugLogging) DebugLog($"[DepotZoneDispatch] V401.40 REDIRECT: Zone-line {bufLineEntity.Index} buffer " +
                                  $"from non-zone depot {depot.Index} to blocking (target: zone {lz.m_AssignedZoneId})");
                         protectedCount++;
                     }
@@ -1393,7 +1396,7 @@ public partial class DepotZoneDispatchSystem : GameSystemBase
                         depotsToClean.Add(depot);
                         linesToClean.Add(bufLineEntity);
                         protectedCount++;
-                        DebugLog($"[DepotZoneDispatch] V401.40 WARNING: Blocking queue full, " +
+                        if (IsDebugLogging) DebugLog($"[DepotZoneDispatch] V401.40 WARNING: Blocking queue full, " +
                                  $"zone-line {bufLineEntity.Index} buffer fallback destroy");
                     }
                 }
@@ -1448,7 +1451,7 @@ public partial class DepotZoneDispatchSystem : GameSystemBase
             }
         }
 
-        if (protectedCount > 0)
+        if (protectedCount > 0 && IsDebugLogging) // V426.115
         {
             DebugLog($"[DepotZoneDispatch] V401.40: Protected {protectedCount} zone-line(s) from non-zone depots");
         }
@@ -1504,7 +1507,7 @@ public partial class DepotZoneDispatchSystem : GameSystemBase
             // Without this, lines at limit would: create request → destroy → retry next frame → forever
             if (depotEntity == Entity.Null && m_BlockingRequests.Count >= MAX_BLOCKING_REQUESTS)
             {
-                DebugLog($"[DepotZoneDispatch] Blocking limit reached ({MAX_BLOCKING_REQUESTS}), Line {lineEntity.Index} skipped (will retry when slot frees)");
+                if (IsDebugLogging) DebugLog($"[DepotZoneDispatch] Blocking limit reached ({MAX_BLOCKING_REQUESTS}), Line {lineEntity.Index} skipped (will retry when slot frees)");
                 continue;
             }
 
@@ -1554,13 +1557,13 @@ public partial class DepotZoneDispatchSystem : GameSystemBase
 
         if (!m_ZoneIdToEntity.ContainsKey(assignment.m_AssignedZoneId))
         {
-            DebugLog($"[DepotZoneDispatch] Line {lineEntity.Index}: Zone {assignment.m_AssignedZoneId} not found/inactive");
+            if (IsDebugLogging) DebugLog($"[DepotZoneDispatch] Line {lineEntity.Index}: Zone {assignment.m_AssignedZoneId} not found/inactive");
             return false;
         }
 
         if (!m_TransportLineLookup.TryGetComponent(lineEntity, out transportLine))
         {
-            DebugLog($"[DepotZoneDispatch] Line {lineEntity.Index}: No TransportLine component");
+            if (IsDebugLogging) DebugLog($"[DepotZoneDispatch] Line {lineEntity.Index}: No TransportLine component");
             return false;
         }
 
@@ -1579,7 +1582,7 @@ public partial class DepotZoneDispatchSystem : GameSystemBase
             }
         }
 
-        DebugLog($"[DepotZoneDispatch] Line {lineEntity.Index}: Needs vehicle, Zone {assignment.m_AssignedZoneId}");
+        if (IsDebugLogging) DebugLog($"[DepotZoneDispatch] Line {lineEntity.Index}: Needs vehicle, Zone {assignment.m_AssignedZoneId}"); // V426.115
         return true;
     }
 
@@ -1613,7 +1616,7 @@ public partial class DepotZoneDispatchSystem : GameSystemBase
                 // V401.3 FIX: Skip wenn bereits in diesem Frame zugewiesen
                 if (assignedDepotsThisFrame.Contains(depot))
                 {
-                    DebugLog($"[DepotZoneDispatch]   Depot {depot.Index}: Skip (already assigned this frame)");
+                    if (IsDebugLogging) DebugLog($"[DepotZoneDispatch]   Depot {depot.Index}: Skip (already assigned this frame)");
                     continue;
                 }
 
@@ -1626,7 +1629,7 @@ public partial class DepotZoneDispatchSystem : GameSystemBase
 
                 if ((transportDepot.m_Flags & TransportDepotFlags.HasAvailableVehicles) == 0)
                 {
-                    DebugLog($"[DepotZoneDispatch]   Depot {depot.Index}: Skip (no available vehicles)");
+                    if (IsDebugLogging) DebugLog($"[DepotZoneDispatch]   Depot {depot.Index}: Skip (no available vehicles)");
                     continue;
                 }
 
@@ -1662,12 +1665,12 @@ public partial class DepotZoneDispatchSystem : GameSystemBase
                             if (existingIsZoneLine)
                             {
                                 // Another zone-line already has this depot - skip
-                                DebugLog($"[DepotZoneDispatch]   Depot {depot.Index}: Skip (zone-line {existingRequest.m_Route.Index} already using)");
+                                if (IsDebugLogging) DebugLog($"[DepotZoneDispatch]   Depot {depot.Index}: Skip (zone-line {existingRequest.m_Route.Index} already using)");
                                 continue;
                             }
 
                             // Non-zone-line or disabled restriction - we take priority!
-                            DebugLog($"[DepotZoneDispatch]   Depot {depot.Index}: Taking over from non-zone line {existingRequest.m_Route.Index}");
+                            if (IsDebugLogging) DebugLog($"[DepotZoneDispatch]   Depot {depot.Index}: Taking over from non-zone line {existingRequest.m_Route.Index}");
                         }
                         // Don't skip - we'll overwrite the request below
                     }
@@ -1681,21 +1684,21 @@ public partial class DepotZoneDispatchSystem : GameSystemBase
 
                 if (depotData.m_TransportType != requiredType)
                 {
-                    DebugLog($"[DepotZoneDispatch]   Depot {depot.Index}: Skip (type {depotData.m_TransportType} != {requiredType})");
+                    if (IsDebugLogging) DebugLog($"[DepotZoneDispatch]   Depot {depot.Index}: Skip (type {depotData.m_TransportType} != {requiredType})");
                     continue;
                 }
 
                 // V401.14: No IsDepotInZone check needed - cache guarantees depot is in zone!
-                DebugLog($"[DepotZoneDispatch]   Depot {depot.Index}: FOUND! Available={transportDepot.m_AvailableVehicles}");
+                if (IsDebugLogging) DebugLog($"[DepotZoneDispatch]   Depot {depot.Index}: FOUND! Available={transportDepot.m_AvailableVehicles}");
                 return depot;
             }
 
-            DebugLog($"[DepotZoneDispatch] No available depot in zone {zoneId} (checked {cachedDepots.Length} cached depots)");
+            if (IsDebugLogging) DebugLog($"[DepotZoneDispatch] No available depot in zone {zoneId} (checked {cachedDepots.Length} cached depots)");
             return Entity.Null;
         }
 
         // V401.14: Fallback to old method if cache miss (should be rare)
-        DebugLog($"[DepotZoneDispatch] Cache miss for zone {zoneId}, using fallback");
+        if (IsDebugLogging) DebugLog($"[DepotZoneDispatch] Cache miss for zone {zoneId}, using fallback"); // V426.115
         return FindDepotInZoneFallback(lineEntity, zoneId, zoneEntity, requiredType, allDepots, assignedDepotsThisFrame);
     }
 
@@ -1753,12 +1756,12 @@ public partial class DepotZoneDispatchSystem : GameSystemBase
                         if (existingIsZoneLine)
                         {
                             // Another zone-line of THIS zone already has this depot - skip
-                            DebugLog($"[DepotZoneDispatch] Fallback: Depot {depot.Index} occupied by zone-line {existingRequest.m_Route.Index}");
+                            if (IsDebugLogging) DebugLog($"[DepotZoneDispatch] Fallback: Depot {depot.Index} occupied by zone-line {existingRequest.m_Route.Index}");
                             continue;
                         }
 
                         // Non-zone-line or different zone - takeover allowed!
-                        DebugLog($"[DepotZoneDispatch] Fallback: Depot {depot.Index} takeover from non-zone line {existingRequest.m_Route.Index}");
+                        if (IsDebugLogging) DebugLog($"[DepotZoneDispatch] Fallback: Depot {depot.Index} takeover from non-zone line {existingRequest.m_Route.Index}");
                     }
                 }
             }
@@ -1775,11 +1778,11 @@ public partial class DepotZoneDispatchSystem : GameSystemBase
             if (!m_DepotZoneSystem.IsDepotInZone(depot, zoneEntity))
                 continue;
 
-            DebugLog($"[DepotZoneDispatch] Fallback: Depot {depot.Index} FOUND!");
+            if (IsDebugLogging) DebugLog($"[DepotZoneDispatch] Fallback: Depot {depot.Index} FOUND!"); // V426.115
             return depot;
         }
 
-        DebugLog($"[DepotZoneDispatch] Fallback: No depot found (checked {checkedCount})");
+        if (IsDebugLogging) DebugLog($"[DepotZoneDispatch] Fallback: No depot found (checked {checkedCount})");
         return Entity.Null;
     }
 
@@ -1857,19 +1860,22 @@ public partial class DepotZoneDispatchSystem : GameSystemBase
                 continue;
 
             // V401.43: Log differently for zone-depots that allow unrestricted
-            bool isOpenZoneDepot = m_DepotToZoneId.ContainsKey(depot);
-            if (isOpenZoneDepot)
+            if (IsDebugLogging) // V426.115
             {
-                DebugLog($"[DepotZoneDispatch] V401.43: Open zone-depot {depot.Index} FOUND! Available={transportDepot.m_AvailableVehicles}");
-            }
-            else
-            {
-                DebugLog($"[DepotZoneDispatch] V401.40: Non-zone depot {depot.Index} FOUND! Available={transportDepot.m_AvailableVehicles}");
+                bool isOpenZoneDepot = m_DepotToZoneId.ContainsKey(depot);
+                if (isOpenZoneDepot)
+                {
+                    DebugLog($"[DepotZoneDispatch] V401.43: Open zone-depot {depot.Index} FOUND! Available={transportDepot.m_AvailableVehicles}");
+                }
+                else
+                {
+                    DebugLog($"[DepotZoneDispatch] V401.40: Non-zone depot {depot.Index} FOUND! Available={transportDepot.m_AvailableVehicles}");
+                }
             }
             return depot;
         }
 
-        DebugLog($"[DepotZoneDispatch] V401.40: No non-zone depot found (checked {checkedCount})");
+        if (IsDebugLogging) DebugLog($"[DepotZoneDispatch] V401.40: No non-zone depot found (checked {checkedCount})");
         return Entity.Null;
     }
 
@@ -1970,7 +1976,7 @@ public partial class DepotZoneDispatchSystem : GameSystemBase
                     if (EntityManager.Exists(request))
                         toDestroy.Add(request);
 
-                    DebugLog($"[DepotZoneDispatch] Blocking limit reached ({MAX_BLOCKING_REQUESTS}), Line {dispatch.LineEntity.Index} released to native");
+                    if (IsDebugLogging) DebugLog($"[DepotZoneDispatch] Blocking limit reached ({MAX_BLOCKING_REQUESTS}), Line {dispatch.LineEntity.Index} released to native");
                     continue;
                 }
 
@@ -1982,7 +1988,7 @@ public partial class DepotZoneDispatchSystem : GameSystemBase
                     CreatedFrame = currentFrame
                 };
 
-                DebugLog($"[DepotZoneDispatch] Blocking request created: Line {dispatch.LineEntity.Index}, Zone {dispatch.ZoneId} (waiting for depot)");
+                if (IsDebugLogging) DebugLog($"[DepotZoneDispatch] Blocking request created: Line {dispatch.LineEntity.Index}, Zone {dispatch.ZoneId} (waiting for depot)");
                 m_RequestsCreatedThisFrame++;
                 continue;
             }
@@ -1998,7 +2004,7 @@ public partial class DepotZoneDispatchSystem : GameSystemBase
                     ZoneId = dispatch.ZoneId,
                     CreatedFrame = currentFrame
                 };
-                DebugLog($"[DepotZoneDispatch] Depot disappeared, converted to blocking: Line {dispatch.LineEntity.Index}");
+                if (IsDebugLogging) DebugLog($"[DepotZoneDispatch] Depot disappeared, converted to blocking: Line {dispatch.LineEntity.Index}");
                 m_RequestsCreatedThisFrame++;
                 continue;
             }
@@ -2020,7 +2026,7 @@ public partial class DepotZoneDispatchSystem : GameSystemBase
                 if (m_TransportLineLookup.HasComponent(oldRoute))
                 {
                     // Normal request - clean up line reference
-                    DebugLog($"[DepotZoneDispatch]   Taking over depot from line {oldRoute.Index}");
+                    if (IsDebugLogging) DebugLog($"[DepotZoneDispatch]   Taking over depot from line {oldRoute.Index}");
 
                     if (m_TransportLineLookup.TryGetComponent(oldRoute, out var oldLineData))
                     {
@@ -2044,7 +2050,7 @@ public partial class DepotZoneDispatchSystem : GameSystemBase
                         if (dispatchBuf[j].m_Request == oldRequestEntity)
                         {
                             dispatchBuf.RemoveAt(j);
-                            DebugLog($"[DepotZoneDispatch]   V401.38: Removed stale ServiceDispatch entry for request {oldRequestEntity.Index}");
+                            if (IsDebugLogging) DebugLog($"[DepotZoneDispatch]   V401.38: Removed stale ServiceDispatch entry for request {oldRequestEntity.Index}");
                             break;
                         }
                     }
@@ -2052,7 +2058,7 @@ public partial class DepotZoneDispatchSystem : GameSystemBase
 
                 // V401.32: Deferred destruction — collect for batch destroy at end
                 oldRequestsToDestroy.Add(oldRequestEntity);
-                DebugLog($"[DepotZoneDispatch]   Queued old request {oldRequestEntity.Index} for deferred destruction");
+                if (IsDebugLogging) DebugLog($"[DepotZoneDispatch]   Queued old request {oldRequestEntity.Index} for deferred destruction");
             }
 
             transportDepot.m_TargetRequest = request;
@@ -2061,7 +2067,7 @@ public partial class DepotZoneDispatchSystem : GameSystemBase
             // Pathfinding
             if (!EnqueuePathfinding(pathfindQueue, request, dispatch.LineEntity, dispatch.DepotEntity))
             {
-                DebugLog($"[DepotZoneDispatch] Pathfinding FAILED - converting to blocking request");
+                if (IsDebugLogging) DebugLog($"[DepotZoneDispatch] Pathfinding FAILED - converting to blocking request");
 
                 // Revert depot
                 transportDepot.m_TargetRequest = Entity.Null;
@@ -2077,7 +2083,7 @@ public partial class DepotZoneDispatchSystem : GameSystemBase
             }
             else
             {
-                DebugLog($"[DepotZoneDispatch] Request {i}: Line {dispatch.LineEntity.Index} -> Depot {dispatch.DepotEntity.Index}, Zone {dispatch.ZoneId}");
+                if (IsDebugLogging) DebugLog($"[DepotZoneDispatch] Request {i}: Line {dispatch.LineEntity.Index} -> Depot {dispatch.DepotEntity.Index}, Zone {dispatch.ZoneId}"); // V426.115
                 m_RequestsCreatedThisFrame++;
             }
         }

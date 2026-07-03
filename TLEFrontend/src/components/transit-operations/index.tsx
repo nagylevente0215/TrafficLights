@@ -3,7 +3,7 @@
 import React, { useContext, useEffect, useLayoutEffect, useState, useMemo, useCallback, useRef } from 'react';
 import styled from 'styled-components';
 import engine from 'cohtml/cohtml';
-import { bindValue, useValue } from 'cs2/api';
+import { bindValue, useValue, trigger } from 'cs2/api'; // V426.113: trigger hinzugefuegt
 import { LocaleContext } from '@/context';
 import { getString } from '@/localisations';
 import Scrollable from '@/components/common/scrollable';
@@ -2982,6 +2982,7 @@ interface AreaChartProps {
   height?: number;
   gradientId?: string;
   t?: (key: string, fallback?: string) => string;  // V418.69: Localization
+  capacity?: number;  // V426.116: Linien-Kapazitaet als Y-Referenz
 }
 
 const AreaChart = React.memo(function AreaChart({
@@ -2989,6 +2990,7 @@ const AreaChart = React.memo(function AreaChart({
   currentValue,
   height = 100,
   t,  // V418.69: Localization
+  capacity,  // V426.116
 }: AreaChartProps) {
   // V400.29: Einheitliche Farbe wie Traffic Light Tool
   const color = CHART_GREEN;
@@ -3026,22 +3028,39 @@ const AreaChart = React.memo(function AreaChart({
   const width = 640;
   const chartHeight = height;
 
-  // V418.57: Y-Achsen Skalierung OHNE Aufschlag (wie MiniBarChart)
-  const maxVal = Math.max(...(hasData ? displayData.filter(v => v >= 0) : [100]), 1);
+  // V426.116: Capacity-based Y-axis
+  const OVERCROWDING_THRESHOLD = 1.05;
+
+  const maxVal = Math.max(...(hasData ? displayData.filter(v => v >= 0) : [0]), 1);
+  const hasCapacity = capacity != null && capacity > 0;
+
   let chartMax: number;
-  if (maxVal <= 10) {
-    chartMax = Math.ceil(maxVal / 5) * 5 || 5;           // 5, 10
-  } else if (maxVal <= 50) {
-    chartMax = Math.ceil(maxVal / 10) * 10 || 10;        // 10, 20, 30, 40, 50
-  } else if (maxVal <= 200) {
-    chartMax = Math.ceil(maxVal / 25) * 25 || 25;        // 25, 50, 75, ...
-  } else if (maxVal <= 1000) {
-    chartMax = Math.ceil(maxVal / 50) * 50 || 50;        // 50, 100, 150, ...
-  } else if (maxVal <= 5000) {
-    chartMax = Math.ceil(maxVal / 100) * 100 || 100;     // 100, 200, ...
+  let showCapacityLine = false;
+
+  if (hasCapacity) {
+    if (maxVal <= capacity! * OVERCROWDING_THRESHOLD) {
+      // Modus A: Normal — Kapazitaet ist der obere Rand
+      chartMax = capacity!;
+    } else {
+      // Modus B: Ueberlastet — expandierte Y-Achse mit Kapazitaetslinie
+      showCapacityLine = true;
+      if (maxVal <= 10) { chartMax = Math.ceil(maxVal / 5) * 5 || 5; }
+      else if (maxVal <= 50) { chartMax = Math.ceil(maxVal / 10) * 10 || 10; }
+      else if (maxVal <= 200) { chartMax = Math.ceil(maxVal / 25) * 25 || 25; }
+      else if (maxVal <= 1000) { chartMax = Math.ceil(maxVal / 50) * 50 || 50; }
+      else if (maxVal <= 5000) { chartMax = Math.ceil(maxVal / 100) * 100 || 100; }
+      else { chartMax = Math.ceil(maxVal / 500) * 500 || 500; }
+    }
   } else {
-    chartMax = Math.ceil(maxVal / 500) * 500 || 500;     // 500, 1000, ...
+    // Fallback: Altes Verhalten (kein Capacity-Wert)
+    if (maxVal <= 10) { chartMax = Math.ceil(maxVal / 5) * 5 || 5; }
+    else if (maxVal <= 50) { chartMax = Math.ceil(maxVal / 10) * 10 || 10; }
+    else if (maxVal <= 200) { chartMax = Math.ceil(maxVal / 25) * 25 || 25; }
+    else if (maxVal <= 1000) { chartMax = Math.ceil(maxVal / 50) * 50 || 50; }
+    else if (maxVal <= 5000) { chartMax = Math.ceil(maxVal / 100) * 100 || 100; }
+    else { chartMax = Math.ceil(maxVal / 500) * 500 || 500; }
   }
+
   const chartMid = Math.round(chartMax / 2);
 
   // V400.30: Full width/height ohne Padding
@@ -3054,13 +3073,13 @@ const AreaChart = React.memo(function AreaChart({
     points = displayData.map((value, index) => {
       const slot = dataStartSlot + index;
       const x = (slot / (TOTAL_SLOTS - 1)) * effectiveWidth;
-      const y = effectiveHeight - (value / chartMax) * effectiveHeight;
+      const y = effectiveHeight - (Math.min(value, chartMax) / chartMax) * effectiveHeight;
       return `${x},${y}`;
     }).join(' ');
 
     // V400.30: If only 1 point, duplicate to make line visible
     if (displayData.length === 1) {
-      const y = effectiveHeight - (displayData[0] / chartMax) * effectiveHeight;
+      const y = effectiveHeight - (Math.min(displayData[0], chartMax) / chartMax) * effectiveHeight;
       const x1 = ((TOTAL_SLOTS - 2) / (TOTAL_SLOTS - 1)) * effectiveWidth;
       const x2 = effectiveWidth;  // Rechter Rand
       points = `${x1},${y} ${x2},${y}`;
@@ -3070,7 +3089,7 @@ const AreaChart = React.memo(function AreaChart({
   // V400.30: Current value position - rechter Rand
   const lastX = effectiveWidth;  // Ganz rechts
   const lastY = hasData
-    ? effectiveHeight - (liveValue / chartMax) * effectiveHeight
+    ? effectiveHeight - (Math.min(liveValue, chartMax) / chartMax) * effectiveHeight
     : effectiveHeight / 2;
 
   return (
@@ -3094,6 +3113,19 @@ const AreaChart = React.memo(function AreaChart({
               stroke="rgba(255,255,255,0.1)" strokeWidth="1" strokeDasharray="4,4" />
             <line x1={0} y1={chartHeight} x2={width} y2={chartHeight}
               stroke="rgba(255,255,255,0.1)" strokeWidth="1" strokeDasharray="4,4" />
+
+            {/* V426.116: Capacity reference line (only when overcrowded) */}
+            {showCapacityLine && (
+              <line
+                x1={0}
+                y1={effectiveHeight - (capacity! / chartMax) * effectiveHeight}
+                x2={width}
+                y2={effectiveHeight - (capacity! / chartMax) * effectiveHeight}
+                stroke="rgba(245, 158, 11, 0.4)"
+                strokeWidth="1.5"
+                strokeDasharray="6,3"
+              />
+            )}
 
             {/* V426.41: Single line (kein Glow) + Rect-Indikator (IV-Convention) */}
             {hasData && points && (
@@ -3524,7 +3556,8 @@ export default function TransitOperationsPanel({ onClose, onOpenDepotZones, expa
     mountedRef.current = true;
 
     // V399.18: Notify backend that panel is visible — enables ECS systems
-    engine.trigger('C2VM.TLE', 'tle.setTransitPanelVisible', true);
+    // V426.113: trigger aus cs2/api statt engine.trigger (Root-Cause Fix)
+    trigger('C2VM.TLE', 'tle.setTransitPanelVisible', true);
 
     tickRef.current = window.setInterval(() => {
       if (mountedRef.current) setTick((t: number) => t + 1);
@@ -3534,7 +3567,8 @@ export default function TransitOperationsPanel({ onClose, onOpenDepotZones, expa
       mountedRef.current = false;
       if (tickRef.current) clearInterval(tickRef.current);
       // V399.18: Notify backend that panel is closed — disables ECS systems
-      engine.trigger('C2VM.TLE', 'tle.setTransitPanelVisible', false);
+      // V426.113: trigger aus cs2/api statt engine.trigger (Root-Cause Fix)
+      trigger('C2VM.TLE', 'tle.setTransitPanelVisible', false);
     };
   }, []);
 
@@ -4334,6 +4368,7 @@ export default function TransitOperationsPanel({ onClose, onOpenDepotZones, expa
                           <AreaChart
                             data={line.history || []}
                             currentValue={line.passengers}
+                            capacity={line.capacity}
                             height={80}
                             gradientId={`ln24_${line.id}`}
                             t={t}

@@ -1045,27 +1045,23 @@ public partial class PatchedTrafficLightInitializationSystem : Game.GameSystemBa
     }
 
     /// <summary>
-    /// V420.90: Adds 'Updated' component to all traffic light entities that have
-    /// EdgeGroupMask or SubLaneGroupMask buffers. This triggers ValidateBuffer
-    /// which resolves Entity references based on stored positions.
+    /// V420.90: Adds 'Updated' component to all traffic light entities to trigger re-initialization.
+    /// V426.108 (INIT-RECOVERY-1): Now tags ALL TrafficLights nodes, not just those with EdgeGroupMask.
+    /// Nodes that switched from CustomPhase to Vanilla and were saved retain orphaned ExtraLaneSignal
+    /// on sub-lanes with stale m_SourceSubLane. Without Updated, ResetExtraLaneSignal never fires
+    /// and tram priority stays permanently disabled. The Init job handles both CustomPhase and Vanilla
+    /// nodes correctly (line 250: edgeGroupMaskAccessor.Length check routes to the right branch).
     /// </summary>
     private void RecoverEntityReferencesAfterLoad()
     {
         var query = GetEntityQuery(
-            ComponentType.ReadOnly<TrafficLights>(),
-            ComponentType.ReadOnly<EdgeGroupMask>()
+            ComponentType.ReadOnly<TrafficLights>()
         );
 
-        // V426.90 (C4-1): Gebatchter AddComponent (EINE Structural Change statt N Per-Entity-Adds) —
-        // spürbar schneller beim Laden großer Spielstände. AddComponent<Updated>(query) ist ATOMAR: es
-        // gibt kein Fenster zwischen Query-Auswertung und Add, in dem eine Entity gelöscht werden könnte
-        // (anders als der alte ToEntityArray→Loop) → der Per-Entity-Exists-Check entfällt korrekt. Für
-        // Entities, die 'Updated' bereits tragen, ist der Aufruf ein No-Op (kein zusätzlicher Structural
-        // Change). Am Load-Zeitpunkt trägt keine Entity 'Updated' → recovered == total, daher kein
-        // Informationsverlust gegenüber dem alten recoveredCount-Log.
+        // V426.90 (C4-1): Gebatchter AddComponent (EINE Structural Change statt N Per-Entity-Adds)
         int totalCount = query.CalculateEntityCount();
         EntityManager.AddComponent<Updated>(query);
-        Mod.LogInfo($"[V421.17/V426.90] Entity recovery: Added 'Updated' to {totalCount} traffic lights for ValidateBuffer (batched)");
+        Mod.LogInfo($"[V421.17/V426.108] Entity recovery: Added 'Updated' to {totalCount} traffic lights (all nodes, INIT-RECOVERY-1)");
     }
 
     protected override void OnCreateForCompiler()

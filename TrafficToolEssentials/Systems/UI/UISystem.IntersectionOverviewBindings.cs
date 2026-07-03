@@ -300,7 +300,7 @@ namespace C2VM.TrafficToolEssentials.Systems.UI
                     // V426.39: StringBuilder auf Position VOR diesem Entity zurücksetzen
                     // Verhindert partielles JSON + korrektes first-Flag (unverändert)
                     m_IntersectionOverviewJsonBuilder.Length = jsonStartPos;
-                    Mod.LogDebug($"[IntersectionOverview] Skipping entity {entity.Index}: {ex.Message}");
+                    if (Mod.IsDebugLoggingEnabled) Mod.LogDebug($"[IntersectionOverview] Skipping entity {entity.Index}: {ex.Message}"); // V426.115: Guards gegen String-Interpolation GC-Druck
                 }
             }
 

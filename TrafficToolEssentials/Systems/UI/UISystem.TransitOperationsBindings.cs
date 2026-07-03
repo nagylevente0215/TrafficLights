@@ -65,6 +65,7 @@ namespace C2VM.TrafficToolEssentials.Systems.UI
         private int m_LastTransitDataHash = 0;
         private string m_CachedVehicleStatsJson = "{}";
         private int m_LastVehicleStatsHash = 0;
+        private int m_DebugPushCounter = 0; // V426.112 DEBUG
 
         // V399.18: Cached Lines JSON per transit type — avoid full rebuild every call
         private Dictionary<int, string> m_CachedLinesJson = new Dictionary<int, string>();
@@ -74,6 +75,8 @@ namespace C2VM.TrafficToolEssentials.Systems.UI
         private bool m_TransitPanelVisible = false;
         public void SetTransitPanelVisible(bool visible)
         {
+            // V426.112 DEBUG
+            if (Mod.IsDebugLoggingEnabled) Mod.LogDebug($"[V426.112] PanelVisible: {visible} (was {m_TransitPanelVisible})"); // V426.114: LogInfo->LogDebug // V426.115: Guard
             m_TransitPanelVisible = visible;
             m_TransitOperationsSystem?.SetPanelVisible(visible);
             m_VehicleStatsSystem?.SetPanelVisible(visible);
@@ -95,6 +98,7 @@ namespace C2VM.TrafficToolEssentials.Systems.UI
             m_LastVehicleStatsHash = 0;
             m_CachedLinesJson.Clear();
             m_CachedLinesHash.Clear();
+            m_DebugPushCounter = 0; // V426.112 DEBUG
             Mod.LogDebug("[UISystem.Transit] V418.60: Transit caches reset for game load");
         }
 
@@ -263,27 +267,33 @@ namespace C2VM.TrafficToolEssentials.Systems.UI
         /// <summary>
         /// Update transit bindings - call from OnUpdate
         /// </summary>
-        // V418.38: Counter für Update-Throttling (nicht jeden Frame)
-        private int m_TransitUpdateCounter = 0;
-        private const int TRANSIT_UPDATE_INTERVAL = 120; // ~2 Sekunden bei 60 FPS
+        // V426.113: Sim-Frame-basierter Counter (FPS-unabhaengig, wie IO-Tab V426.56)
+        private int m_TransitUpdateCounter = TRANSIT_UPDATE_INTERVAL; // V426.113: sofortiger erster Push
+        private uint m_LastTransitSimFrame = 0; // V426.113
+        private const int TRANSIT_UPDATE_INTERVAL = 300; // V426.114: 300 Sim-Frames ~ 5s bei 1x Speed
 
         private void UpdateTransitBindings()
         {
-            // V426.92 (D2-1): Visibility-Gate — bei geschlossenem Panel weder Counter ticken noch
-            // Bindings pushen (m_VehicleStatsBinding/m_TransitDataBinding rufen sonst alle ~2s ihre
-            // Getter auf, obwohl niemand zuschaut). m_TransitPanelVisible wird vom Frontend per
-            // Trigger gesetzt (Mount=true / Unmount=false). Kein Race mit dem SYNC call('transitLines')
-            // (GetTransitLinesByTypeJson) — dort wurde der Check in V399.22 bewusst entfernt; hier wird
-            // nur der periodische Push gegatet. Prompt-Refresh beim Öffnen via Counter-Prime oben.
-            if (!m_TransitPanelVisible)
-                return;
+            // V426.113: Visibility-Gate ENTFERNT (Defense-in-depth gegen FIX 0 Regression).
+            // Hash-Cache in GetVehicleStatsJson/GetTransitDataJson verhindert Overhead bei
+            // geschlossenem Panel (identische Daten = cached String = Binding sieht keine Aenderung).
 
-            // V418.38: Bindings nur alle ~2 Sekunden updaten (nicht jeden Frame)
+            // V426.113: Sim-Frame-basierter Counter (wie IO-Tab V426.56)
+            uint currentSimFrame = m_SimulationSystem.frameIndex;
+            if (currentSimFrame == m_LastTransitSimFrame)
+                return;
+            m_LastTransitSimFrame = currentSimFrame;
+
             m_TransitUpdateCounter++;
             if (m_TransitUpdateCounter < TRANSIT_UPDATE_INTERVAL)
                 return;
 
             m_TransitUpdateCounter = 0;
+
+            // V426.112 DEBUG
+            m_DebugPushCounter++;
+            if (m_DebugPushCounter % 5 == 0)
+                if (Mod.IsDebugLoggingEnabled) Mod.LogDebug($"[V426.112] PUSH #{m_DebugPushCounter}: vehicleStats hash={m_LastVehicleStatsHash}"); // V426.114: LogInfo->LogDebug // V426.115: Guard
 
             // V418.38: Bindings manuell updaten — GetterValueBinding pushed NICHT automatisch!
             m_VehicleStatsBinding?.Update();
@@ -384,6 +394,10 @@ namespace C2VM.TrafficToolEssentials.Systems.UI
                 HashCode.Combine(stats.AmbulanceFleet, stats.HearseFleet, stats.PoliceFleet, stats.FireFleet),
                 HashCode.Combine(stats.GarbageFleet, stats.MaintenanceFleet, stats.PostFleet, stats.ActiveBicycles)
             );
+
+            // V426.112 DEBUG
+            if (hash != m_LastVehicleStatsHash && Mod.IsDebugLoggingEnabled)
+                Mod.LogDebug($"[V426.112] JSON CHANGED: hash {m_LastVehicleStatsHash}->{hash}, totalActive={stats.TotalActive}"); // V426.114: LogInfo->LogDebug // V426.115: Guard
 
             if (hash == m_LastVehicleStatsHash)
                 return m_CachedVehicleStatsJson;

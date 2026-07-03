@@ -159,7 +159,7 @@ public partial class UISystem
                     if (zoneEntity != Entity.Null)
                     {
                         m_DepotZoneToolSystem?.StartZoneEditing(zoneEntity);
-                        Mod.LogDebug($"[UISystem] Zone editing started for zone {zoneId}");
+                        if (Mod.IsDebugLoggingEnabled) Mod.LogDebug($"[UISystem] Zone editing started for zone {zoneId}"); // V426.115: Guards gegen String-Interpolation GC-Druck
                     }
                 }
                 catch (System.Exception ex)
@@ -226,7 +226,7 @@ public partial class UISystem
                 }
 
                 UpdateOverlayVisibility();
-                Mod.LogDebug($"[UISystem] V400.72: DepotZones panel {(isOpen ? "opened" : "closed")}, tabActive={m_IsZonesTabActive}");
+                if (Mod.IsDebugLoggingEnabled) Mod.LogDebug($"[UISystem] V400.72: DepotZones panel {(isOpen ? "opened" : "closed")}, tabActive={m_IsZonesTabActive}"); // V426.115
             }
         ));
 
@@ -237,7 +237,7 @@ public partial class UISystem
             (visible) => {
                 m_IsZonesTabActive = visible;
                 UpdateOverlayVisibility();
-                Mod.LogDebug($"[UISystem] V400.72: ZonesTab active={visible}, panelOpen={m_IsDepotZonesPanelOpen}");
+                if (Mod.IsDebugLoggingEnabled) Mod.LogDebug($"[UISystem] V400.72: ZonesTab active={visible}, panelOpen={m_IsDepotZonesPanelOpen}"); // V426.115
             }
         ));
 
@@ -254,8 +254,10 @@ public partial class UISystem
     private bool m_WasEditingLastFrame = false;  // V403.4
 
     // V400.90: Throttle depot checks for performance (every ~1 second instead of every frame)
+    // V426.113: Sim-Frame-basiert (FPS-unabhaengig, wie IO-Tab V426.56)
     private int m_DepotCheckFrameCounter = 0;
-    private const int DEPOT_CHECK_INTERVAL = 60;
+    private uint m_LastDepotCheckSimFrame = 0; // V426.113
+    private const int DEPOT_CHECK_INTERVAL = 60; // 60 Sim-Frames ~ 1s bei 1x Speed
 
     private void UpdateDepotZoneBindings()
     {
@@ -288,8 +290,14 @@ public partial class UISystem
         m_WasEditingLastFrame = isEditing;  // V403.4
 
         // V400.90: Throttle depot/zone change detection for performance
+        // V426.113: Sim-Frame-basierter Counter (FPS-unabhaengig)
         // Skip throttling if zone was just created (immediate refresh needed)
-        m_DepotCheckFrameCounter++;
+        uint depotSimFrame = m_SimulationSystem.frameIndex;
+        if (depotSimFrame != m_LastDepotCheckSimFrame)
+        {
+            m_LastDepotCheckSimFrame = depotSimFrame;
+            m_DepotCheckFrameCounter++;
+        }
         if (!justFinishedDrawing && m_DepotCheckFrameCounter < DEPOT_CHECK_INTERVAL)
             return;
         m_DepotCheckFrameCounter = 0;
@@ -330,7 +338,7 @@ public partial class UISystem
         {
             bool shouldShow = m_IsDepotZonesPanelOpen && m_IsZonesTabActive;
             m_DepotZoneOverlaySystem.Enabled = shouldShow;
-            Mod.LogDebug($"[UISystem] V400.72: Overlay.Enabled={shouldShow} (panel={m_IsDepotZonesPanelOpen}, tab={m_IsZonesTabActive})");
+            if (Mod.IsDebugLoggingEnabled) Mod.LogDebug($"[UISystem] V400.72: Overlay.Enabled={shouldShow} (panel={m_IsDepotZonesPanelOpen}, tab={m_IsZonesTabActive})"); // V426.115
         }
     }
 

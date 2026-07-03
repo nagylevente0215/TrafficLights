@@ -422,7 +422,7 @@ public partial class DepotZoneToolSystem : ToolBaseSystem
             if (m_ZonePoints.Count > 0)
             {
                 m_ZonePoints.RemoveAt(m_ZonePoints.Count - 1);
-                Mod.LogDebug($"[DepotZoneToolSystem] Undo - points remaining: {m_ZonePoints.Count}");
+                if (Mod.IsDebugLoggingEnabled) Mod.LogDebug($"[DepotZoneToolSystem] Undo - points remaining: {m_ZonePoints.Count}"); // V426.115: Guards gegen String-Interpolation GC-Druck
             }
             else
             {
@@ -491,7 +491,7 @@ public partial class DepotZoneToolSystem : ToolBaseSystem
 
         // Add point
         m_ZonePoints.Add(position);
-        Mod.LogDebug($"[DepotZoneToolSystem] Point {m_ZonePoints.Count} added");
+        if (Mod.IsDebugLoggingEnabled) Mod.LogDebug($"[DepotZoneToolSystem] Point {m_ZonePoints.Count} added"); // V426.115
     }
 
     private void FinishZoneDrawing()
@@ -596,7 +596,7 @@ public partial class DepotZoneToolSystem : ToolBaseSystem
         }
 
         // V402.6: Keine Tessellation mehr — Streifen werden in DrawExistingZonesWithStripes() gezeichnet
-        Mod.LogDebug($"[DepotZoneToolSystem] V402.6: Collected {m_CachedZonePolygons.Count} zone polygons");
+        if (Mod.IsDebugLoggingEnabled) Mod.LogDebug($"[DepotZoneToolSystem] V402.6: Collected {m_CachedZonePolygons.Count} zone polygons"); // V426.115
     }
 
     // V412.4: GetStripeParams moved to DepotZoneRenderHelper
@@ -687,7 +687,7 @@ public partial class DepotZoneToolSystem : ToolBaseSystem
         if (m_DepotZoneOverlaySystem != null)
             m_DepotZoneOverlaySystem.Enabled = false;
 
-        Mod.LogDebug($"[DepotZoneToolSystem] Started editing zone {zoneEntity.Index}");
+        if (Mod.IsDebugLoggingEnabled) Mod.LogDebug($"[DepotZoneToolSystem] Started editing zone {zoneEntity.Index}"); // V426.115
 
         // V411b: Sofortiges Rendering ohne auf Raycast zu warten
         if (m_EditingZonePoints.Count >= 3)

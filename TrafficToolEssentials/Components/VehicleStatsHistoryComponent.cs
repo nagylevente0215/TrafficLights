@@ -166,6 +166,20 @@ namespace C2VM.TrafficToolEssentials.Components
         {
             reader.Read(out ushort schema);
 
+            if (schema != CURRENT_SCHEMA)
+            {
+                // V426.108 (VSHC-1): Drain all bytes for Read/Write symmetry before resetting.
+                // Layout after schema: float+byte+byte+byte + 5 variable-length lists (byte len + len*ushort).
+                reader.Read(out float _);   // LastSampleTime
+                reader.Read(out byte _);    // WriteIndex
+                reader.Read(out byte _);    // Count
+                reader.Read(out byte _);    // Initialized
+                for (int list = 0; list < 5; list++)
+                    DrainHistory(reader);
+                ResetToCleanState();
+                return;
+            }
+
             // Timing-State
             reader.Read(out LastSampleTime);
             reader.Read(out WriteIndex);
@@ -205,6 +219,15 @@ namespace C2VM.TrafficToolEssentials.Components
                 history.Add(val);
             }
             return history;
+        }
+
+        // V426.108 (VSHC-1): Drain a serialized history list without storing values
+        private static void DrainHistory<TReader>(TReader reader)
+            where TReader : IReader
+        {
+            reader.Read(out byte len);
+            for (int i = 0; i < len; i++)
+                reader.Read(out ushort _);
         }
     }
 }

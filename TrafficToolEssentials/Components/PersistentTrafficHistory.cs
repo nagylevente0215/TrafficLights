@@ -20,7 +20,8 @@ namespace C2VM.TrafficToolEssentials.Components
         // Schema version for future migrations
         // V3 = Full V148b structure with live VPH tracking
         // V4 = V182 integral throughput measurement
-        private const ushort CURRENT_SCHEMA = 4;
+        // V5 = V426.110 (P3): m_SpeedEMA folded in + length-prefix for future safety
+        private const ushort CURRENT_SCHEMA = 5;
         
         // Ring buffer: 48 data points (24h at 30min intervals)
         // Each value is vehicles per hour at that sample time
@@ -68,7 +69,14 @@ namespace C2VM.TrafficToolEssentials.Components
         /// Number of frames accumulated in current sample period.
         /// </summary>
         public int m_FrameCount;
-        
+
+        /// <summary>
+        /// V426.110 (P3): EMA der Space-Mean-Speed [m/s] an dieser Kreuzung.
+        /// Vorher: separate IntersectionSpeedEMA-Komponente (nicht serialisiert).
+        /// Guard: if (!(m_SpeedEMA > 0f)) => Fallback auf rawSpeed oder speedLimit.
+        /// </summary>
+        public float m_SpeedEMA;
+
         public const int HISTORY_SIZE = 48;
         public const float SAMPLE_INTERVAL = 0.0208333f; // 30 game minutes = 0.5h / 24h
         public const float SHORT_SAMPLE_INTERVAL = 0.00694f; // ~10 game minutes = 10/1440 of a day
@@ -185,24 +193,28 @@ namespace C2VM.TrafficToolEssentials.Components
             return result;
         }
         
-        /// <summary>V150: Serialize to savegame</summary>
+        // V426.110: Schema 5 payload = 1+1+4+4+4+4+4+4+4+192+4 = 226 bytes
+        private const ushort SCHEMA5_PAYLOAD_LENGTH = 226;
+
+        /// <summary>V150/V426.110: Serialize to savegame (Schema 5 with length-prefix)</summary>
         public void Serialize<TWriter>(TWriter writer) where TWriter : IWriter
         {
             writer.Write(CURRENT_SCHEMA);
-            
+            writer.Write(SCHEMA5_PAYLOAD_LENGTH); // V426.110: length-prefix for future drain safety
+
             // Core tracking
             writer.Write(m_WriteIndex);
             writer.Write(m_Count);
             writer.Write(m_LastSampleTime);
             writer.Write(m_LastSampleFrame);
-            writer.Write(m_AccumulatedCount);  // V182: was m_LastTotalDistance
-            
-            // V148b/V182: Live VPH tracking
+            writer.Write(m_AccumulatedCount);
+
+            // Live VPH tracking
             writer.Write(m_CurrentVPH);
-            writer.Write(m_VehiclesInNodeEMA);  // V182: was m_ShortSampleDistance
+            writer.Write(m_VehiclesInNodeEMA);
             writer.Write(m_ShortSampleTime);
-            writer.Write(m_FrameCount);  // V182: new field
-            
+            writer.Write(m_FrameCount);
+
             // All 48 history values
             writer.Write(m_H00); writer.Write(m_H01); writer.Write(m_H02); writer.Write(m_H03);
             writer.Write(m_H04); writer.Write(m_H05); writer.Write(m_H06); writer.Write(m_H07);
@@ -216,36 +228,67 @@ namespace C2VM.TrafficToolEssentials.Components
             writer.Write(m_H36); writer.Write(m_H37); writer.Write(m_H38); writer.Write(m_H39);
             writer.Write(m_H40); writer.Write(m_H41); writer.Write(m_H42); writer.Write(m_H43);
             writer.Write(m_H44); writer.Write(m_H45); writer.Write(m_H46); writer.Write(m_H47);
+
+            // V426.110 (P3): SpeedEMA
+            writer.Write(m_SpeedEMA);
         }
         
-        /// <summary>V150: Deserialize from savegame with schema migration</summary>
+        /// <summary>V150/V426.110: Deserialize with schema migration (Schema 4→5 preserves data)</summary>
         public void Deserialize<TReader>(TReader reader) where TReader : IReader
         {
             reader.Read(out ushort schema);
-            
-            if (schema != CURRENT_SCHEMA)
+
+            // === Schema 4 → 5 MIGRATION: all existing data PRESERVED ===
+            if (schema == 4)
             {
-                // Unknown or incompatible schema - reset to clean state
-                // This handles: old saves (schema 3), corrupted data, future downgrades
-                // V182: Schema 3 -> 4 migration: just reset, new measurement system anyway
-                ResetToCleanState();
+                // Schema 4 has NO length-prefix. Read all 222 payload bytes into fields.
+                ReadCoreFields(ref reader);
+                m_SpeedEMA = 0f; // V426.110: Guard in CustomStateMachine handles 0 → rawSpeed fallback
+                ApplySanityChecks();
                 return;
             }
-            
-            // Schema 4: V182 integral throughput structure
+
+            // === Schema 5+: length-prefix present ===
+            if (schema >= 5)
+            {
+                reader.Read(out ushort payloadLength);
+
+                if (schema != CURRENT_SCHEMA)
+                {
+                    // V426.110: Unknown future schema — drain via length-prefix, then reset
+                    for (int i = 0; i < payloadLength; i++) reader.Read(out byte _);
+                    ResetToCleanState();
+                    return;
+                }
+
+                // Schema 5 (current): read all fields
+                ReadCoreFields(ref reader);
+                reader.Read(out m_SpeedEMA); // V426.110 (P3)
+                ApplySanityChecks();
+                return;
+            }
+
+            // === Schema < 4: unknown ancient — drain with Schema-4 layout (222 bytes) ===
+            reader.Read(out byte _); reader.Read(out byte _);
+            reader.Read(out float _); reader.Read(out uint _); reader.Read(out float _);
+            reader.Read(out float _); reader.Read(out float _); reader.Read(out float _); reader.Read(out int _);
+            for (int i = 0; i < HISTORY_SIZE; i++) reader.Read(out float _);
+            ResetToCleanState();
+        }
+
+        /// <summary>V426.110: Shared read logic for Schema 4 and 5 core fields (222 bytes)</summary>
+        private void ReadCoreFields<TReader>(ref TReader reader) where TReader : IReader
+        {
             reader.Read(out m_WriteIndex);
             reader.Read(out m_Count);
             reader.Read(out m_LastSampleTime);
             reader.Read(out m_LastSampleFrame);
             reader.Read(out m_AccumulatedCount);
-            
-            // V182: Live VPH tracking
             reader.Read(out m_CurrentVPH);
             reader.Read(out m_VehiclesInNodeEMA);
             reader.Read(out m_ShortSampleTime);
             reader.Read(out m_FrameCount);
-            
-            // All 48 history values
+
             reader.Read(out m_H00); reader.Read(out m_H01); reader.Read(out m_H02); reader.Read(out m_H03);
             reader.Read(out m_H04); reader.Read(out m_H05); reader.Read(out m_H06); reader.Read(out m_H07);
             reader.Read(out m_H08); reader.Read(out m_H09); reader.Read(out m_H10); reader.Read(out m_H11);
@@ -258,11 +301,28 @@ namespace C2VM.TrafficToolEssentials.Components
             reader.Read(out m_H36); reader.Read(out m_H37); reader.Read(out m_H38); reader.Read(out m_H39);
             reader.Read(out m_H40); reader.Read(out m_H41); reader.Read(out m_H42); reader.Read(out m_H43);
             reader.Read(out m_H44); reader.Read(out m_H45); reader.Read(out m_H46); reader.Read(out m_H47);
-            
-            // Sanity check: clamp values to valid ranges
+        }
+
+        private void ApplySanityChecks()
+        {
             if (m_WriteIndex >= HISTORY_SIZE) m_WriteIndex = 0;
             if (m_Count > HISTORY_SIZE) m_Count = HISTORY_SIZE;
             if (m_FrameCount < 0) m_FrameCount = 0;
+
+            // V426.111: Defense-in-depth for corrupted saves (Inf/NaN from binary corruption)
+            // These four fields have NO self-healing — corruption propagates permanently:
+            // - m_VehiclesInNodeEMA: 0.8 * Inf = Inf -> EMA poisoned forever
+            // - m_SpeedEMA: 0.92 * Inf = Inf -> EMA poisoned forever
+            // - m_LastSampleTime: NaN -> ShouldSample() never true -> history frozen silently
+            // - m_ShortSampleTime: same freeze pattern
+            if (float.IsInfinity(m_VehiclesInNodeEMA) || float.IsNaN(m_VehiclesInNodeEMA)) m_VehiclesInNodeEMA = 0f;
+            if (float.IsInfinity(m_SpeedEMA) || float.IsNaN(m_SpeedEMA)) m_SpeedEMA = 0f;
+            if (float.IsInfinity(m_LastSampleTime) || float.IsNaN(m_LastSampleTime)) m_LastSampleTime = 0f;
+            if (float.IsInfinity(m_ShortSampleTime) || float.IsNaN(m_ShortSampleTime)) m_ShortSampleTime = 0f;
+
+            // Self-healing fields (reset by next tick/sample) — still worth guarding:
+            if (float.IsInfinity(m_AccumulatedCount) || float.IsNaN(m_AccumulatedCount)) m_AccumulatedCount = 0f;
+            if (float.IsInfinity(m_CurrentVPH) || float.IsNaN(m_CurrentVPH)) m_CurrentVPH = 0f;
         }
         
         /// <summary>Reset all fields to clean initial state</summary>
@@ -272,11 +332,12 @@ namespace C2VM.TrafficToolEssentials.Components
             m_Count = 0;
             m_LastSampleTime = 0;
             m_LastSampleFrame = 0;
-            m_AccumulatedCount = 0;  // V182
+            m_AccumulatedCount = 0;
             m_CurrentVPH = 0;
-            m_VehiclesInNodeEMA = 0;  // V182
+            m_VehiclesInNodeEMA = 0;
             m_ShortSampleTime = 0;
-            m_FrameCount = 0;  // V182
+            m_FrameCount = 0;
+            m_SpeedEMA = 0; // V426.110 (P3)
             
             m_H00 = m_H01 = m_H02 = m_H03 = m_H04 = m_H05 = m_H06 = m_H07 = 0;
             m_H08 = m_H09 = m_H10 = m_H11 = m_H12 = m_H13 = m_H14 = m_H15 = 0;

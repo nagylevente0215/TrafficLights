@@ -86,14 +86,16 @@ public partial class UISystem : UISystemBase
     
     // V421.00: Stats-Update alle 2 Sekunden (schneller für Live-Dashboard)
     private int m_DashboardUpdateCounter = 0;
+    private uint m_LastDashboardSimFrame = 0; // V426.113: Sim-Frame-basiert
     private int m_IntersectionOverviewCounter = 0;
     private SimulationSystem m_SimulationSystem;      // V426.56: Pause-Detection via frameIndex
     private uint m_LastSimFrameIndex = 0;             // V426.56: Letzter bekannter Simulation-Frame
-    private const int DASHBOARD_UPDATE_INTERVAL = 60; // V426.26: 30→60 (~1x per second at 60fps, synchron mit Timer)
+    private const int DASHBOARD_UPDATE_INTERVAL = 60; // 60 Sim-Frames ~ 1s bei 1x Speed
 
     // V420.33: Timer-Update jede Sekunde (schnell für Sekunden-Anzeige)
     private int m_TimerUpdateCounter = 0;
-    private const int TIMER_UPDATE_INTERVAL = 60; // Update every 60 frames (~1x per second at 60fps)
+    private uint m_LastTimerSimFrame = 0; // V426.113: Sim-Frame-basiert
+    private const int TIMER_UPDATE_INTERVAL = 60; // 60 Sim-Frames ~ 1s bei 1x Speed
     public bool m_GreenWaveDashboardActive { get; set; } = false;
 
     // V401.76: Counter der bei jedem Game Load inkrementiert wird
@@ -229,25 +231,36 @@ public partial class UISystem : UISystemBase
         // because UI systems execute AFTER SimulationSystemGroup.
         
         // V145: Live update for Main Panel (Traffic Summary, Flow Status, etc.)
-        // V420.33: Stats every ~4 seconds
+        // V426.113: Sim-Frame-basierter Counter (FPS-unabhaengig)
         if (m_MainPanelState != MainPanelState.Hidden && m_MainPanelBinding != null)
         {
-            m_DashboardUpdateCounter++;
-            if (m_DashboardUpdateCounter >= DASHBOARD_UPDATE_INTERVAL)
+            uint dashSimFrame = m_SimulationSystem.frameIndex;
+            if (dashSimFrame != m_LastDashboardSimFrame)
             {
-                m_DashboardUpdateCounter = 0;
-                m_MainPanelBinding.Update();
+                m_LastDashboardSimFrame = dashSimFrame;
+                m_DashboardUpdateCounter++;
+                if (m_DashboardUpdateCounter >= DASHBOARD_UPDATE_INTERVAL)
+                {
+                    m_DashboardUpdateCounter = 0;
+                    m_MainPanelBinding.Update();
+                }
             }
         }
 
         // V420.33: Timer-Binding jede Sekunde (unabhängig von Stats)
+        // V426.113: Sim-Frame-basierter Counter (FPS-unabhaengig)
         if (m_MainPanelState != MainPanelState.Hidden && m_PhaseTimerBinding != null)
         {
-            m_TimerUpdateCounter++;
-            if (m_TimerUpdateCounter >= TIMER_UPDATE_INTERVAL)
+            uint timerSimFrame = m_SimulationSystem.frameIndex;
+            if (timerSimFrame != m_LastTimerSimFrame)
             {
-                m_TimerUpdateCounter = 0;
-                m_PhaseTimerBinding.Update();
+                m_LastTimerSimFrame = timerSimFrame;
+                m_TimerUpdateCounter++;
+                if (m_TimerUpdateCounter >= TIMER_UPDATE_INTERVAL)
+                {
+                    m_TimerUpdateCounter = 0;
+                    m_PhaseTimerBinding.Update();
+                }
             }
         }
 
@@ -331,7 +344,7 @@ public partial class UISystem : UISystemBase
         // V426.02: Increment session counter — signals frontend to clear per-intersection preferences
         m_SessionCounter++;
 
-        Mod.LogDebug($"[UISystem] V400.77: UI states reset (Mode={mode})");
+        if (Mod.IsDebugLoggingEnabled) Mod.LogDebug($"[UISystem] V400.77: UI states reset (Mode={mode})"); // V426.115: Guards gegen String-Interpolation GC-Druck
 
         // Reset sync groups for new savegame - this will reload groups for the current city
         if (m_SyncGroupSystem != null)
@@ -359,11 +372,14 @@ public partial class UISystem : UISystemBase
         // V421.02: Reset UIBindings caches (History, EMA stats)
         ResetUIBindingsCaches();
 
+        // V426.108 (CLIP-1): Clear phase clipboard — entity refs from previous save are stale
+        m_PhaseClipboard?.Clear();
+
         // V401.76: Notify frontend about game load
         // Frontend reagiert auf Counter-Aenderung und schliesst alle Panels
         m_GameLoadedCounter++;
         m_GameLoadedCounterBinding?.Update();
-        Mod.LogDebug($"[UISystem] V401.76: Game loaded, counter={m_GameLoadedCounter}");
+        if (Mod.IsDebugLoggingEnabled) Mod.LogDebug($"[UISystem] V401.76: Game loaded, counter={m_GameLoadedCounter}"); // V426.115
 
         // Start counter to refresh bindings after SyncGroupSystem has loaded
         m_PostLoadRefreshCounter = POST_LOAD_REFRESH_FRAMES;
@@ -492,9 +508,21 @@ public partial class UISystem : UISystemBase
         }
         if (m_EdgeInfoDictionary.ContainsKey(node))
         {
+            // V426.102 (D1): NodeUtils.Dispose(NativeArray) gibt nur die inneren m_SubLaneInfoList frei,
+            // NICHT das äußere Array (bewusst — der Overload war für .AsArray()-Views gedacht). Da wir jetzt
+            // ein EIGENES (owned) Array speichern, den äußeren Buffer hier explizit freigeben.
             NodeUtils.Dispose(m_EdgeInfoDictionary[node]);
+            m_EdgeInfoDictionary[node].Dispose();
         }
-        m_EdgeInfoDictionary[node] = NodeUtils.GetEdgeInfoList(Allocator.Persistent, node, this).AsArray();
+        // V426.102 (D1): Leak-Fix. GetEdgeInfoList liefert eine NativeList<EdgeInfo>(Persistent); .AsArray() war
+        // nur eine View (Allocator.None) → der Listen-Buffer wurde NIE freigegeben (Persistent-Leak pro Re-Init,
+        // erhöht den Druck auf den Save-Allokator). Stattdessen in ein eigenes NativeArray(Persistent) kopieren
+        // (Muster wie NodeUtils.cs:197) und die QUELL-Liste freigeben — aber NUR ihren äußeren Container via
+        // NativeList.Dispose(), NICHT NodeUtils.Dispose(list): die inneren m_SubLaneInfoList-Handles teilt sich
+        // die Kopie; sie werden erst beim Dispose des Dict-Eintrags (oben/ClearEdgeInfo) freigegeben.
+        var edgeInfoList = NodeUtils.GetEdgeInfoList(Allocator.Persistent, node, this);
+        m_EdgeInfoDictionary[node] = new NativeArray<NodeUtils.EdgeInfo>(edgeInfoList.AsArray(), Allocator.Persistent);
+        edgeInfoList.Dispose();
         m_EdgeInfoBinding.Update();
         m_MainPanelBinding.Update();
     }
@@ -503,7 +531,9 @@ public partial class UISystem : UISystemBase
     {
         foreach (var kV in m_EdgeInfoDictionary)
         {
+            // V426.102 (D1): erst die inneren m_SubLaneInfoList freigeben, dann das eigene äußere NativeArray.
             NodeUtils.Dispose(kV.Value);
+            kV.Value.Dispose();
         }
         m_EdgeInfoDictionary.Clear();
     }

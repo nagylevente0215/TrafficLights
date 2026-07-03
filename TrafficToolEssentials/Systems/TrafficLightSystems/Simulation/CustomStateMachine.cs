@@ -623,19 +623,22 @@ namespace C2VM.TrafficToolEssentials.Systems.TrafficLightSystems.Simulation
             float avgLaneLength = laneCount > 0 ? totalLaneLength / laneCount : DEFAULT_LANE_LENGTH;
             float avgSpeedLimit = speedLaneCount > 0 ? totalSpeedLimit / speedLaneCount : DEFAULT_SPEED / INTERSECTION_SPEED_FACTOR;
 
-            // V426.61: rawSpeed aus LaneFlow-Deltas (Space-Mean-Speed), geglättet durch IntersectionSpeedEMA
+            // V426.61: rawSpeed aus LaneFlow-Deltas (Space-Mean-Speed)
             float rawSpeed = (totalFlowDistance > 0f && totalFlowDuration > 0f)
                 ? math.clamp(totalFlowDistance / totalFlowDuration, 1f, 50f)
                 : 0f;
-            // V426.61 Fix: Defense-in-Depth gegen korrupte LaneFlow-Daten
             if (math.isnan(rawSpeed) || math.isinf(rawSpeed)) rawSpeed = 0f;
-            IntersectionSpeedEMA speedEmaComp;
-            bool hasSpeedEma = job.m_ExtraTypeHandle.m_SpeedEMA.TryGetComponent(nodeEntity, out speedEmaComp);
+
+            // V426.110 (P3): PersistentTrafficHistory ZUERST lesen — enthält m_SpeedEMA seit Schema 5
+            PersistentTrafficHistory history;
+            bool hasHistory = job.m_ExtraTypeHandle.m_PersistentTrafficHistory.TryGetComponent(nodeEntity, out history);
+
+            // V426.110 (P3): SpeedEMA aus history (ersetzt separate IntersectionSpeedEMA-Komponente)
             float emaMeasuredSpeed;
-            if (hasSpeedEma)
+            if (hasHistory)
             {
                 const float EMA_SPEED_ALPHA = 0.08f;
-                float prevEma = speedEmaComp.m_Value;
+                float prevEma = history.m_SpeedEMA;
                 if (!(prevEma > 0f)) prevEma = rawSpeed > 0f ? rawSpeed : avgSpeedLimit * INTERSECTION_SPEED_FACTOR;
                 emaMeasuredSpeed = rawSpeed > 0f
                     ? EMA_SPEED_ALPHA * rawSpeed + (1f - EMA_SPEED_ALPHA) * prevEma
@@ -645,20 +648,12 @@ namespace C2VM.TrafficToolEssentials.Systems.TrafficLightSystems.Simulation
             {
                 emaMeasuredSpeed = rawSpeed > 0f ? rawSpeed : avgSpeedLimit * INTERSECTION_SPEED_FACTOR;
             }
-            // V426.61 Fix: Floor bei 1 m/s (Schritttempo), NICHT bei DEFAULT_SPEED (8.33)!
-            // Bei Stau: EMA konvergiert auf 1-5 m/s → crossingTime steigt → VPH sinkt korrekt.
-            // DEFAULT_SPEED (8.33) als Floor würde Stau-Geschwindigkeiten komplett ignorieren!
             float effectiveSpeed = math.max(emaMeasuredSpeed, 1f);
             float estimatedCrossingTime = math.max(avgLaneLength / effectiveSpeed, MIN_CROSSING_TIME);
             float adaptiveMultiplier = 3600f / estimatedCrossingTime;
-            
-            // V182: Get or create PersistentTrafficHistory component
-            PersistentTrafficHistory history;
-            bool hasHistory = job.m_ExtraTypeHandle.m_PersistentTrafficHistory.TryGetComponent(nodeEntity, out history);
-            
+
             if (!hasHistory)
             {
-                // Create new history component
                 history = new PersistentTrafficHistory();
                 history.m_LastSampleTime = job.m_ExtraData.m_NormalizedTime;
                 history.m_ShortSampleTime = job.m_ExtraData.m_NormalizedTime;
@@ -666,11 +661,7 @@ namespace C2VM.TrafficToolEssentials.Systems.TrafficLightSystems.Simulation
                 history.m_AccumulatedCount = vehiclesInNode;
                 history.m_FrameCount = 1;
                 history.m_CurrentVPH = vehiclesInNode * adaptiveMultiplier;
-
-                // V426.61: SpeedEMA initialisieren (neues Entity)
-                if (!hasSpeedEma)
-                    job.m_CommandBuffer.AddComponent(unfilteredChunkIndex, nodeEntity,
-                        new IntersectionSpeedEMA { m_Value = emaMeasuredSpeed });
+                history.m_SpeedEMA = emaMeasuredSpeed; // V426.110 (P3)
 
                 job.m_CommandBuffer.AddComponent(unfilteredChunkIndex, nodeEntity, history);
                 return;
@@ -721,15 +712,8 @@ namespace C2VM.TrafficToolEssentials.Systems.TrafficLightSystems.Simulation
                 history.m_FrameCount = 0;
             }
             
-            // V426.61: SpeedEMA persistieren
-            speedEmaComp.m_Value = emaMeasuredSpeed;
-            if (hasSpeedEma)
-                job.m_ExtraTypeHandle.m_SpeedEMA[nodeEntity] = speedEmaComp;
-            else
-                job.m_CommandBuffer.AddComponent(unfilteredChunkIndex, nodeEntity,
-                    new IntersectionSpeedEMA { m_Value = emaMeasuredSpeed });
-
-            // Always update
+            // V426.110 (P3): SpeedEMA in history — single atomic write
+            history.m_SpeedEMA = emaMeasuredSpeed;
             job.m_ExtraTypeHandle.m_PersistentTrafficHistory[nodeEntity] = history;
         }
     }

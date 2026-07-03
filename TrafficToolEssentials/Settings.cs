@@ -222,6 +222,10 @@ public class Settings : ModSetting
                 Mod.LogWarn($"[Settings Recovery] Could not save default settings: {saveEx.Message}");
             }
         }
+
+        // V426.114: Debug-Logging IMMER deaktiviert beim Start — User muessen es explizit in den Settings aktivieren.
+        // Verhindert, dass gespeicherte debug=true-Settings Prod-Logs vollmuellen.
+        m_DebugLogging = false;
     }
 
     public override void SetDefaults()
@@ -234,6 +238,7 @@ public class Settings : ModSetting
         m_DebugLogging = false;  // V130: Default off for performance
         m_DepotZonesEnabled = true;  // V418.68: Depot Zones default ON — feature works immediately when zones are created
         m_SuppressCanaryWarningVersion = "";
+        m_CompatibilityMode = false; // V426.108 (SET-1): Ensure default is off
     }
 
     public override void Apply()

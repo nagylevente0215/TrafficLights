@@ -353,7 +353,7 @@ public partial class MobilityHubSelectionSystem : GameSystemBase
         {
             // V372: Entity validation vereinfacht (MobilityHubSystem entfernt)
             // Fuer TCZ brauchen wir keine Transit/Parking Validierung mehr
-            Mod.LogDebug($"[MobilityHubSelectionSystem] V372: Hit entity {hitEntity.Index} (validation skipped - TCZ mode)");
+            if (Mod.IsDebugLoggingEnabled) Mod.LogDebug($"[MobilityHubSelectionSystem] V372: Hit entity {hitEntity.Index} (validation skipped - TCZ mode)"); // V426.115: Guards gegen String-Interpolation GC-Druck
         }
 
         // Fallback: TransportStop im Radius suchen
@@ -703,7 +703,7 @@ public partial class MobilityHubSelectionSystem : GameSystemBase
         m_HoveredEntity = Entity.Null;
         m_RenderSystem?.ClearLineMesh();
         m_RenderSystem?.BuildLineMesh();
-        Mod.LogDebug($"[MHSelectionSystem] Selected: {entity.Index} ({type})");
+        if (Mod.IsDebugLoggingEnabled) Mod.LogDebug($"[MHSelectionSystem] Selected: {entity.Index} ({type})"); // V426.115
     }
 
     /// <summary>
@@ -745,7 +745,7 @@ public partial class MobilityHubSelectionSystem : GameSystemBase
 
         if (hubEntity != Entity.Null)
         {
-            Mod.LogDebug($"[MHSelectionSystem] Zone drawing with hub reference: {hubEntity.Index}");
+            if (Mod.IsDebugLoggingEnabled) Mod.LogDebug($"[MHSelectionSystem] Zone drawing with hub reference: {hubEntity.Index}"); // V426.115
         }
     }
 
@@ -846,7 +846,7 @@ public partial class MobilityHubSelectionSystem : GameSystemBase
             if (m_ZonePoints.Count > 0)
             {
                 m_ZonePoints.RemoveAt(m_ZonePoints.Count - 1);
-                Mod.LogDebug($"[MHSelectionSystem] Undo - removed last point. Points remaining: {m_ZonePoints.Count}");
+                if (Mod.IsDebugLoggingEnabled) Mod.LogDebug($"[MHSelectionSystem] Undo - removed last point. Points remaining: {m_ZonePoints.Count}"); // V426.115
             }
             else
             {
@@ -915,7 +915,7 @@ public partial class MobilityHubSelectionSystem : GameSystemBase
 
         // Add point
         m_ZonePoints.Add(position);
-        Mod.LogDebug($"[MHSelectionSystem] Zone point {m_ZonePoints.Count} added at ({position.x:F1}, {position.z:F1})");
+        if (Mod.IsDebugLoggingEnabled) Mod.LogDebug($"[MHSelectionSystem] Zone point {m_ZonePoints.Count} added at ({position.x:F1}, {position.z:F1})"); // V426.115
     }
 
     /// <summary>

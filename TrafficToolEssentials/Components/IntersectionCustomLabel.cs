@@ -49,11 +49,16 @@ namespace C2VM.TrafficToolEssentials.Components
             if (schema == 1)
             {
                 reader.Read(out string label);
-                m_Label = new FixedString64Bytes(label ?? "");
+                // V426.108 (DZS-1): Truncate on read to prevent ArgumentException from corrupt saves
+                string safeLabel = label ?? "";
+                while (safeLabel.Length > 0 && System.Text.Encoding.UTF8.GetByteCount(safeLabel) > 61)
+                    safeLabel = safeLabel.Substring(0, safeLabel.Length - 1);
+                m_Label = new FixedString64Bytes(safeLabel);
             }
             else
             {
-                // Unknown schema: reset to empty (graceful degradation)
+                // V426.108 (ICL-1): Drain string bytes for unknown schema
+                reader.Read(out string _);
                 m_Label = new FixedString64Bytes("");
             }
         }

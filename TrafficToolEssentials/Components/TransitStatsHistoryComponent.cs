@@ -92,7 +92,27 @@ namespace C2VM.TrafficToolEssentials.Components
 
         public void Deserialize<TReader>(TReader reader) where TReader : IReader
         {
-            reader.Read(out ushort _);
+            reader.Read(out ushort schema);
+
+            if (schema != CURRENT_SCHEMA)
+            {
+                // V426.108 (TSHC-1): Drain all bytes for Read/Write symmetry before resetting.
+                // Layout after schema: float+byte+byte+byte + 2 variable-length lists (byte len + len*ushort).
+                reader.Read(out float _);   // LastSampleTime
+                reader.Read(out byte _);    // WriteIndex
+                reader.Read(out byte _);    // Count
+                reader.Read(out byte _);    // Initialized
+                DrainHistory(reader);       // PassengerHistory
+                DrainHistory(reader);       // VehicleHistory
+                PassengerHistory = new FixedList128Bytes<ushort>();
+                VehicleHistory = new FixedList128Bytes<ushort>();
+                LastSampleTime = 0f;
+                WriteIndex = 0;
+                Count = 0;
+                Initialized = 0;
+                return;
+            }
+
             reader.Read(out LastSampleTime);
             reader.Read(out WriteIndex);
             reader.Read(out Count);
@@ -126,6 +146,15 @@ namespace C2VM.TrafficToolEssentials.Components
                 history.Add(val);
             }
             return history;
+        }
+
+        // V426.108 (TSHC-1): Drain a serialized history list without storing values
+        private static void DrainHistory<TReader>(TReader reader)
+            where TReader : IReader
+        {
+            reader.Read(out byte len);
+            for (int i = 0; i < len; i++)
+                reader.Read(out ushort _);
         }
     }
 }

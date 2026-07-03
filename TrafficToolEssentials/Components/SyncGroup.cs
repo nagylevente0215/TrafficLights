@@ -107,7 +107,11 @@ public struct SyncGroup : IBufferElementData, ISerializable
         reader.Read(out m_GroupId);
         // Read string and convert to FixedString64Bytes
         reader.Read(out string groupName);
-        m_GroupName = new FixedString64Bytes(groupName ?? "");
+        // V426.108 (DZS-1): Truncate on read to prevent ArgumentException from corrupt/future saves
+        string safeGroupName = groupName ?? "";
+        while (safeGroupName.Length > 0 && System.Text.Encoding.UTF8.GetByteCount(safeGroupName) > 61)
+            safeGroupName = safeGroupName.Substring(0, safeGroupName.Length - 1);
+        m_GroupName = new FixedString64Bytes(safeGroupName);
         reader.Read(out m_BaseCycleDuration);
         
         // Time window fields (schema v2+)
@@ -160,7 +164,11 @@ public struct SyncGroup : IBufferElementData, ISerializable
     {
         m_SchemaVersion = 2;
         m_GroupId = groupId;
-        m_GroupName = new FixedString64Bytes(name);
+        // V426.108 (DZD-1): UTF-8 truncation guard + null-safety
+        string safeName = name?.Trim() ?? "";
+        while (safeName.Length > 0 && System.Text.Encoding.UTF8.GetByteCount(safeName) > 61)
+            safeName = safeName.Substring(0, safeName.Length - 1);
+        m_GroupName = new FixedString64Bytes(safeName);
         m_BaseCycleDuration = cycleDuration;
         m_GroupTimer = 0;
         m_GoTimestamp = 0;
@@ -225,7 +233,11 @@ public struct SyncGroup : IBufferElementData, ISerializable
     /// </summary>
     public void SetName(string name)
     {
-        m_GroupName = new FixedString64Bytes(name);
+        // V426.108 (DZD-1): UTF-8 truncation guard + null-safety
+        string safeName = name?.Trim() ?? "";
+        while (safeName.Length > 0 && System.Text.Encoding.UTF8.GetByteCount(safeName) > 61)
+            safeName = safeName.Substring(0, safeName.Length - 1);
+        m_GroupName = new FixedString64Bytes(safeName);
     }
 }
 

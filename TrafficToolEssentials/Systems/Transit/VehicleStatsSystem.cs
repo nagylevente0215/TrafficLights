@@ -227,7 +227,7 @@ namespace C2VM.TrafficToolEssentials.Systems.Transit
         private EntityQuery m_MaintenanceBuildingQuery;
         private EntityQuery m_PostBuildingQuery;
         private bool m_FleetQueriesValid = false;
-
+        private bool m_FleetDebugLogged = false; // V426.112 DEBUG
 
         // V422.27: m_*Fleet Felder, FLEET_UPDATE_INTERVAL, m_FleetUpdatePhase entfernt
         // Fleet-Berechnung läuft jetzt über CountOwnedVehiclesForBuildings (V422.25)
@@ -293,6 +293,7 @@ namespace C2VM.TrafficToolEssentials.Systems.Transit
                 // V418.32: Force immediate job schedule by resetting last update time
                 // Next OnUpdate() will schedule the job
                 m_LastUpdateTime = 0f;
+                m_FleetDebugLogged = false; // V426.112 DEBUG: re-log on next panel open
             }
         }
 
@@ -448,46 +449,47 @@ namespace C2VM.TrafficToolEssentials.Systems.Transit
             // V418.45: Service Building Queries for Fleet Size calculation
             try
             {
+                // V426.118: Owner-Exclude filtert Upgrade/Extension-Entities (wie DepotZoneSystem:175)
                 m_HospitalBuildingQuery = GetEntityQuery(new EntityQueryDesc
                 {
                     All = new ComponentType[] { ComponentType.ReadOnly<Game.Buildings.Hospital>(), ComponentType.ReadOnly<PrefabRef>() },
-                    None = new ComponentType[] { ComponentType.ReadOnly<Deleted>(), ComponentType.ReadOnly<Temp>() }
+                    None = new ComponentType[] { ComponentType.ReadOnly<Deleted>(), ComponentType.ReadOnly<Temp>(), ComponentType.ReadOnly<Owner>() }
                 });
 
                 m_DeathcareBuildingQuery = GetEntityQuery(new EntityQueryDesc
                 {
                     All = new ComponentType[] { ComponentType.ReadOnly<Game.Buildings.DeathcareFacility>(), ComponentType.ReadOnly<PrefabRef>() },
-                    None = new ComponentType[] { ComponentType.ReadOnly<Deleted>(), ComponentType.ReadOnly<Temp>() }
+                    None = new ComponentType[] { ComponentType.ReadOnly<Deleted>(), ComponentType.ReadOnly<Temp>(), ComponentType.ReadOnly<Owner>() }
                 });
 
                 m_PoliceBuildingQuery = GetEntityQuery(new EntityQueryDesc
                 {
                     All = new ComponentType[] { ComponentType.ReadOnly<Game.Buildings.PoliceStation>(), ComponentType.ReadOnly<PrefabRef>() },
-                    None = new ComponentType[] { ComponentType.ReadOnly<Deleted>(), ComponentType.ReadOnly<Temp>() }
+                    None = new ComponentType[] { ComponentType.ReadOnly<Deleted>(), ComponentType.ReadOnly<Temp>(), ComponentType.ReadOnly<Owner>() }
                 });
 
                 m_FireBuildingQuery = GetEntityQuery(new EntityQueryDesc
                 {
                     All = new ComponentType[] { ComponentType.ReadOnly<Game.Buildings.FireStation>(), ComponentType.ReadOnly<PrefabRef>() },
-                    None = new ComponentType[] { ComponentType.ReadOnly<Deleted>(), ComponentType.ReadOnly<Temp>() }
+                    None = new ComponentType[] { ComponentType.ReadOnly<Deleted>(), ComponentType.ReadOnly<Temp>(), ComponentType.ReadOnly<Owner>() }
                 });
 
                 m_GarbageBuildingQuery = GetEntityQuery(new EntityQueryDesc
                 {
                     All = new ComponentType[] { ComponentType.ReadOnly<Game.Buildings.GarbageFacility>(), ComponentType.ReadOnly<PrefabRef>() },
-                    None = new ComponentType[] { ComponentType.ReadOnly<Deleted>(), ComponentType.ReadOnly<Temp>() }
+                    None = new ComponentType[] { ComponentType.ReadOnly<Deleted>(), ComponentType.ReadOnly<Temp>(), ComponentType.ReadOnly<Owner>() }
                 });
 
                 m_MaintenanceBuildingQuery = GetEntityQuery(new EntityQueryDesc
                 {
                     All = new ComponentType[] { ComponentType.ReadOnly<Game.Buildings.MaintenanceDepot>(), ComponentType.ReadOnly<PrefabRef>() },
-                    None = new ComponentType[] { ComponentType.ReadOnly<Deleted>(), ComponentType.ReadOnly<Temp>() }
+                    None = new ComponentType[] { ComponentType.ReadOnly<Deleted>(), ComponentType.ReadOnly<Temp>(), ComponentType.ReadOnly<Owner>() }
                 });
 
                 m_PostBuildingQuery = GetEntityQuery(new EntityQueryDesc
                 {
                     All = new ComponentType[] { ComponentType.ReadOnly<Game.Buildings.PostFacility>(), ComponentType.ReadOnly<PrefabRef>() },
-                    None = new ComponentType[] { ComponentType.ReadOnly<Deleted>(), ComponentType.ReadOnly<Temp>() }
+                    None = new ComponentType[] { ComponentType.ReadOnly<Deleted>(), ComponentType.ReadOnly<Temp>(), ComponentType.ReadOnly<Owner>() }
                 });
 
                 m_FleetQueriesValid = true;
@@ -793,31 +795,113 @@ namespace C2VM.TrafficToolEssentials.Systems.Transit
             }
         }
 
-        // V422.27: UpdateFleetSizesRoundRobin entfernt (war bereits dead code seit V422.20,
-        // verwendete Felder m_*Fleet/m_FleetUpdatePhase/m_LastFleetUpdateTime entfernt in V422.27)
+        // V426.109: Fleet-Berechnung mit verifizierten Feld-Namen aus Game.dll AISystem-Pattern
+        private void UpdateFleetSizes()
+        {
+            if (!m_FleetQueriesValid) return;
 
-        /// <summary>
-        /// V418.45: Generic Fleet Size calculation for a service type.
-        /// Uses UpgradeUtils.TryGetCombinedComponent for upgrade support.
-        /// Uses BuildingUtils.GetVehicleCapacity for efficiency scaling.
-        ///
-        /// HINWEIS: Diese Methode ist MANAGED CODE (nicht Burst-kompatibel).
-        /// Das ist OK weil sie nur alle 10 Sekunden aufgerufen wird.
-        /// Der Func-Delegate würde in Burst nicht funktionieren.
-        ///
-        /// WICHTIG: capacitySelector gibt ein int-Array zurück, damit jede
-        /// Capacity einzeln mit GetVehicleCapacity skaliert wird — exakt wie
-        /// das Spiel es macht. Sonst gibt es Rundungsfehler!
-        /// </summary>
-        /// <summary>
-        /// V418.76: Generic Fleet Size calculation for a service type.
-        /// Uses UpgradeUtils.TryGetCombinedComponent for upgrade support.
-        ///
-        /// OPTIMIERUNG V418.76: Func<T, float, int> statt Func<T, int[]>
-        /// - Keine Array-Allokationen mehr pro Gebäude
-        /// - Lambda berechnet direkt die skalierte Summe mit übergebener Efficiency
-        /// - Compiler cached stateless Lambdas automatisch
-        /// </summary>
+            try
+            {
+                var em = EntityManager;
+
+                m_Stats.AmbulanceFleet = CalculateFleetSize<HospitalData>(
+                    m_HospitalBuildingQuery, em,
+                    (d, e) => BuildingUtils.GetVehicleCapacity(e, d.m_AmbulanceCapacity));
+
+                m_Stats.HearseFleet = CalculateFleetSize<DeathcareFacilityData>(
+                    m_DeathcareBuildingQuery, em,
+                    (d, e) => BuildingUtils.GetVehicleCapacity(e, d.m_HearseCapacity));
+
+                m_Stats.PoliceFleet = CalculateFleetSize<PoliceStationData>(
+                    m_PoliceBuildingQuery, em,
+                    (d, e) => BuildingUtils.GetVehicleCapacity(e, d.m_PatrolCarCapacity));
+
+                m_Stats.FireFleet = CalculateFleetSize<FireStationData>(
+                    m_FireBuildingQuery, em,
+                    (d, e) => BuildingUtils.GetVehicleCapacity(e, d.m_FireEngineCapacity));
+
+                m_Stats.GarbageFleet = CalculateFleetSize<GarbageFacilityData>(
+                    m_GarbageBuildingQuery, em,
+                    (d, e) => BuildingUtils.GetVehicleCapacity(e, d.m_VehicleCapacity));
+
+                m_Stats.MaintenanceFleet = CalculateFleetSize<MaintenanceDepotData>(
+                    m_MaintenanceBuildingQuery, em,
+                    (d, e) => BuildingUtils.GetVehicleCapacity(e, d.m_VehicleCapacity));
+
+                m_Stats.PostFleet = CalculateFleetSize<PostFacilityData>(
+                    m_PostBuildingQuery, em,
+                    (d, e) => BuildingUtils.GetVehicleCapacity(e, d.m_PostVanCapacity)
+                            + BuildingUtils.GetVehicleCapacity(e, d.m_PostTruckCapacity));
+                // V426.112 DEBUG: einmalig pro Panel-Oeffnung
+                if (!m_FleetDebugLogged)
+                {
+                    m_FleetDebugLogged = true;
+                    LogFleetDebugDetails("Ambulance", m_HospitalBuildingQuery, em,
+                        (HospitalData d, float e) => BuildingUtils.GetVehicleCapacity(e, d.m_AmbulanceCapacity), m_Stats.AmbulanceFleet);
+                    LogFleetDebugDetails("Hearse", m_DeathcareBuildingQuery, em,
+                        (DeathcareFacilityData d, float e) => BuildingUtils.GetVehicleCapacity(e, d.m_HearseCapacity), m_Stats.HearseFleet);
+                    LogFleetDebugDetails("Police", m_PoliceBuildingQuery, em,
+                        (PoliceStationData d, float e) => BuildingUtils.GetVehicleCapacity(e, d.m_PatrolCarCapacity), m_Stats.PoliceFleet);
+                    LogFleetDebugDetails("Fire", m_FireBuildingQuery, em,
+                        (FireStationData d, float e) => BuildingUtils.GetVehicleCapacity(e, d.m_FireEngineCapacity), m_Stats.FireFleet);
+                    LogFleetDebugDetails("Garbage", m_GarbageBuildingQuery, em,
+                        (GarbageFacilityData d, float e) => BuildingUtils.GetVehicleCapacity(e, d.m_VehicleCapacity), m_Stats.GarbageFleet);
+                    LogFleetDebugDetails("Maintenance", m_MaintenanceBuildingQuery, em,
+                        (MaintenanceDepotData d, float e) => BuildingUtils.GetVehicleCapacity(e, d.m_VehicleCapacity), m_Stats.MaintenanceFleet);
+                    LogFleetDebugDetails("Post", m_PostBuildingQuery, em,
+                        (PostFacilityData d, float e) => BuildingUtils.GetVehicleCapacity(e, d.m_PostVanCapacity)
+                            + BuildingUtils.GetVehicleCapacity(e, d.m_PostTruckCapacity), m_Stats.PostFleet);
+                }
+            }
+            catch (Exception ex)
+            {
+                s_Log.Warn($"[V426.109] Fleet calculation failed: {ex.Message}");
+            }
+        }
+
+        // V426.112 DEBUG: Log building count, first 3 details, total per fleet category
+        private void LogFleetDebugDetails<T>(string category, EntityQuery query, EntityManager em,
+            Func<T, float, int> capacityCalculator, int total)
+            where T : unmanaged, IComponentData, Game.Prefabs.ICombineData<T>
+        {
+            if (!Mod.IsDebugLoggingEnabled) return; // V426.117: Skip heavy work when debug OFF
+            var entities = query.ToEntityArray(Allocator.Temp);
+            try
+            {
+                var sb = new System.Text.StringBuilder();
+                sb.Append($"[V426.112] FLEET {category}: {entities.Length} buildings, ");
+                int shown = Math.Min(3, entities.Length);
+                if (shown > 0) sb.Append("first3=[");
+                for (int i = 0; i < shown; i++)
+                {
+                    float eff = 1.0f;
+                    float immEff = 1.0f;
+                    if (em.TryGetBuffer<Efficiency>(entities[i], true, out var effBuf))
+                    {
+                        eff = BuildingUtils.GetEfficiency(effBuf);
+                        immEff = BuildingUtils.GetImmediateEfficiency(effBuf);
+                    }
+                    float finalEff = math.min(eff, immEff);
+                    int result = 0;
+                    if (em.TryGetComponent<PrefabRef>(entities[i], out var prefabRef) &&
+                        Game.Prefabs.UpgradeUtils.TryGetCombinedComponent<T>(em, entities[i], prefabRef.m_Prefab, out var data))
+                    {
+                        result = capacityCalculator(data, finalEff);
+                    }
+                    if (i > 0) sb.Append(", ");
+                    sb.Append($"eff={finalEff:F2},res={result},prefab={prefabRef.m_Prefab.Index}");
+                }
+                if (shown > 0) sb.Append("], ");
+                sb.Append($"total={total}");
+                Mod.LogDebug(sb.ToString()); // V426.114: LogInfo->LogDebug
+            }
+            finally
+            {
+                entities.Dispose();
+            }
+        }
+
+        // V418.76/V426.109: Generic fleet calculation — managed, runs every ~10s
         private int CalculateFleetSize<T>(EntityQuery query, EntityManager em, Func<T, float, int> capacityCalculator)
             where T : unmanaged, IComponentData, Game.Prefabs.ICombineData<T>
         {
@@ -828,14 +912,13 @@ namespace C2VM.TrafficToolEssentials.Systems.Transit
             {
                 foreach (var entity in entities)
                 {
-                    // Get efficiency from building (affects vehicle capacity)
+                    // V426.109: Efficiency — exakt wie Vanilla AISystem-Pattern
                     float efficiency = 1.0f;
                     if (em.TryGetBuffer<Efficiency>(entity, true, out var effBuffer))
                     {
-                        efficiency = BuildingUtils.GetEfficiency(effBuffer);
-                        efficiency = UnityEngine.Mathf.Min(efficiency, 1.0f);
-                        float immediateEff = BuildingUtils.GetImmediateEfficiency(effBuffer);
-                        efficiency = UnityEngine.Mathf.Min(efficiency, immediateEff);
+                        efficiency = math.min(
+                            BuildingUtils.GetEfficiency(effBuffer),
+                            BuildingUtils.GetImmediateEfficiency(effBuffer));
                     }
 
                     // Get prefab and combined component data (includes upgrades)
@@ -1035,9 +1118,8 @@ namespace C2VM.TrafficToolEssentials.Systems.Transit
             m_Stats.PassengersEnRoute = passengersEnRoute;
             m_Stats.CargoLoad = cargoLoad;
 
-            // V422.29: Fleet-Denominator deaktiviert (4 Ansätze gescheitert)
-            // Fleet bleibt bei 0 → Frontend zeigt nur Active Count
-            // Korrekte Fleet-Berechnung → 3.1.0
+            // V426.109: Fleet-Berechnung — verifiziert an Game.dll AISystem-Pattern
+            UpdateFleetSizes();
         }
 
         // V418.33: UpdateVehicleStats() entfernt — ersetzt durch Burst Job + AggregateAndUpdateStats()

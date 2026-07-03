@@ -2,7 +2,7 @@
   "id": "C2VM.TrafficToolEssentials",
   "displayName": "Traffic Tool Essentials",
   "author": "ZessonsMOD",
-  "version": "3.0.7",
+  "version": "3.0.8",
   "description": "Advanced traffic management - enhanced traffic lights and more",
   "isCodeMod": true,
   "dependencies": []

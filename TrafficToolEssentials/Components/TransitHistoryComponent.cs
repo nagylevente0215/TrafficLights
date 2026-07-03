@@ -120,7 +120,23 @@ namespace C2VM.TrafficToolEssentials.Components
             }
             else
             {
-                // Unknown schema: reset to clean state
+                // V426.108 (THC-1): Drain all bytes for Read/Write symmetry before resetting.
+                // Schema 1 layout after schema int: float+float+int+byte + 3 variable-length lists.
+                // Without drain: ComponentSerializerException on any future schema bump (downgrade).
+                reader.Read(out float _);   // LastMiniCaptureTime
+                reader.Read(out float _);   // Last48hCaptureTime
+                reader.Read(out int _);     // CachedMax48h
+                reader.Read(out byte _);    // Initialized
+
+                reader.Read(out byte paxLen);
+                for (int i = 0; i < paxLen; i++) reader.Read(out int _);
+
+                reader.Read(out byte waitLen);
+                for (int i = 0; i < waitLen; i++) reader.Read(out int _);
+
+                reader.Read(out byte histLen);
+                for (int i = 0; i < histLen; i++) reader.Read(out int _);
+
                 ResetToCleanState();
             }
         }
