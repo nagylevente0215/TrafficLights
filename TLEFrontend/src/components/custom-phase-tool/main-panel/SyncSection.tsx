@@ -23,6 +23,7 @@ interface SyncSettings {
   totalCycleDuration: number;
   useSequentialPhases: boolean;
   syncPhaseIndex: number;
+  dynamicPhaseMode?: number; // V442.69: mutual exclusion with Dynamic Phases
 }
 
 interface SyncGroup {
@@ -265,7 +266,10 @@ export default function SyncSection({ onOpenPanel, isPanelOpen = false }: SyncSe
   
   // Check if Green Wave forces sequential mode
   const isGreenWaveForced = (syncSettings?.syncGroupId ?? 0) > 0 && (syncSettings?.useSyncedCycle ?? false);
-  
+
+  // V442.69: Check if Dynamic Phases are active (mutual exclusion)
+  const isDynamicPhaseActive = (syncSettings?.dynamicPhaseMode ?? 0) > 0;
+
   if (!isCustomPhaseMode) {
     // Not in custom phase mode - show disabled button with hint
     return (
@@ -371,13 +375,24 @@ export default function SyncSection({ onOpenPanel, isPanelOpen = false }: SyncSe
           </InfoRow>
         )}
         
-        {/* Green Button - glows when panel is open */}
-        <ButtonComponent onClick={onOpenPanel}>
-          {isPanelOpen 
-            ? (getString(locale, "GreenWavePanelActive") || "Gruene Welle aktiv")
-            : (getString(locale, "OpenGreenWavePanel") || "Gruene Welle oeffnen")
-          }
-        </ButtonComponent>
+        {/* V442.69: Green Button - disabled when Dynamic Phases active */}
+        {isDynamicPhaseActive ? (
+          <>
+            <GreenButtonDisabled>
+              {getString(locale, "OpenGreenWavePanel") || "Gruene Welle oeffnen"}
+            </GreenButtonDisabled>
+            <DisabledHint>
+              {getString(locale, "GW_DisabledDynPhase") || "Not available while self-adjusting phases are active."}
+            </DisabledHint>
+          </>
+        ) : (
+          <ButtonComponent onClick={onOpenPanel}>
+            {isPanelOpen
+              ? (getString(locale, "GreenWavePanelActive") || "Gruene Welle aktiv")
+              : (getString(locale, "OpenGreenWavePanel") || "Gruene Welle oeffnen")
+            }
+          </ButtonComponent>
+        )}
       </Collapsible>
     </>
   );

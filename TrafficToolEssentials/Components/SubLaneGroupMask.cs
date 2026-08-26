@@ -28,6 +28,10 @@ public struct SubLaneGroupMask : IBufferElementData, ISerializable, IJsonWritabl
 
     public void Serialize<TWriter>(TWriter writer) where TWriter : IWriter
     {
+        // V442.95: Version HART setzen (Muster CTL/CPD/SyncGroup; Begründung s. EdgeGroupMask —
+        // hier ohne Read-Gates heute stumpf, aber jedes künftige Gate machte ein zero-init
+        // Element sonst zur Load-Bombe).
+        m_SchemaVersion = 1;
         writer.Write(m_SchemaVersion);
         writer.Write(m_SubLane);
         writer.Write((float3)m_Position);

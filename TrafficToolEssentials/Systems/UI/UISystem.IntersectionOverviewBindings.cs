@@ -135,6 +135,17 @@ namespace C2VM.TrafficToolEssentials.Systems.UI
                 if (!EntityManager.TryGetComponent<PersistentTrafficHistory>(entity, out var hist))
                     continue;
 
+                // V443.8 (CTL-Audit [2], Zessons-Testrunde): NUR Kreuzungen mit aktiver
+                // eigener Phasensteuerung anzeigen. Ohne diesen Filter erschienen auch
+                // Vanilla-Pattern-Nodes (versehentlich angeklickt oder per Pattern-Wechsel
+                // zurueckgesetzt) mit veralteten, nie aktualisierten VPH-Daten in der
+                // Uebersicht — PersistentTrafficHistory wird NIE entfernt und UpdateFlowHistory
+                // laeuft NUR im CustomPhase-Pfad (PTLS:156-163). GW und DynPhase sind immer
+                // CustomPhase, Predefined Patterns (SplitPhasing etc.) bekommen keine PTH.
+                if (!EntityManager.TryGetComponent<CustomTrafficLights>(entity, out var filterCtl)
+                    || filterCtl.GetPatternOnly() != CustomTrafficLights.Patterns.CustomPhase)
+                    continue;
+
                 // SELF-HEALING: try-catch verhindert dass 1 korrupte Entity die gesamte Liste crasht
                 int jsonStartPos = m_IntersectionOverviewJsonBuilder.Length;
                 try
@@ -183,12 +194,13 @@ namespace C2VM.TrafficToolEssentials.Systems.UI
                     }
 
                     // V426.33: Green Wave Status
+                    // V443.8: filterCtl already read above (CustomPhase guard) — reuse it
+                    // instead of a second TryGetComponent lookup.
                     bool isGreenWave = false;
                     string gwGroupName = "";
                     int gwOffsetSeconds = 0;
-                    if (EntityManager.TryGetComponent<CustomTrafficLights>(entity, out var ctl))
-                    {
-                        isGreenWave = ctl.m_SyncGroupId > 0;
+                    var ctl = filterCtl; // V443.8: reuse from the pattern filter above
+                    isGreenWave = ctl.m_SyncGroupId > 0;
                         if (isGreenWave)
                         {
                             // JSON-Escape: User-definierte Gruppennamen können Sonderzeichen enthalten
@@ -200,7 +212,6 @@ namespace C2VM.TrafficToolEssentials.Systems.UI
                                 .Replace("\t", "\\t");
                             gwOffsetSeconds = ctl.m_CycleOffsetSeconds;
                         }
-                    }
 
                     // Flow Status (VPH-basiert, vereinfacht für Übersicht)
                     float[] historyData = GetOrCacheOverviewHistory(entity, in hist);
@@ -279,6 +290,15 @@ namespace C2VM.TrafficToolEssentials.Systems.UI
                         m_IntersectionOverviewJsonBuilder.Append(gwGroupName);
                         m_IntersectionOverviewJsonBuilder.Append("\",\"go\":");
                         m_IntersectionOverviewJsonBuilder.Append(gwOffsetSeconds);
+                    }
+
+                    // V442.75: DynPhase-Modus (nur wenn aktiv — Platz im JSON sparen)
+                    // V443.8: hasCtl and CustomPhase are guaranteed by the filter above —
+                    // only the mode>0 check remains.
+                    if (ctl.m_DynamicPhaseMode > 0)
+                    {
+                        m_IntersectionOverviewJsonBuilder.Append(",\"dp\":");
+                        m_IntersectionOverviewJsonBuilder.Append(ctl.m_DynamicPhaseMode);
                     }
 
                     // V426.48: Wartende Fahrzeuge

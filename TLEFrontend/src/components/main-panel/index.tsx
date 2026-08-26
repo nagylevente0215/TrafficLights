@@ -3,6 +3,7 @@ import styled from 'styled-components';
 
 import engine from 'cohtml/cohtml';
 import { bindValue, useValue } from 'cs2/api';
+import { getModule } from 'cs2/modding';
 
 import { MainPanelState } from '@/constants';
 
@@ -18,6 +19,8 @@ import GreenWavePanel from '@/components/custom-phase-tool/main-panel/GreenWaveP
 import MobilityHubPanel from '@/components/mobility-hub';
 import TransitOperationsPanel from '@/components/transit-operations';
 import DepotZonesPanel from '@/components/depot-zones';
+import FlowRiversPanel from '@/components/flow-rivers'; // V427.1: Flow Rivers
+import SimSettingsPanel from '@/components/sim-settings'; // V442.55: Simulationseinstellungen
 
 // Import TTE icon - webpack resolves to actual path
 import tteIconPath from '@/assets/tte-icon.svg';
@@ -34,6 +37,33 @@ const defaultPanel = {
 
 // V402.3.1 FE-C1: bindValue() auf Module-Ebene — verhindert Memory Leak durch neue Subscription pro Render
 const mainPanel$ = bindValue<string>("C2VM.TLE", "GetMainPanel", "{}");
+
+// V442.19 [ESC-Support]: Vanilla-Binding des aktiven Infoviews (InfoviewsUISystem.BindActiveInfoview,
+// liefert {entity, id, icon, ...} oder null; id = Prefab-Name). Wir beobachten damit, wann UNSER
+// Grau-Infoview "TTEFlowRivers" aktiv wird — s. escAttachKey-Kommentar unten.
+const activeInfoview$ = bindValue<any>("infoviews", "activeInfoview", null);
+
+// V442.17 [ESC-Support]: Vanilla-Baustein fuer UI-Input-Actions (game-ui Bundle, Modul
+// "input-action-consumer.tsx"). Mit ignoreFocusState laeuft er als AlwaysActive im
+// UI-Input-Stack und VERBRAUCHT die "Close"-Action (ESC) — das Pause-Menue bleibt dann zu,
+// exakt die Mechanik der Vanilla-Panels (CloseConsumer = dieselbe Komponente mit action
+// "Close"). DEFENSIV aufgeloest: zieht das Spiel das Modul in einem Patch um,
+// entfaellt nur der ESC-Support — die Panels selbst laufen unveraendert weiter.
+// V442.19 (Testrunde 7: "ESC tut nichts" — Ursache am Bundle belegt): Der UI-Input-Stack
+// wird bei jedem Rebuild in ATTACH-REIHENFOLGE neu aufgebaut, und Vanilla-InputActionBarrier
+// (input-action-barrier.tsx) RAEUMEN dabei per removeWhere alle frueher gepushten Eintraege
+// weg (Textfelder raeumen z.B. fast alles, Screens/Selectables gezielt). Ein PERMANENT beim
+// App-Boot gemounteter AlwaysActive-Consumer (der V442.17-Einbau) attacht VOR jedem spaeter
+// gemounteten Barrier und verliert deshalb IMMER — still, ohne Fehler. Vanillas eigene
+// AlwaysActive-Nutzung (Elevation-Toolbar) funktioniert nur, weil sie erst BEIM
+// Tool-Aktivieren mountet (= spaet attacht). Fix s. escAttachKey unten: mounten erst wenn
+// ein TTE-Panel offen ist + Re-Attach bei jeder Konstellations-Aenderung.
+let VanillaInputActionConsumer: any = null;
+try {
+  VanillaInputActionConsumer = getModule("game-ui/common/input-events/input-action-consumer.tsx", "InputActionConsumer");
+} catch {
+  VanillaInputActionConsumer = null;
+}
 
 const useMainPanel = () => {
   const [panel, setPanel] = useState<MainPanel>(defaultPanel);
@@ -90,6 +120,10 @@ export default function MainPanel() {
   const [showGreenWavePanel, setShowGreenWavePanel] = useState(false);
   const [showMobilityHubPanel, setShowMobilityHubPanel] = useState(false);
   const [showTransitPanel, setShowTransitPanel] = useState(false);
+  // V427.1: Flow Rivers Panel state
+  const [showFlowRiversPanel, setShowFlowRiversPanel] = useState(false);
+  // V442.55: Simulationseinstellungen Panel state
+  const [showSimSettingsPanel, setShowSimSettingsPanel] = useState(false);
 
   // V400.35: Depot Zones Panel state
   const [showDepotZonesPanel, setShowDepotZonesPanel] = useState(false);
@@ -123,6 +157,8 @@ export default function MainPanel() {
     // Reset andere Panels
     setShowGreenWavePanel(false);
     setShowMobilityHubPanel(false);
+    setShowFlowRiversPanel(false); // V427.1
+    setShowSimSettingsPanel(false); // V442.55
 
     // Dragging state auch resetten
     setDragging(false);
@@ -168,6 +204,8 @@ export default function MainPanel() {
       setDepotZonesLineName('');
       setHideTransitPanel(false);
       setShowMobilityHubPanel(false);
+      setShowFlowRiversPanel(false); // V427.1
+      setShowSimSettingsPanel(false); // V442.55
     }
   }, [panel.state]);
 
@@ -177,6 +215,17 @@ export default function MainPanel() {
       engine.call("C2VM.TLE.CallMainPanelSave", "{}");
     };
   }, []);
+
+  // V442.73: Debug-Logging für Legacy-States (Deaktivierungs-Kandidaten)
+  // Beim Ingame-Test prüfen: erscheint eine dieser Warnungen? Wenn nein → States auskommentierbar.
+  useEffect(() => {
+    if (panel.state === MainPanelState.CustomPhase) {
+      console.warn('[TTE-DEBUG] Legacy State 4 (CustomPhase) gerendert — dieser Code-Pfad sollte nicht mehr erreichbar sein.');
+    }
+    if (panel.state === MainPanelState.IntersectionMonitor) {
+      console.warn('[TTE-DEBUG] Legacy State 5 (IntersectionMonitor) gerendert — dieser Code-Pfad sollte nicht mehr erreichbar sein.');
+    }
+  }, [panel.state]);
 
   useEffect(() => {
     setToolSideColumn(document.querySelector(".tool-side-column_l9i"));
@@ -254,6 +303,12 @@ export default function MainPanel() {
   // V383: Transit Operations Dashboard
   const handleOpenTransitOps = useCallback(() => setShowTransitPanel(true), []);
   const handleCloseTransitOps = useCallback(() => setShowTransitPanel(false), []);
+  // V427.1: Flow Rivers handlers
+  const handleOpenFlowRivers = useCallback(() => setShowFlowRiversPanel(true), []);
+  const handleCloseFlowRivers = useCallback(() => setShowFlowRiversPanel(false), []);
+  // V442.55: Sim Settings handlers
+  const handleOpenSimSettings = useCallback(() => setShowSimSettingsPanel(true), []);
+  const handleCloseSimSettings = useCallback(() => setShowSimSettingsPanel(false), []);
 
   // V400.35: Depot Zones handlers
   const handleOpenDepotZones = useCallback((lineId?: number, lineName?: string) => {
@@ -273,8 +328,72 @@ export default function MainPanel() {
     setHideTransitPanel(hide);
   }, []);
 
+  // V442.17 [ESC-Support, Zessons Testrunde 6 [4]]: ESC schliesst die TTE-Panels von
+  // RECHTS nach LINKS. Die DOM-Reihenfolge im ToolWrapper (flex-row) IST die
+  // Bildschirm-Reihenfolge links->rechts — "das rechteste zuerst" ist also exakt die
+  // UMGEKEHRTE Render-Reihenfolge, deterministisch ohne Positions-Mathe.
+  // Die Sichtbarkeits-Bedingungen sind 1:1 die Render-Bedingungen unten (den
+  // GEZEICHNETEN Zustand messen — ein nur logisch offenes, aber nicht gerendertes
+  // Panel darf keinen ESC-Druck verschlucken).
+  // DEFENSIVE: Das Haupt-Panel wird im CustomPhase-State (Phasen-Editor mit aktivem
+  // Werkzeug) bewusst NICHT per ESC geschlossen — dessen Lebenszyklus gehoert dem
+  // Tool; ist sonst nichts offen, ist der Consumer NICHT GEMOUNTET (V442.19) und
+  // ESC laeuft unverbraucht weiter, Vanilla entscheidet.
+  const greenWaveVisible = (panel.state == MainPanelState.Main || panel.state == MainPanelState.IntersectionMonitor || panel.state == MainPanelState.CustomPhase) && showGreenWavePanel;
+  const transitVisible = showTransitPanel && !hideTransitPanel;
+  const mainCloseable = showPanel && panel.state != MainPanelState.CustomPhase;
+  const escClosable = showSimSettingsPanel || showFlowRiversPanel || showDepotZonesPanel
+    || transitVisible || showMobilityHubPanel || greenWaveVisible || mainCloseable;
+
+  const escCloseHandler = useCallback(() => {
+    // V442.55: SimSettings ist das rechteste Panel nach Flow Rivers — ESC schliesst rechts->links
+    if (showSimSettingsPanel) { handleCloseSimSettings(); return; }
+    if (showFlowRiversPanel) { handleCloseFlowRivers(); return; }
+    if (showDepotZonesPanel) { handleCloseDepotZones(); return; }
+    if (showTransitPanel && !hideTransitPanel) { handleCloseTransitOps(); return; }
+    if (showMobilityHubPanel) { handleCloseMobilityHub(); return; }
+    if (greenWaveVisible) { handleCloseGreenWave(); return; }
+    if (showPanel && panel.state != MainPanelState.CustomPhase) {
+      // identisch zum FloatingButton-Klick bei offenem Panel (eine Formel-Quelle des Schliessens)
+      engine.call("C2VM.TLE.CallSetMainPanelState", JSON.stringify({value: `${MainPanelState.Hidden}`}));
+    }
+  }, [showSimSettingsPanel, showFlowRiversPanel, showDepotZonesPanel, showTransitPanel, hideTransitPanel,
+      showMobilityHubPanel, greenWaveVisible, showPanel, panel.state,
+      handleCloseSimSettings, handleCloseFlowRivers, handleCloseDepotZones, handleCloseTransitOps,
+      handleCloseMobilityHub, handleCloseGreenWave]);
+
+  // Objekt-Identitaet stabil halten — der Consumer vergleicht actions shallow (React.memo)
+  const escActions = useMemo(() => ({ Close: escCloseHandler }), [escCloseHandler]);
+
+  // V442.19 [ESC-Support, Attach-Ordnung]: Im UI-Input-Stack gewinnt der ZULETZT attachte
+  // Handler (dispatch laeuft von hinten). Der Consumer wird deshalb (a) erst gemountet,
+  // wenn ueberhaupt ein TTE-Panel offen ist, und (b) ueber diesen key bei JEDER Aenderung
+  // der Panel-Konstellation neu gemountet -> detach+attach ans Stack-ENDE. Damit schlaegt
+  // das juengst geoeffnete TTE-Panel aeltere Vanilla-Panels, waehrend ein NACH uns
+  // geoeffnetes Vanilla-Panel korrekt zuerst schliesst (Vanilla-Intuition bleibt).
+  // escEpoch: Wird UNSER Grau-Infoview aktiv (Fensterchen links oben mountet seinen
+  // eigenen focus-basierten CloseConsumer), bumpen wir den key einen Render-Zyklus
+  // SPAETER -> wir attachen garantiert NACH dem Fensterchen -> ESC schliesst erst die
+  // TTE-Panels rechts->links und das Grau-Fensterchen als LETZTES (Zessons-Wunsch [1]);
+  // erst wenn kein TTE-Panel mehr offen ist, faellt ESC ans Fensterchen/Vanilla durch.
+  // FREMDE Infoviews bumpen bewusst NICHT: oeffnet der User z.B. die Stromansicht,
+  // schliesst ESC diese zuerst — sie ist das juengste Panel, das ist Vanilla-korrekt.
+  const activeInfoview = useValue(activeInfoview$);
+  const tteInfoviewActive = activeInfoview?.id === "TTEFlowRivers";
+  const [escEpoch, setEscEpoch] = useState(0);
+  useEffect(() => {
+    if (tteInfoviewActive) setEscEpoch(e => e + 1);
+  }, [tteInfoviewActive]);
+  const escAttachKey = `${escEpoch}|${showSimSettingsPanel ? 1 : 0}${showFlowRiversPanel ? 1 : 0}${showDepotZonesPanel ? 1 : 0}${transitVisible ? 1 : 0}${showMobilityHubPanel ? 1 : 0}${greenWaveVisible ? 1 : 0}${mainCloseable ? 1 : 0}`;
+
   return (
     <>
+      {/* V442.19 [ESC-Support]: rendert bei ignoreFocusState nur ein Fragment (kein DOM).
+          Mount NUR bei offenem TTE-Panel + key-Remount fuer die Attach-Ordnung (s.o.) —
+          ohne offene Panels ist ESC 100% vanilla (Consumer komplett detacht). */}
+      {VanillaInputActionConsumer && escClosable && (
+        <VanillaInputActionConsumer key={escAttachKey} actions={escActions} ignoreFocusState={true} />
+      )}
       <FloatingButton
         show={showFloatingButton}
         src={tteIconPath}
@@ -291,7 +410,7 @@ export default function MainPanel() {
           {panel.state == MainPanelState.IntersectionMonitor && <Header title={panel.title} image={tteIconPath} onMouseDown={mouseDownHandler} />}
 
           {/* FUNCTION SELECTION */}
-          {panel.state == MainPanelState.FunctionSelection && <FunctionSelection onOpenMobilityHub={handleOpenMobilityHub} onOpenTransitOps={handleOpenTransitOps} />}
+          {panel.state == MainPanelState.FunctionSelection && <FunctionSelection onOpenMobilityHub={handleOpenMobilityHub} onOpenTransitOps={handleOpenTransitOps} onOpenFlowRivers={handleOpenFlowRivers} onOpenSimSettings={handleOpenSimSettings} />}
 
           {/* V419.27: JUNCTION SELECTION - Neues Panel für Empty State */}
           {panel.state == MainPanelState.Empty && <JunctionSelection />}
@@ -304,14 +423,14 @@ export default function MainPanel() {
             />
           )}
 
-          {/* CONTENT - Legacy für IntersectionMonitor State */}
+          {/* CONTENT - Legacy für IntersectionMonitor State — V442.73: Debug-Logging (Deaktivierungs-Kandidat) */}
           {panel.state == MainPanelState.IntersectionMonitor && (
             <Content items={panel.items} onOpenGreenWave={handleOpenGreenWave} />
           )}
-          {/* CUSTOM PHASE EDITOR */}
+          {/* CUSTOM PHASE EDITOR — V442.73: Debug-Logging (Deaktivierungs-Kandidat) */}
           {panel.state == MainPanelState.CustomPhase && (
-            <CustomPhaseMainPanel 
-              items={panel.items} 
+            <CustomPhaseMainPanel
+              items={panel.items}
               onOpenGreenWave={handleOpenGreenWave}
               isGreenWavePanelOpen={showGreenWavePanel}
             />
@@ -354,6 +473,20 @@ export default function MainPanel() {
               selectedLineName={depotZonesLineName}
               onHideTransitPanel={handleHideTransitPanel}
             />
+          </GreenWaveContainer>
+        )}
+
+        {/* V427.1: FLOW RIVERS PANEL */}
+        {showFlowRiversPanel && (
+          <GreenWaveContainer>
+            <FlowRiversPanel onClose={handleCloseFlowRivers} />
+          </GreenWaveContainer>
+        )}
+
+        {/* V442.55: SIMULATIONSEINSTELLUNGEN PANEL */}
+        {showSimSettingsPanel && (
+          <GreenWaveContainer>
+            <SimSettingsPanel onClose={handleCloseSimSettings} />
           </GreenWaveContainer>
         )}
       </ToolWrapper>

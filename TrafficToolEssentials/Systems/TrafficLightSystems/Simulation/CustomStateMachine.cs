@@ -1,5 +1,6 @@
 ﻿using C2VM.TrafficToolEssentials.Components;
 using Game.Net;
+using Unity.Collections;
 using Unity.Entities;
 using Unity.Mathematics;
 
@@ -7,6 +8,862 @@ namespace C2VM.TrafficToolEssentials.Systems.TrafficLightSystems.Simulation
 {
     public struct CustomStateMachine
     {
+        // V442.76: Dynamic Phase Durations — INTEGRAL-BASIERTE PROPORTIONALVERTEILUNG
+        //
+        // V442.74: Externales totalCycle (Befund 3A/3D), 90s-Cap (3D), Multiplier-Fix,
+        //          m_DynPhaseRound (3C/3E), saubere Deaktivierung (3F).
+        // V442.75: Binaere Ped-Klassifizierung entfernt, PED_FLOOR, Modi-Tuning.
+        // V442.76: KERN-UMBAU "vom Schnappschuss zum Integral" (Zessons-Testrunde-Befund:
+        //          nur Ped-lastige Phasen bewegten sich, Fahrzeug-Phasen tot).
+        //          Bewiesene Ursachen der V442.75-Blindheit:
+        //          (a) AverageCarFlow() ist fuer inaktive Phasen strukturell 0 — CalculateFlow
+        //              shiftet JEDEN Tick x->y->z (x=0) und akkumuliert nur fuer die aktive
+        //              Gruppe; nach ~3 Ticks Rot ist die Flow-Historie leer.
+        //          (b) m_CarLaneOccupied (wartende Auto-Zufahrten) fehlte in der Load-Formel.
+        //          (c) Die Berechnung sah nur den EINEN Tick des Countdown-Ablaufs — welche
+        //              Phase da gruen war, dominierte die Verteilung per Lotterie.
+        //          (d) m_MaximumDuration wurde ignoriert: Targets ueber User-Max wurden nie
+        //              gelebt (Timer bricht bei Max ab) und die UI-Anzeige klebte am Max.
+        //          Jetzt: AccumulateDynPhaseDemand integriert Bedarf (inkl. CarLaneOccupied)
+        //          und Durchsatz JEDEN Tick ueber das gesamte Fenster; die Verteilung rechnet
+        //          auf load = Durchsatzrate (FlowAccum/GreenTicks) + mittlerer Andrang
+        //          (DemandAccum/windowTicks), respektiert User-Max und verteilt geclamptes
+        //          Restbudget in einem 2. Pass auf ungeclampte Phasen.
+        //
+        // Mode determines EMA alpha + update interval.
+        // V442.81 EINHEITEN-WAHRHEIT [SICHER, Decomp]: 1 TL-Tick = 64 Sim-Frames
+        // (TrafficLightSystem.cs:731-750: interval 4 x 16 update groups); die Sim laeuft
+        // bei Speed 1 mit 60 Frames/Realsekunde (SimulationSystem.cs:238: floor(timer*60));
+        // 1 Ingame-Tag = 262144 Frames (TimeSystem.cs:18). Daraus:
+        //   1 TL-Tick = 64/60 ≈ 1,07 s REAL  (deshalb liest sich m_Timer quasi in Sekunden)
+        //   1 Ingame-Tag ≈ 73 min real; 1 Ingame-Stunde ≈ 3 min real.
+        // (Die frueheren "~4s/Tick"- und "~40/20/7-min"-Angaben beruhten auf einer
+        // falschen 16-fps-Annahme — Faktor ~3,7 zu gross.)
+        // V442.85: KERN-UMBAU "vom Tick-Fenster zum ZYKLUS-Fenster" (Zessons-Testrunde
+        //          V442.84, Befunde [2]+[3]):
+        //          (a) Die Tick-Fenster (100-600 Ticks) konnten KUERZER sein als ein
+        //              realer Kreuzungszyklus — Phasen ohne Gruenanteil im Fenster hatten
+        //              flowRate 0, die Anteile hingen vom zufaelligen Fenster-Anschnitt
+        //              ab (bei Precise fast immer). Jetzt zaehlt das Fenster PHASEN-STARTS
+        //              (m_DynPhaseWindowChanges, Beginning->Ongoing): Berechnung erst,
+        //              wenn phaseCount x DynPhaseCyclesPerWindow Starts beobachtet sind
+        //              — jede Phase hatte garantiert ihren Gruenanteil im Integral.
+        //          (b) m_TargetDurationMultiplier war als Konsum-Faktor ein Deckel-Killer
+        //              (76s-Phase lief auf 266s); V442.85 machte ihn zum Verteilungs-
+        //              Gewicht. V442.90 (Zessons-Entscheid "entweder Slider ODER
+        //              Automatik") geht weiter: AUTOMATIC TAKEOVER — bei Aktivierung
+        //              werden Min/Max/Mult je Phase in m_Saved* gesichert und auf das
+        //              Automatik-Band neutralisiert (Min 8s / Max 90s / Mult 1.0,
+        //              Target-Basis 20s); die Slider sind im UI gesperrt; bei
+        //              Deaktivierung wird der Snapshot wiederhergestellt. Damit ist
+        //              die Gewichts-Maschinerie tot und ZURUECKGEBAUT — die Verteilung
+        //              rechnet wieder auf purem load. Der Rahmen [8, 90] (PED_FLOOR 12
+        //              fuer Fussgaengerphasen) gilt end-to-end.
+        //          (c) Kalibrier-Boost: die ersten DynPhaseCalibrationRounds(mode) Runden
+        //              laufen im 1-Zyklus-Fenster mit alpha 0.5 (Runde 1 springt) — V443.7:
+        //              Kalibrierungsdauer jetzt MODUS-ABHAENGIG (Praezise 1, Standard 2,
+        //              Grob 3; Praezise-Normal-Betrieb = identisch zum Boost => kein Sinn
+        //              in redundanten Boost-Runden). Der User sieht sofort den Unterschied.
+        //          Modus = Reaktionstempo (Zyklen pro Fenster + EMA-Alpha):
+        //   1 (Grob):     4 Zyklen/Fenster, alpha=0.40 — ruhig, ~5 Anpassungen bis 90%
+        //   2 (Standard): 3 Zyklen/Fenster, alpha=0.45 — ~4 Anpassungen bis 90%
+        //   3 (Praezise): 1 Zyklus/Fenster,  alpha=0.50 — jeder Umlauf justiert, ~4 bis 90%
+        // V443.1 [4] (Zessons-Testrunde "Grob/Standard justieren nicht"): Die alte
+        // Staffel (0.25/0.35) daempfte DOPPELT — das laengere Fenster mittelt bereits
+        // staerker (Integral-Varianz sinkt mit der Zyklenzahl), die niedrige Alpha war
+        // eine zweite Rauschbremse obendrauf: Grob war pro ZYKLUS 8x traeger als
+        // Praezise (0.25/4 vs. 0.50/1) und wirkte tot. Eine laengere Messung ist die
+        // VERTRAUENSWUERDIGERE — sie darf staerker uebernommen werden; die Modi
+        // differenzieren weiter klar ueber die Fensterlaenge (Reaktionszeit auf einen
+        // Lastwechsel: Grob ~20, Standard ~12, Praezise ~4 Zyklen bis 90%).
+        // Reale Dauer skaliert mit der ZYKLUSLAENGE der Kreuzung (60s-Zyklus, Speed 1:
+        // Praezise ~1 min/Anpassung, Standard ~3 min, Grob ~4 min).
+        // After Save/Load, activation, mode change or structural phase edit the window
+        // is marked DIRTY (m_DynPhaseWindowDirty): the next tick zeroes accumulators +
+        // counters and a clean window starts (no calculation on stale/mixed integrals).
+
+        // V442.90: Automation band — class-level so the takeover/restore helpers and
+        // the calculation share ONE formula source (was method-local DYNPHASE_MAX).
+        private const float DYNPHASE_MAX = 90f;         // hard cap per phase while automated
+        private const float DYNPHASE_AUTO_MIN = 8f;     // automation minimum per phase (also budget floor)
+        private const float DYNPHASE_AUTO_TARGET = 20f; // neutral starting duration on takeover (Zessons-Basiswert)
+
+        /// <summary>
+        /// V442.90 AUTOMATIC TAKEOVER: for every phase WITHOUT a snapshot, save the
+        /// user's Min/Max/Multiplier into m_Saved*, set the HasDynPhaseSnapshot bit and
+        /// neutralize the live values to the automation band (Min 8 / Max 90 / Mult 1,
+        /// target 20s base). Phases that already carry a snapshot are untouched.
+        /// Called from the UI setter + topology notify (synchronous, pause-safe) AND
+        /// from the dirty guard (sim-side fallback: covers pre-takeover saves loaded
+        /// with the mode active). Burst-compatible (pure struct ops).
+        /// </summary>
+        public static void DynPhaseTakeoverPhases(DynamicBuffer<CustomPhaseData> customPhaseDataBuffer)
+        {
+            for (int i = 0; i < customPhaseDataBuffer.Length; i++)
+            {
+                CustomPhaseData phase = customPhaseDataBuffer[i];
+                if ((phase.m_Options & CustomPhaseData.Options.HasDynPhaseSnapshot) == 0)
+                {
+                    phase.m_SavedMinimumDuration = phase.m_MinimumDuration;
+                    phase.m_SavedMaximumDuration = phase.m_MaximumDuration;
+                    phase.m_SavedTargetDurationMultiplier = phase.m_TargetDurationMultiplier;
+                    phase.m_Options |= CustomPhaseData.Options.HasDynPhaseSnapshot;
+                    phase.m_MinimumDuration = (ushort)DYNPHASE_AUTO_MIN;
+                    phase.m_MaximumDuration = (ushort)DYNPHASE_MAX;
+                    phase.m_TargetDurationMultiplier = 1f;
+                    phase.m_TargetDuration = DYNPHASE_AUTO_TARGET;
+                    // V442.96: Zero the last-round diagnostics on a FRESH takeover — they
+                    // survive deactivation (deliberately not serialized but also never
+                    // cleared) and fed the UI "Letzte Anpassung" chips with deltas from
+                    // the PREVIOUS activation (Zessons-Testrunde: round-0 log showed
+                    // stale d/flow/dem next to the neutral 20s targets).
+                    phase.m_LastCalcDelta = 0f;
+                    phase.m_LastFlowRate = 0f;
+                    phase.m_LastAvgDemand = 0f;
+                    phase.m_LastQueueShare = 0f; // V443.0 DIAG
+                    customPhaseDataBuffer[i] = phase;
+                }
+            }
+        }
+
+        /// <summary>
+        /// V442.90: Restore the user's pre-takeover values on deactivation and clear the
+        /// snapshot bit; targets reset to the (restored) minimum so the vanilla formula
+        /// takes over from a neutral baseline (subsumes the V442.74 NeedsReset loop).
+        /// Called from the UI setter (synchronous, pause-safe) AND from the mode==0
+        /// fallback path below AND from the GW hard-exclusivity healing.
+        /// V442.96: BEFORE overwriting, the learned m_TargetDuration of every
+        /// snapshot-carrying phase is captured into m_LearnedTargetDuration and the CTL
+        /// fingerprint is stamped — a later re-activation resumes the calibration via
+        /// DynPhaseTryResumeLearned instead of restarting at 20s (Zessons [2]/[7]).
+        /// V443.4: capture only happens when the calibration finished (round >= 3) —
+        /// see the capture-gate comment in the body.
+        /// </summary>
+        public static void DynPhaseRestorePhases(ref CustomTrafficLights customTrafficLights, DynamicBuffer<CustomPhaseData> customPhaseDataBuffer)
+        {
+            // V443.4 CAPTURE GATE (Zessons-Testrunde, log-proven): only a session whose
+            // calibration finished (round >= 3) carries real learned targets. Before
+            // this gate a quick activate->deactivate toggle at round 0 (a) stamped a
+            // fingerprint over NEUTRAL 20s targets ("learned captured (fingerprint=8)"
+            // with every tgt=20,0 in the log) so the next activation resumed with
+            // nothing and SKIPPED the calibration, and (b) OVERWROTE a good older
+            // m_LearnedTargetDuration from a previous session with those 20s values.
+            // With the gate an unfinished session touches neither: an older valid
+            // learned state survives the toggle, a never-learned one never fakes one.
+            bool captureLearned = customTrafficLights.m_DynPhaseRound >= 3;
+            bool anySnapshot = false;
+            for (int i = 0; i < customPhaseDataBuffer.Length; i++)
+            {
+                CustomPhaseData phase = customPhaseDataBuffer[i];
+                if ((phase.m_Options & CustomPhaseData.Options.HasDynPhaseSnapshot) != 0)
+                {
+                    anySnapshot = true;
+                    if (captureLearned)
+                        phase.m_LearnedTargetDuration = phase.m_TargetDuration; // V442.96
+                    phase.m_MinimumDuration = phase.m_SavedMinimumDuration;
+                    phase.m_MaximumDuration = phase.m_SavedMaximumDuration;
+                    phase.m_TargetDurationMultiplier = phase.m_SavedTargetDurationMultiplier;
+                    phase.m_Options &= ~CustomPhaseData.Options.HasDynPhaseSnapshot;
+                }
+                phase.m_TargetDuration = phase.m_MinimumDuration;
+                customPhaseDataBuffer[i] = phase;
+            }
+            // V442.96: Fingerprint only when real learned targets were captured (an
+            // empty buffer or a snapshot-free legacy state must not fake a resume).
+            // Buffer length > 255 is impossible (16-phase limit), cast is safe.
+            // V443.4: additionally gated on the finished calibration (see above) —
+            // an existing older fingerprint deliberately stays untouched then.
+            if (anySnapshot && captureLearned)
+                customTrafficLights.m_DynPhaseLearnedPhaseCount = (byte)customPhaseDataBuffer.Length;
+        }
+
+        /// <summary>
+        /// V442.96: Resume the learned targets on RE-activation (Zessons [2]/[7] — the
+        /// off/on toggle previously threw the whole calibration away: round=0, targets
+        /// back to 20s, three fresh calibration rounds). Preconditions: the takeover has
+        /// already neutralized the phases, and the CTL fingerprint matches the current
+        /// phase count (structural edits invalidate it via NotifyPhaseTopologyChanged).
+        /// The learned targets are mode-independent — the mode only sets reaction tempo
+        /// (window size + EMA alpha), the targets describe the INTERSECTION — so a
+        /// resume applies across mode choices. Sets round to 4 (past the calibration
+        /// boost: the next windows adjust with the mode alpha from the learned state,
+        /// and the round&lt;=1 jump path cannot wipe the learned values).
+        /// Returns true when the resume was applied.
+        /// </summary>
+        public static bool DynPhaseTryResumeLearned(ref CustomTrafficLights customTrafficLights, DynamicBuffer<CustomPhaseData> customPhaseDataBuffer)
+        {
+            int phaseCount = customPhaseDataBuffer.Length;
+            if (phaseCount == 0 || customTrafficLights.m_DynPhaseLearnedPhaseCount != (byte)phaseCount)
+                return false;
+            // All-or-nothing: every phase needs a plausible learned value, otherwise the
+            // mixed state (some 20s, some learned) would distort the first distribution.
+            for (int i = 0; i < phaseCount; i++)
+            {
+                float learned = customPhaseDataBuffer[i].m_LearnedTargetDuration;
+                if (!(learned >= DYNPHASE_AUTO_MIN && learned <= DYNPHASE_MAX))
+                    return false;
+            }
+            for (int i = 0; i < phaseCount; i++)
+            {
+                CustomPhaseData phase = customPhaseDataBuffer[i];
+                phase.m_TargetDuration = phase.m_LearnedTargetDuration;
+                customPhaseDataBuffer[i] = phase;
+            }
+            customTrafficLights.m_DynPhaseRound = 4; // calibrated — mode alpha applies from here
+            return true;
+        }
+
+        /// <summary>
+        /// V442.96: User-requested "start a fresh measurement" (UI reset button,
+        /// Zessons [7]): wipes the learned targets + fingerprint and — while the mode
+        /// is active — restarts the calibration from the neutral baseline (round 0,
+        /// targets back to DYNPHASE_AUTO_TARGET, diagnostics cleared, dirty window).
+        /// With the mode inactive only the learned state is wiped; the live targets
+        /// belong to the vanilla formula then and stay untouched.
+        /// </summary>
+        public static void DynPhaseRestartLearning(ref CustomTrafficLights customTrafficLights, DynamicBuffer<CustomPhaseData> customPhaseDataBuffer)
+        {
+            for (int i = 0; i < customPhaseDataBuffer.Length; i++)
+            {
+                CustomPhaseData phase = customPhaseDataBuffer[i];
+                phase.m_LearnedTargetDuration = 0f;
+                if (customTrafficLights.m_DynamicPhaseMode > 0
+                    && (phase.m_Options & CustomPhaseData.Options.HasDynPhaseSnapshot) != 0)
+                {
+                    phase.m_TargetDuration = DYNPHASE_AUTO_TARGET;
+                    phase.m_LastCalcDelta = 0f;
+                    phase.m_LastFlowRate = 0f;
+                    phase.m_LastAvgDemand = 0f;
+                    phase.m_LastQueueShare = 0f; // V443.0 DIAG
+                }
+                customPhaseDataBuffer[i] = phase;
+            }
+            customTrafficLights.m_DynPhaseLearnedPhaseCount = 0;
+            customTrafficLights.m_DynPhaseRound = 0;
+            customTrafficLights.m_DynPhaseChipLog.Clear(); // V443.1 [2]: fresh measurement = fresh history
+            customTrafficLights.ResetDynPhaseWindow();
+        }
+
+        public static void CalculateDynamicPhaseDurations(ref CustomTrafficLights customTrafficLights, DynamicBuffer<CustomPhaseData> customPhaseDataBuffer)
+        {
+            byte mode = customTrafficLights.m_DynamicPhaseMode;
+            int phaseCount = customPhaseDataBuffer.Length;
+
+            // V442.74: Clean deactivation — reset all m_TargetDuration so the vanilla formula
+            // takes over from a neutral baseline instead of inheriting inflated DynPhase values.
+            // V442.90: the restore helper additionally puts the user's pre-takeover
+            // Min/Max/Mult back. FALLBACK path only — the UI setter already restores
+            // synchronously on deactivation (pause-safe); this catches any other route
+            // to mode 0.
+            if (mode == 0)
+            {
+                if (customTrafficLights.m_DynPhaseNeedsReset && phaseCount > 0)
+                {
+                    DynPhaseRestorePhases(ref customTrafficLights, customPhaseDataBuffer);
+                    customTrafficLights.m_DynPhaseNeedsReset = false;
+                }
+                return;
+            }
+
+            // GreenWave mutual exclusion — V442.92 HARD EXCLUSIVITY (Zessons-Entscheid
+            // "keine Kreuzung darf gleichzeitig GW betrieben und selbstjustierend sein"):
+            // both UI gates reject creating this combination (CallSetDynamicPhaseMode
+            // blocks activation while in a group, CallUpdateSyncSettings blocks joining
+            // a group while the mode is active). A hybrid can therefore only come from
+            // a pre-V442.92 save (or a paused-game edit window) — dissolve it here:
+            // deactivate + restore the user's snapshot, so the green wave runs on the
+            // user's Min/Max instead of the automation band (8/90 distorted the group
+            // base cycle, see SyncGroupSystem.UpdateGroupBaseCycle's (Min+Max)/2).
+            bool isGreenWaveActive = customTrafficLights.m_UseSyncedCycle && customTrafficLights.m_SyncGroupId > 0;
+            if (isGreenWaveActive)
+            {
+                if (mode > 0)
+                {
+                    customTrafficLights.SetDynamicPhaseMode(0);
+                    DynPhaseRestorePhases(ref customTrafficLights, customPhaseDataBuffer); // no-op on an empty buffer
+                    customTrafficLights.m_DynPhaseNeedsReset = false; // restore done synchronously
+                }
+                return;
+            }
+
+            if (phaseCount == 0) return;
+
+            // =====================================================================
+            // V442.85 DIRTY guard — activation, save/load or structural phase edit
+            // marked the window stale. Zero the accumulators + counters and start a
+            // clean cycle-based window. Single path for all cold-start cases.
+            // (V443.4: a pure mode change no longer dirties the window — the running
+            // integral survives, only the reaction tempo changes.)
+            // =====================================================================
+            if (customTrafficLights.m_DynPhaseWindowDirty)
+            {
+                // V442.90 AUTOMATIC TAKEOVER: any phase still without a snapshot gets
+                // one now — sim-side fallback covering pre-takeover test saves loaded
+                // with the mode active (the UI setter/topology paths already run this
+                // synchronously). No-op for phases that carry the snapshot bit.
+                DynPhaseTakeoverPhases(customPhaseDataBuffer);
+                for (int i = 0; i < phaseCount; i++)
+                {
+                    CustomPhaseData phase = customPhaseDataBuffer[i];
+                    phase.m_DemandAccum = 0f;
+                    phase.m_PedDemandAccum = 0f;
+                    phase.m_FlowAccum = 0f;
+                    phase.m_GreenTicks = 0;
+                    phase.m_QueueDemandAccum = 0f; // V443.0 DIAG
+                    // V442.87 TRANSITIONAL CLAMP (Selbst-Review-Fund): between activation
+                    // and the FIRST calculation the consume path reads m_TargetDuration
+                    // PURE — a stale vanilla-formula value (10 x flow x mult) could
+                    // exceed 90s. Since V442.90 the bounds are the automation band
+                    // (takeover neutralized Min/Max above), so this clamps stale
+                    // targets into [8, 90]. PED_FLOOR needs window accumulators and is
+                    // intentionally left to the first calculation.
+                    float effMaxT = math.max(math.min(DYNPHASE_MAX, (float)phase.m_MaximumDuration), (float)phase.m_MinimumDuration);
+                    phase.m_TargetDuration = math.clamp(phase.m_TargetDuration, (float)phase.m_MinimumDuration, effMaxT);
+                    customPhaseDataBuffer[i] = phase;
+                }
+                customTrafficLights.m_DynPhaseTicksSinceCalc = 0;
+                customTrafficLights.m_DynPhaseWindowChanges = 0;
+                customTrafficLights.m_DynPhaseWindowDirty = false;
+                customTrafficLights.m_DynPhaseAllClamped = false; // V442.89: unknown until the first calculation
+                return;
+            }
+
+            // =====================================================================
+            // V442.85 CYCLE-WINDOW trigger — recalculate once every phase had its turn
+            // often enough: phaseCount x cyclesPerWindow phase STARTS were observed
+            // (counted in UpdateTrafficLightState's Beginning branch). Two tick-based
+            // safety rails (1 TL tick = 64/60 s real, V442.81 Einheiten-Beweis):
+            //   MIN_WINDOW: never calculate on a mini window (e.g. manual phase
+            //     clicking produced many starts in seconds — integrals meaningless).
+            //   MAX_WINDOW: anti-hang fallback — an intersection stuck in one phase
+            //     (ManualSignalGroup, no traffic on huge MinDurations) still gets a
+            //     calculation on whatever the window holds; the integrals are
+            //     normalized (per-tick averages), a cut window stays correct.
+            // =====================================================================
+            const ushort MIN_WINDOW = 25;   // ≈ 27 s real (Speed 1)
+            const ushort MAX_WINDOW = 1800; // ≈ 32 min real — fallback only, normal
+                                            // cycle windows stay far below this.
+            int cyclesPerWindow = DynPhaseCyclesPerWindow(mode, customTrafficLights.m_DynPhaseRound);
+            int changesNeeded = phaseCount * cyclesPerWindow;
+            bool windowFull = customTrafficLights.m_DynPhaseWindowChanges >= changesNeeded
+                && customTrafficLights.m_DynPhaseTicksSinceCalc >= MIN_WINDOW;
+            bool overdue = customTrafficLights.m_DynPhaseTicksSinceCalc >= MAX_WINDOW;
+            if (!windowFull && !overdue)
+            {
+                return;
+            }
+
+            // Real window size in ticks — counted by AccumulateDynPhaseDemand, NOT derived
+            // from a constant (activation/load could desync the two).
+            float windowTicks = customTrafficLights.m_DynPhaseTicksSinceCalc;
+
+            // V442.74: Increment progress counter (capped at 255)
+            if (customTrafficLights.m_DynPhaseRound < 255)
+                customTrafficLights.m_DynPhaseRound++;
+
+            // EMA alpha — how fast the dynamic duration converges.
+            // V442.85: During calibration the boost alpha (0.5) applies; afterwards
+            // the mode alpha takes over. V443.7: calibration duration is now mode-
+            // dependent (DynPhaseCalibrationRounds) — the alpha-boost gate uses the
+            // SAME formula source as DynPhaseCyclesPerWindow. The <= (not <) gives
+            // one "transition" round: the first mode-sized window still gets boost-
+            // alpha, gently ramping from calibration to steady-state.
+            // V443.1 [4]: Grob 0.25->0.40, Standard 0.35->0.45 — the old values damped
+            // TWICE (long window already averages harder; see header comment). The mode
+            // separation lives in the window length, not in a second damping stage.
+            float alpha;
+            if (customTrafficLights.m_DynPhaseRound <= DynPhaseCalibrationRounds(mode))
+            {
+                alpha = 0.5f; // calibration boost — visible progress right after activation
+            }
+            else
+            {
+                alpha = mode switch
+                {
+                    1 => 0.40f,   // Grob: ruhig (seltene, dafuer entschiedene Uebernahme — V443.1)
+                    2 => 0.45f,   // Standard: balanced (V443.1)
+                    3 => 0.50f,   // Praezise: reaktiv (identisch zum Boost)
+                    _ => 0.45f,
+                };
+            }
+
+            // =====================================================================
+            // STEP 1: Traffic load per phase from the WINDOW INTEGRALS (V442.76)
+            // =====================================================================
+            // load_i = flowRate + avgDemand, computed by DynPhaseLoad():
+            //   flowRate  = m_FlowAccum / m_GreenTicks   — throughput per green tick.
+            //               Self-regulating: a phase whose green time exceeds its demand
+            //               collects empty ticks, its rate drops, its share shrinks.
+            //   avgDemand = m_DemandAccum / windowTicks  — mean weighted queue occupancy
+            //               (INCL. car lanes, the V442.75 blind spot) over the whole window.
+            // Both are in comparable units (~0-10 for busy phases): flowRate matches the
+            // vanilla AverageCarFlow scale (vanilla target = 10 * flow => flow ~4 for a 40s
+            // phase), avgDemand counts occupied approach lanes (0-6 typical).
+
+            const float LOAD_FLOOR = 0.1f;           // minimum load per phase (prevents zero division)
+            const float PED_FLOOR = 12f;              // V442.75: minimum seconds for phases with ped demand
+            const float PED_FLOOR_THRESHOLD = 0.1f;  // V442.76: avg ped-lane occupancy that activates PED_FLOOR
+            // DYNPHASE_MAX / DYNPHASE_AUTO_MIN are class-level (V442.90) — shared with the takeover helpers.
+            const float BASE_PER_PHASE = 15f;         // base seconds budget per phase
+            const float LOAD_SCALE = 3.0f;            // seconds per load unit bonus
+            const float LOAD_CAP_PER_PHASE = 15f;     // max bonus per phase from load
+
+            // V442.90: totalLoad drives budget AND distribution — the weight machinery
+            // (V442.85 DynPhaseWeight/totalWeighted) was removed with the automatic
+            // takeover: the multiplier is neutralized to 1.0 while the mode is active
+            // and the sliders are locked, so a weighted sum was dead code.
+            // totalLoad >= phaseCount x LOAD_FLOOR > 0 — division safe.
+            float totalLoad = 0f;
+            for (int i = 0; i < phaseCount; i++)
+            {
+                totalLoad += DynPhaseLoad(customPhaseDataBuffer[i], windowTicks, LOAD_FLOOR);
+            }
+
+            // =====================================================================
+            // STEP 2: Calculate cycle budget EXTERNALLY (NOT from current m_TargetDuration!)
+            // =====================================================================
+            // V442.74 KERN-FIX: Budget aus Phasenanzahl + Verkehrslast, unabhaengig von Ist-Werten.
+            // V442.75: Budget covers ALL phases (no separate "vehicle" budget).
+
+            float baseCycle = phaseCount * BASE_PER_PHASE;
+            float loadBonus = math.clamp(totalLoad * LOAD_SCALE, 0f, phaseCount * LOAD_CAP_PER_PHASE);
+            float budget = math.clamp(baseCycle + loadBonus, phaseCount * DYNPHASE_AUTO_MIN, phaseCount * DYNPHASE_MAX);
+
+            // =====================================================================
+            // STEP 3: Proportional distribution (2-pass) + EMA smoothing (V442.76)
+            // =====================================================================
+            // Pass A classifies each phase against its clamp band [effMin, effMax] and
+            // aggregates how many seconds the clamped phases consume. Pass B distributes
+            // the REMAINING budget proportionally over the unclamped phases — without
+            // this, budget claimed by clamped phases simply evaporated (V442.75) and the
+            // free phases were systematically starved. Loads are recomputed per pass
+            // (deterministic, cheap, no allocation — Burst-friendly).
+            //
+            // effMax honors the user's m_MaximumDuration (V442.76 fix for befund (d)):
+            // targets above user-max were never lived (timer aborts at max) and pinned
+            // the UI display at the max value ("dead" phases in Zessons' test round).
+
+            // ---- Pass A: aggregate clamp consumption (pure load shares, V442.90) ----
+            float clampedSeconds = 0f;
+            float freeLoad = 0f;
+            for (int i = 0; i < phaseCount; i++)
+            {
+                CustomPhaseData phase = customPhaseDataBuffer[i];
+                float phaseLoadA = DynPhaseLoad(phase, windowTicks, LOAD_FLOOR);
+                DynPhaseClampBand(phase, windowTicks, PED_FLOOR, PED_FLOOR_THRESHOLD, DYNPHASE_MAX,
+                    out float effMin, out float effMax);
+                float raw = budget * (phaseLoadA / totalLoad);
+                if (raw < effMin) clampedSeconds += effMin;
+                else if (raw > effMax) clampedSeconds += effMax;
+                else freeLoad += phaseLoadA;
+            }
+            float restBudget = math.max(budget - clampedSeconds, 0f);
+
+            // V442.89: "No room" diagnostic for the status card (Zessons-Wunsch) —
+            // freeLoad == 0 after Pass A means EVERY phase was clamped to its band
+            // (typically user minimums eating the whole budget, e.g. Min=90 on all
+            // phases): the automation has nothing left to distribute and every
+            // duration sits on a limit. Honest degradation, but the user should SEE
+            // why the targets stopped moving instead of suspecting a dead feature.
+            customTrafficLights.m_DynPhaseAllClamped = freeLoad <= 0f;
+
+            // ---- Pass B: final targets + EMA ----
+            for (int i = 0; i < phaseCount; i++)
+            {
+                CustomPhaseData phase = customPhaseDataBuffer[i];
+                float phaseLoad = DynPhaseLoad(phase, windowTicks, LOAD_FLOOR,
+                    out float diagFlowRate, out float diagAvgDemand); // V442.77: diagnostics
+                DynPhaseClampBand(phase, windowTicks, PED_FLOOR, PED_FLOOR_THRESHOLD, DYNPHASE_MAX,
+                    out float effMin, out float effMax);
+                float raw = budget * (phaseLoad / totalLoad);
+
+                float newDuration;
+                if (raw < effMin) newDuration = effMin;
+                else if (raw > effMax) newDuration = effMax;
+                else if (freeLoad > 0f)
+                {
+                    // Unclamped: share of the remaining budget (can clamp again — that
+                    // residue is accepted; a fixed 2-pass scheme stays deterministic).
+                    newDuration = math.clamp(restBudget * (phaseLoad / freeLoad), effMin, effMax);
+                }
+                else newDuration = effMin; // all phases clamped — nothing left to distribute
+
+                // EMA: smooth transition from current to new
+                float currentDuration = phase.m_TargetDuration;
+                float smoothed;
+                if (currentDuration < phase.m_MinimumDuration || customTrafficLights.m_DynPhaseRound <= 1)
+                {
+                    // First run or uninitialized: jump directly to calculated value
+                    smoothed = newDuration;
+                }
+                else
+                {
+                    smoothed = alpha * newDuration + (1f - alpha) * currentDuration;
+                }
+
+                // Final clamp — belt-and-suspenders with user Min/Max. PED_FLOOR only acts
+                // inside newDuration (the EMA converges towards it); since V442.76 the floor
+                // decision is accumulator-based (mean over the window), so it no longer
+                // flickers with the active-phase snapshot as in V442.75.
+                smoothed = math.clamp(smoothed, (float)phase.m_MinimumDuration, effMax);
+
+                // V442.76: Track the applied delta for the UI activity display
+                // ("Letzte Anpassung: P1 +4s ...") — consumed by UISystem bindings.
+                phase.m_LastCalcDelta = smoothed - currentDuration;
+
+                // V442.77: Persist the load components of this window for calibration
+                // diagnostics (UI "Fluss"/"Andrang" stats + debug log) — set BEFORE the
+                // accumulator reset below wipes their sources.
+                phase.m_LastFlowRate = diagFlowRate;
+                phase.m_LastAvgDemand = diagAvgDemand;
+                // V443.0 DIAG: queue share of avgDemand — same windowTicks normalization
+                // as DynPhaseLoad's avgDemand, so "(q=…)" is directly comparable to "dem=".
+                phase.m_LastQueueShare = phase.m_QueueDemandAccum / windowTicks;
+
+                // V442.85: m_TargetDuration is the FINAL lived value — consumed pure by
+                // UpdateTrafficLightState and displayed pure by the frontend. No factor
+                // may touch it downstream (a consume-side multiplier bypassed the 90s
+                // cap — Zessons-Befund Testrunde V442.84). V442.90: the multiplier is
+                // neutralized to 1.0 while the mode is active (takeover), so it no
+                // longer participates in the calculation at all.
+                phase.m_TargetDuration = smoothed;
+
+                // V442.76: Reset window accumulators — next window starts fresh
+                phase.m_DemandAccum = 0f;
+                phase.m_PedDemandAccum = 0f;
+                phase.m_FlowAccum = 0f;
+                phase.m_GreenTicks = 0;
+                phase.m_QueueDemandAccum = 0f; // V443.0 DIAG
+
+                customPhaseDataBuffer[i] = phase;
+            }
+
+            // =====================================================================
+            // V443.1 [2]: Chip history — record THIS round in the CTL-side log (see
+            // m_DynPhaseChipLog field comment: the frontend-state history was lossy
+            // by construction). Top-3 phases by |applied delta|, chip criterion =
+            // ROUNDED delta != 0 (identical to the display rounding — one formula
+            // source, no "+0s" chips). A round where nothing reached 1s writes ONE
+            // quiet-round marker (idx 0xFF): Grob/Standard rounds stay visible even
+            // when the intersection has converged. Entries are appended in REVERSE
+            // priority order so the frontend's newest-first reversal shows the
+            // largest delta first within the round. Burst-safe (FixedList, no alloc).
+            // =====================================================================
+            {
+                int top0 = -1, top1 = -1, top2 = -1;
+                float abs0 = 0f, abs1 = 0f, abs2 = 0f;
+                for (int i = 0; i < phaseCount; i++)
+                {
+                    float d = customPhaseDataBuffer[i].m_LastCalcDelta;
+                    if ((int)math.round(d) == 0) continue;
+                    float a = math.abs(d);
+                    if (a > abs0) { top2 = top1; abs2 = abs1; top1 = top0; abs1 = abs0; top0 = i; abs0 = a; }
+                    else if (a > abs1) { top2 = top1; abs2 = abs1; top1 = i; abs1 = a; }
+                    else if (a > abs2) { top2 = i; abs2 = a; }
+                }
+                int chipCount = top0 < 0 ? 1 : (top2 >= 0 ? 3 : (top1 >= 0 ? 2 : 1));
+                while (customTrafficLights.m_DynPhaseChipLog.Length + chipCount > customTrafficLights.m_DynPhaseChipLog.Capacity)
+                {
+                    customTrafficLights.m_DynPhaseChipLog.RemoveAt(0); // FIFO — oldest chip out
+                }
+                uint roundBits = (uint)customTrafficLights.m_DynPhaseRound << 16;
+                if (top0 < 0)
+                {
+                    customTrafficLights.m_DynPhaseChipLog.Add(roundBits | (0xFFu << 8)); // quiet round
+                }
+                else
+                {
+                    if (top2 >= 0) customTrafficLights.m_DynPhaseChipLog.Add(roundBits | ((uint)top2 << 8) | DynPhaseChipDeltaByte(customPhaseDataBuffer[top2].m_LastCalcDelta));
+                    if (top1 >= 0) customTrafficLights.m_DynPhaseChipLog.Add(roundBits | ((uint)top1 << 8) | DynPhaseChipDeltaByte(customPhaseDataBuffer[top1].m_LastCalcDelta));
+                    customTrafficLights.m_DynPhaseChipLog.Add(roundBits | ((uint)top0 << 8) | DynPhaseChipDeltaByte(customPhaseDataBuffer[top0].m_LastCalcDelta));
+                }
+            }
+
+            customTrafficLights.m_DynPhaseTicksSinceCalc = 0;
+            customTrafficLights.m_DynPhaseWindowChanges = 0; // V442.85: next cycle window
+        }
+
+        /// <summary>
+        /// V443.1 [2]: Low byte of one chip-log entry — the applied delta in whole
+        /// seconds as a two's-complement sbyte (clamped ±99; the automation band is
+        /// ±90 max, so the clamp never truncates a real value). Formula source for the
+        /// chip writer above; decoded by UISystem's GetMainPanel ((sbyte)(entry &amp; 0xFF)).
+        /// </summary>
+        private static uint DynPhaseChipDeltaByte(float delta)
+        {
+            return (uint)(byte)(sbyte)math.clamp((int)math.round(delta), -99, 99);
+        }
+
+        /// <summary>
+        /// V442.85: Cycles per measurement window — formula source for the calculation
+        /// trigger above AND the UI window-progress binding (UISystem.UIBindings
+        /// GetMainPanel syncSettings) — keep both consumers on this method.
+        /// During calibration (round &lt; DynPhaseCalibrationRounds) the window is always
+        /// 1 cycle — the boost gives visible progress right after activation.
+        /// V443.7 (Zessons-Testrunde "bleibt bei Kalibrierung 1/3 bei jedem Modus"):
+        /// calibration rounds are now MODE-DEPENDENT — Praezise's normal operation IS
+        /// 1-cycle/alpha=0.5, so a 3-round calibration was 100% redundant there; Grob
+        /// needs 3 rounds because its 4-cycle window would delay the first result.
+        /// </summary>
+        public static int DynPhaseCyclesPerWindow(byte mode, byte round)
+        {
+            if (round < DynPhaseCalibrationRounds(mode)) return 1;
+            return mode switch
+            {
+                1 => 4, // Grob
+                2 => 3, // Standard
+                3 => 1, // Praezise
+                _ => 3,
+            };
+        }
+
+        /// <summary>
+        /// V443.7: Mode-dependent calibration duration — formula source for
+        /// DynPhaseCyclesPerWindow (window size during calibration), the alpha-boost
+        /// gate in CalculateDynamicPhaseDurations, AND the frontend calibration
+        /// indicator. Keep ALL THREE consumers on this method.
+        /// Praezise = 1 round (normal operation is already 1-cycle/alpha=0.5).
+        /// Standard = 2 rounds (moderate ramp-up).
+        /// Grob = 3 rounds (4-cycle windows would delay the first visible result).
+        /// </summary>
+        public static int DynPhaseCalibrationRounds(byte mode)
+        {
+            return mode switch
+            {
+                1 => 3, // Grob: longest boost (first real window = 4 cycles)
+                2 => 2, // Standard: moderate boost
+                3 => 1, // Praezise: minimal boost (normal operation = same params)
+                _ => 2,
+            };
+        }
+
+        // V442.90: DynPhaseWeight (V442.85 distribution weight) REMOVED — the automatic
+        // takeover neutralizes the multiplier to 1.0 while the mode is active and locks
+        // the slider, so the weighted sum was dead code. Distribution runs on pure load.
+
+        /// <summary>
+        /// V442.76: Per-phase traffic load from the window integrals (formula source for
+        /// STEP 1 totalLoad AND both distribution passes — keep all call sites identical).
+        /// flowRate = throughput per green tick (meters driven per 64-frame tick, see
+        /// CalculateFlow: LaneFlow distance deltas x 64/diffFrame; unit chain [SICHER] am
+        /// Decomp: CarNavigationSystem.cs:2183-2188 enqueued driven meters into
+        /// LaneFlow.m_Next.y, TrafficFlowSystem.cs:72-74 lerpt sie in die Zeit-Buckets).
+        /// avgDemand = mean weighted queue occupancy over the window.
+        /// </summary>
+        private static float DynPhaseLoad(in CustomPhaseData phase, float windowTicks, float loadFloor)
+        {
+            return DynPhaseLoad(phase, windowTicks, loadFloor, out _, out _);
+        }
+
+        /// <summary>V442.77: Overload exposing the load components for diagnostics (UI stats + debug log).</summary>
+        private static float DynPhaseLoad(in CustomPhaseData phase, float windowTicks, float loadFloor,
+            out float flowRate, out float avgDemand)
+        {
+            flowRate = phase.m_GreenTicks > 0 ? phase.m_FlowAccum / phase.m_GreenTicks : 0f;
+            avgDemand = phase.m_DemandAccum / windowTicks;
+            return math.max(flowRate + avgDemand, loadFloor);
+        }
+
+        /// <summary>
+        /// V442.76: Clamp band [effMin, effMax] for one phase. effMin includes the
+        /// accumulator-based PED_FLOOR (mean ped occupancy over the window above threshold);
+        /// effMax honors the user's m_MaximumDuration and never falls below effMin.
+        /// </summary>
+        private static void DynPhaseClampBand(in CustomPhaseData phase, float windowTicks,
+            float pedFloor, float pedFloorThreshold, float dynPhaseMax,
+            out float effMin, out float effMax)
+        {
+            effMin = (float)phase.m_MinimumDuration;
+            float avgPedDemand = phase.m_PedDemandAccum / windowTicks;
+            if (avgPedDemand > pedFloorThreshold)
+                effMin = math.max(effMin, pedFloor);
+            effMax = math.max(math.min(dynPhaseMax, (float)phase.m_MaximumDuration), effMin);
+        }
+
+        /// <summary>
+        /// V442.96: Count the VEHICLES on the approach edge lanes feeding each phase
+        /// (Zessons-Testrunden-Befund [4]: the m_*LaneOccupied counters count LANES with
+        /// a petition — one waiting car and a 200m backlog were the same demand signal,
+        /// and vehicles still rolling towards the intersection only counted once their
+        /// petition arrived). Runs every TL tick while the mode is active, AFTER
+        /// CalculatePriority (fresh LaneSignal reads) and BEFORE AccumulateDynPhaseDemand
+        /// (which consumes m_QueueVehicles via QUEUE_WEIGHT).
+        ///
+        /// Mechanics: every node sub-lane knows its feeding edge lane
+        /// (ExtraLaneSignal.m_SourceSubLane, maintained by CustomPhaseProcessor and
+        /// recovered after load via INIT-RECOVERY-1). One source lane can feed SEVERAL
+        /// node lanes (one lane serving left+straight) and several phases — vehicles are
+        /// therefore credited per (source lane, phase) pair exactly ONCE, tracked by a
+        /// credited-bits map. Trailers (VehicleController) are filtered like every other
+        /// TTE vehicle count (V426.60 pattern). Vehicles are counted lazily per source
+        /// lane on its first crediting sub-lane.
+        ///
+        /// Scope: car lanes only — tracks keep their own priority mechanics (trains do
+        /// not queue on approach lanes the same way), pedestrians are covered by
+        /// PED_FLOOR. Reach: the DIRECT approach segment only, ending hard at the
+        /// previous intersection by construction (the source lane never crosses a node).
+        /// A backlog beyond the first segment already saturates this signal — deliberate
+        /// (Zessons [4]: chain tracing deferred until a test proves the need).
+        /// </summary>
+        public static void CountApproachQueues(PatchedTrafficLightSystem.UpdateTrafficLightsJob job, in CustomTrafficLights customTrafficLights, DynamicBuffer<SubLane> subLaneBuffer, DynamicBuffer<CustomPhaseData> customPhaseDataBuffer)
+        {
+            // V442.97 (Audit): Gates FIRST — the sole consumer of m_QueueVehicles is
+            // AccumulateDynPhaseDemand, itself mode- AND GW-gated (full-grep proven, no
+            // UI/log/serialize reader). Stale values after deactivation are therefore
+            // never read, and every active tick starts with the reset loop below before
+            // counting. Running the reset unconditionally cost a read-modify-write pass
+            // over the phase buffer EVERY tick for EVERY CustomPhase intersection
+            // without automation.
+            if (customTrafficLights.m_DynamicPhaseMode == 0) return;
+            if (customTrafficLights.m_UseSyncedCycle && customTrafficLights.m_SyncGroupId > 0) return; // GW exclusivity guard (matches AccumulateDynPhaseDemand)
+
+            for (int i = 0; i < customPhaseDataBuffer.Length; i++)
+            {
+                CustomPhaseData phase = customPhaseDataBuffer[i];
+                phase.m_QueueVehicles = 0;
+                customPhaseDataBuffer[i] = phase;
+            }
+
+            // source lane -> phase bits already credited (dedup per source AND phase).
+            var creditedBits = new NativeHashMap<Entity, ushort>(subLaneBuffer.Length, Allocator.Temp);
+            // source lane -> lazily counted vehicles (count LaneObjects only once per source).
+            var sourceVehicles = new NativeHashMap<Entity, int>(subLaneBuffer.Length, Allocator.Temp);
+            foreach (var subLane in subLaneBuffer)
+            {
+                Entity subLaneEntity = subLane.m_SubLane;
+                if (!job.m_LaneSignalData.TryGetComponent(subLaneEntity, out var laneSignal))
+                    continue;
+                if (laneSignal.m_GroupMask == 0)
+                    continue;
+                if (job.m_ExtraTypeHandle.m_MasterLane.HasComponent(subLaneEntity))
+                    continue;
+                if (!job.m_ExtraTypeHandle.m_ExtraLaneSignal.TryGetComponent(subLaneEntity, out var extraLaneSignal))
+                    continue;
+                Entity source = extraLaneSignal.m_SourceSubLane;
+                if (source == Entity.Null || !job.m_ExtraTypeHandle.m_CarLane.HasComponent(source))
+                    continue;
+
+                creditedBits.TryGetValue(source, out ushort credited);
+                ushort newBits = (ushort)(laneSignal.m_GroupMask & ~credited);
+                if (newBits == 0)
+                    continue;
+
+                if (!sourceVehicles.TryGetValue(source, out int vehicles))
+                {
+                    vehicles = 0;
+                    if (job.m_LaneObjects.TryGetBuffer(source, out var laneObjects))
+                    {
+                        foreach (var lo in laneObjects)
+                        {
+                            // V426.60 trailer filter: entities with a Controller component are
+                            // towed by another vehicle and must not be counted separately.
+                            if (!job.m_ExtraTypeHandle.m_VehicleController.HasComponent(lo.m_LaneObject))
+                                vehicles++;
+                        }
+                    }
+                    sourceVehicles[source] = vehicles;
+                }
+
+                if (vehicles > 0)
+                {
+                    for (int i = 0; i < customPhaseDataBuffer.Length; i++)
+                    {
+                        if ((newBits & (1 << i)) == 0)
+                            continue;
+                        CustomPhaseData phase = customPhaseDataBuffer[i];
+                        int sum = phase.m_QueueVehicles + vehicles;
+                        phase.m_QueueVehicles = (ushort)math.min(sum, ushort.MaxValue);
+                        customPhaseDataBuffer[i] = phase;
+                    }
+                }
+                creditedBits[source] = (ushort)(credited | newBits);
+            }
+            creditedBits.Dispose();
+            sourceVehicles.Dispose();
+        }
+
+        /// <summary>
+        /// V442.76: Continuous demand accumulation — runs EVERY TL tick (after
+        /// CalculatePriority + CalculateFlow, before CalculateDynamicPhaseDurations), so the
+        /// distribution sees an INTEGRAL over the whole window instead of a single-tick
+        /// snapshot. Weights: car approach lanes are the primary signal (1.0 — they were
+        /// entirely missing in V442.75); the other weights are MODULATED by the phase's
+        /// priority options since V443.1 [3] (Zessons: "die Prio-Optionen muessen auch
+        /// die Phasenlaengen-Berechnung betreffen" — before, the flags only steered
+        /// lanePriority, which the forced-sequential automation never consults):
+        ///   track:       1.0 with PrioritiseTrack (the DEFAULT option — bitwise status
+        ///                quo for every existing phase), 0.5 without ("like regular
+        ///                vehicles": one tram lane no longer outweighs a queued car lane)
+        ///   public-car:  +1.0 bonus with PrioritisePublicCar, +0.4 without (mild default)
+        ///   pedestrian:  1.0 with PrioritisePedestrian, 0.4 without
+        ///   bicycle:     0.6 with PrioritiseBicycle, 0.3 without
+        /// A priority-option EDIT resets the measurement window + invalidates learned
+        /// state (NotifyPhaseAssignmentChanged in CallUpdateCustomPhaseData) — one
+        /// window must never integrate two weight regimes.
+        /// Flow/green-ticks only accumulate for the active
+        /// group in state Ongoing (Beginning/Ending/Changing traffic is not representative).
+        /// V442.96: plus the approach-queue VEHICLE count (CountApproachQueues) at
+        /// QUEUE_WEIGHT, capped at QUEUE_MAX_PER_PHASE vehicles per phase — the lane
+        /// counters saturate once every lane holds ONE car; the queue term is what
+        /// differentiates a rolling backlog from a single waiter (Zessons [4]). The cap
+        /// keeps one long feeder lane from dominating the whole distribution and keeps
+        /// the proven load scale (typ. 0-6 per phase) intact: max queue contribution is
+        /// QUEUE_MAX_PER_PHASE x QUEUE_WEIGHT = 8.
+        /// </summary>
+        public static void AccumulateDynPhaseDemand(ref CustomTrafficLights customTrafficLights, TrafficLights trafficLights, DynamicBuffer<CustomPhaseData> customPhaseDataBuffer)
+        {
+            if (customTrafficLights.m_DynamicPhaseMode == 0) return;
+            // GW mutual exclusion — V442.92: a GW+mode hybrid only exists for the one
+            // tick before CalculateDynamicPhaseDurations dissolves it (hard exclusivity,
+            // legacy saves) or while the game is paused. This guard keeps the window
+            // integrals untouched in that gap; accumulators AND the window counter
+            // freeze together, so the averages (Accum / windowTicks) stay consistent.
+            if (customTrafficLights.m_UseSyncedCycle && customTrafficLights.m_SyncGroupId > 0) return;
+
+            if (customTrafficLights.m_DynPhaseTicksSinceCalc < ushort.MaxValue)
+                customTrafficLights.m_DynPhaseTicksSinceCalc++;
+
+            // V442.96: Queue-term calibration — see the summary above. 0.2 per vehicle,
+            // capped at 40 vehicles per phase (=> max +8 on the 0-6 lane-demand scale).
+            const float QUEUE_WEIGHT = 0.2f;
+            const int QUEUE_MAX_PER_PHASE = 40;
+
+            int activeIndex = trafficLights.m_CurrentSignalGroup - 1;
+            bool activeOngoing = trafficLights.m_State == TrafficLightState.Ongoing;
+            for (int i = 0; i < customPhaseDataBuffer.Length; i++)
+            {
+                CustomPhaseData phase = customPhaseDataBuffer[i];
+                // V443.0 DIAG: queue term computed ONCE (single formula source) — it feeds
+                // m_DemandAccum AND the separate diagnostic accumulator, so the debug log
+                // can show the queue share of "dem" (QUEUE_WEIGHT calibration evidence).
+                float queueTerm = (float)math.min((int)phase.m_QueueVehicles, QUEUE_MAX_PER_PHASE) * QUEUE_WEIGHT; // V442.96
+                // V443.1 [3]: priority-option modulated weights (see summary above) —
+                // the default option set (PrioritiseTrack only) reproduces the proven
+                // V442.76 constants bit-for-bit; only a deliberate user choice shifts them.
+                float trackWeight = (phase.m_Options & CustomPhaseData.Options.PrioritiseTrack) != 0 ? 1.0f : 0.5f;
+                float publicCarWeight = (phase.m_Options & CustomPhaseData.Options.PrioritisePublicCar) != 0 ? 1.0f : 0.4f;
+                float pedWeight = (phase.m_Options & CustomPhaseData.Options.PrioritisePedestrian) != 0 ? 1.0f : 0.4f;
+                float bicycleWeight = (phase.m_Options & CustomPhaseData.Options.PrioritiseBicycle) != 0 ? 0.6f : 0.3f;
+                phase.m_DemandAccum += (float)phase.m_CarLaneOccupied
+                    + (float)phase.m_TrackLaneOccupied * trackWeight
+                    + (float)phase.m_PublicCarLaneOccupied * publicCarWeight
+                    + (float)phase.m_BicycleLaneOccupied * bicycleWeight
+                    + (float)phase.m_PedestrianLaneOccupied * pedWeight
+                    + queueTerm;
+                phase.m_QueueDemandAccum += queueTerm; // V443.0 DIAG
+                phase.m_PedDemandAccum += (float)phase.m_PedestrianLaneOccupied;
+                if (activeOngoing && i == activeIndex)
+                {
+                    // m_CarFlow.x is THIS tick's fresh flow (CalculateFlow ran just before
+                    // us: shift x->y->z, then accumulate into x for the active group only).
+                    phase.m_FlowAccum += phase.m_CarFlow.x;
+                    if (phase.m_GreenTicks < ushort.MaxValue)
+                        phase.m_GreenTicks++;
+                }
+                customPhaseDataBuffer[i] = phase;
+            }
+        }
+
         public static bool UpdateTrafficLightState(ref TrafficLights trafficLights, ref CustomTrafficLights customTrafficLights, DynamicBuffer<CustomPhaseData> customPhaseDataBuffer)
         {
             if (trafficLights.m_State == TrafficLightState.None || trafficLights.m_State == TrafficLightState.Extending || trafficLights.m_State == TrafficLightState.Extended)
@@ -30,6 +887,18 @@ namespace C2VM.TrafficToolEssentials.Systems.TrafficLightSystems.Simulation
                 trafficLights.m_NextSignalGroup = 0;
                 trafficLights.m_Timer = 0;
                 customTrafficLights.m_Timer = 0;
+                // V442.85: Cycle-based DynPhase window — count every phase START.
+                // phaseCount starts ≈ one full cycle regardless of skips/order; the
+                // calculation triggers once cyclesPerWindow x phaseCount starts were
+                // observed (CalculateDynamicPhaseDurations). The GW check matches
+                // AccumulateDynPhaseDemand's guard (V442.92: covers the one-tick gap
+                // before the hard-exclusivity healing dissolves a legacy GW+mode hybrid).
+                if (customTrafficLights.m_DynamicPhaseMode > 0
+                    && !(customTrafficLights.m_UseSyncedCycle && customTrafficLights.m_SyncGroupId > 0)
+                    && customTrafficLights.m_DynPhaseWindowChanges < ushort.MaxValue)
+                {
+                    customTrafficLights.m_DynPhaseWindowChanges++;
+                }
                 for (int i = 0; i < customPhaseDataBuffer.Length; i++)
                 {
                     CustomPhaseData phase = customPhaseDataBuffer[i];
@@ -63,12 +932,38 @@ namespace C2VM.TrafficToolEssentials.Systems.TrafficLightSystems.Simulation
                 // Nur neutralisieren wenn Kreuzung tatsächlich in einer aktiven Gruppe ist
                 bool isGreenWaveActive = customTrafficLights.m_UseSyncedCycle && customTrafficLights.m_SyncGroupId > 0;
 
-                // V113: Bei Green Wave den TargetDurationMultiplier neutralisieren
-                // User-Einstellung wird ignoriert damit Sync-Timing vorhersagbar bleibt
-                float effectiveTargetDurationMultiplier = isGreenWaveActive ? 1.0f : phase.m_TargetDurationMultiplier;
-                float targetDuration = 10f * (phase.AverageCarFlow() + (float)(phase.m_TrackLaneOccupied * 0.5)) * effectiveTargetDurationMultiplier;
+                // V442.74: Dynamic Phase Mode — targetDuration was already set by
+                // CalculateDynamicPhaseDurations (EMA-smoothed proportional distribution).
+                // Skip the per-tick formula and use the pre-calculated value directly.
+                // V442.85: consume the target PURE — a consume-side multiplier here
+                // bypassed the 90s cap (76s-Phase lief auf 266s, Zessons-Befund
+                // Testrunde V442.84). V442.90: while the mode is active the takeover
+                // holds the multiplier at 1.0 and Min/Max on the automation band
+                // (8/90), so the clamp band is binding end-to-end by construction.
+                bool isDynPhaseActive = customTrafficLights.m_DynamicPhaseMode > 0 && !isGreenWaveActive;
+                float targetDuration;
+                if (isDynPhaseActive)
+                {
+                    targetDuration = phase.m_TargetDuration;
+                }
+                else
+                {
+                    // V113: Bei Green Wave den TargetDurationMultiplier neutralisieren
+                    // User-Einstellung wird ignoriert damit Sync-Timing vorhersagbar bleibt
+                    float effectiveTargetDurationMultiplier = isGreenWaveActive ? 1.0f : phase.m_TargetDurationMultiplier;
+                    targetDuration = 10f * (phase.AverageCarFlow() + (float)(phase.m_TrackLaneOccupied * 0.5)) * effectiveTargetDurationMultiplier;
+                    // V442.77: Do NOT write the per-tick vanilla value back while mode > 0
+                    // (this branch runs then only under GW, else with mode == 0). V442.92:
+                    // a GW+mode hybrid lives at most one tick (hard-exclusivity healing in
+                    // CalculateDynamicPhaseDurations deactivates + restores) or a paused
+                    // game — the mode==0 check below stays correct either way, and the
+                    // local targetDuration above keeps steering this tick.
+                    if (customTrafficLights.m_DynamicPhaseMode == 0)
+                    {
+                        phase.m_TargetDuration = targetDuration;
+                    }
+                }
                 bool preferChange = false;
-                phase.m_TargetDuration = targetDuration;
                 if (customTrafficLights.m_Timer <= phase.m_MinimumDuration)
                 {
                     phase.m_LowFlowTimer = 0;
@@ -78,17 +973,49 @@ namespace C2VM.TrafficToolEssentials.Systems.TrafficLightSystems.Simulation
                 // Extended-Duration-Pfad — unabhängig von der Priorität anderer Phasen.
                 // Ohne dies wird die Phase sofort abgewürgt sobald preferChange = true,
                 // weil GetNextSignalGroup im Sequential Mode IMMER eine andere Phase zurückgibt.
-                else if (phase.m_Priority > 0 && (customTrafficLights.m_UseSequentialPhases || phase.m_Priority >= MaxPriority(customPhaseDataBuffer)))
+                // V442.96: isDynPhaseActive erzwingt Sequential zur Laufzeit (GetNextSignalGroup)
+                // — dieselbe Bedingung muss auch HIER den Extended-Pfad öffnen, sonst stirbt
+                // jede Nicht-Top-Priority-Phase im LowPriorityTimer-Pfad, bevor sie ihr
+                // berechnetes Target leben kann.
+                else if (phase.m_Priority > 0 && (customTrafficLights.m_UseSequentialPhases || isDynPhaseActive || phase.m_Priority >= MaxPriority(customPhaseDataBuffer)))
                 {
+                    // V442.82 (Option A, Zessons-GO): ANLAUF-KARENZ gegen das Kaltstart-Rennen.
+                    // targetDuration = 10 x AverageCarFlow x mult — aber der 3-Tick-Flow-Ring
+                    // wird waehrend Rot jeden Tick genullt und die Vanilla-LaneFlow-EMA hinkt
+                    // dem realen Anfahren nach: bei Phasenstart ist der gemessene Fluss ~0,
+                    // egal wie viel Verkehr wartet => target ~0, egal welcher Multiplikator.
+                    // Der Timer laeuft ab Tick 1 — die Phase verlor das Rennen und starb kurz
+                    // nach dem Minimum ("Multiplikatoren greifen nie", Zessons-Empirie).
+                    // Die Karenz schiebt NUR das LowFlow-URTEIL auf, bis die Messkette liefern
+                    // KANN (1 Tick Gelb-Nullmessung + 3 Ticks Ring-Fuellung + EMA-Nachlauf).
+                    // Die Phase ist waehrenddessen normal gruen; MaxDuration (Check oben)
+                    // schlaegt die Karenz IMMER. Kein Effekt bei: MinDuration >= 5 (Karenz im
+                    // Schatten), priority == 0 (anderer Pfad), GW (Sync-Timing unantastbar,
+                    // mult ist dort eh neutralisiert), DynPhase (target vorberechnet, kein
+                    // Kaltstart — dort gilt der V442.76-Sofort-Wechsel).
+                    // 1 Tick = 64/60 s ~= 1,07 s real bei Speed 1 (V442.81-Einheiten-Beweis);
+                    // Karenz = 5 Ticks ~= 5,3 s SIM-Zeit (skaliert korrekt mit Spielgeschwindigkeit).
+                    const uint FLOW_RAMP_TICKS = 5;
                     if (customTrafficLights.m_Timer >= phase.m_MaximumDuration)
                     {
                         preferChange = true;
                     }
-                    else if (customTrafficLights.m_Timer <= targetDuration)
+                    else if (customTrafficLights.m_Timer <= targetDuration
+                        || (!isDynPhaseActive && !isGreenWaveActive && customTrafficLights.m_Timer <= FLOW_RAMP_TICKS))
                     {
                         phase.m_LowFlowTimer = 0;
                     }
-                    else if (phase.m_LowFlowTimer < 3)
+                    // V442.76: The 3-tick low-flow grace period exists for the VANILLA model,
+                    // where targetDuration is recomputed from live flow every tick — 3 ticks
+                    // below the timer means "flow has genuinely dried up". Dort ist sie zugleich
+                    // die KALTSTART-RETTUNG: die Flow-Messkette startet bei Phasenbeginn leer
+                    // (3-Tick-Ring wurde waehrend Rot genullt) und braucht ~3 Ticks zum Fuellen.
+                    // In DynPhase mode the target is FIXED for the whole window, so the grace
+                    // period measured nothing and just added a systematic ~+4s bias (4 Ticks
+                    // ≈ 1,07s each — V442.81 Einheiten-Fix; Zessons-Screenshot "51s / 46s" =
+                    // Grace + Ending/Changing-Ticks). DynPhase: change as soon as the timer
+                    // passes the target.
+                    else if (!isDynPhaseActive && phase.m_LowFlowTimer < 3)
                     {
                         phase.m_LowFlowTimer++;
                     }
@@ -120,6 +1047,41 @@ namespace C2VM.TrafficToolEssentials.Systems.TrafficLightSystems.Simulation
                 }
                 customPhaseDataBuffer[currentSignalIndex] = phase;
                 byte nextGroup = GetNextSignalGroup(trafficLights.m_CurrentSignalGroup, customPhaseDataBuffer, customTrafficLights, out var linked);
+
+                // V442.47: GW-Synchronwechsel — wenn Entity im GW-Sync an phaseBeforeSync steht
+                // und soeben fuer P1 freigegeben wurde (avoidPhase=0), SOFORT wechseln statt auf
+                // MaxDuration zu warten. Ohne dies entsteht P1-Eintritts-Versatz bei Offset-0-Gruppen:
+                // REF hat Timer >> MaxDuration (hat lange gewartet), Non-REFs die spaeter an
+                // phaseBeforeSync ankamen haben Timer < MaxDuration und warten noch bis zu
+                // (MaxDuration - MinDuration) TL-Ticks ≈ 25+ Sekunden. Das ist der "leichte Versatz"
+                // auf dem Dashboard den Zessons bei mehreren 0s-Kreuzungen beobachtet hat.
+                //
+                // Bedingung ist ENG:
+                // - isGreenWaveActive: nur GW-Kreuzungen betroffen (UseSyncedCycle && SyncGroupId > 0)
+                // - avoidPhase == 0: Entity wurde gerade freigegeben (nicht blockiert)
+                // - nextGroup != currentGroup: Entity steht nicht schon in der Ziel-Phase
+                // - nextGroup == syncPhase: NUR fuer den Wechsel IN die Sync-Phase (P1)
+                // - Timer >= MinDuration: Phase-Minimum respektiert (AllSameOffsetMinReady garantiert
+                //   dies fuer alle Offset-0-Entities wenn avoidPhase=0 gesetzt wird)
+                //
+                // Greift EXAKT im GO-Moment. Bei normalem Phasen-Durchlauf (Entity NICHT an
+                // phaseBeforeSync) ist nextGroup != syncPhase → kein Einfluss.
+                if (!preferChange && isGreenWaveActive
+                    && customTrafficLights.m_AvoidSignalGroup == 0
+                    && nextGroup != trafficLights.m_CurrentSignalGroup
+                    && customTrafficLights.m_Timer >= phase.m_MinimumDuration)
+                {
+                    // syncPhase identisch zu SyncGroupSystem.GetEffectiveSyncPhase:
+                    // m_SyncPhaseIndex ist 0-basiert, syncPhase 1-basiert.
+                    // Ungueltig (>= phaseCount) → Phase 1 (V426.83 Clamp-Semantik).
+                    byte spIdx = customTrafficLights.m_SyncPhaseIndex;
+                    byte syncPhase = (byte)(spIdx < customPhaseDataBuffer.Length ? spIdx + 1 : 1);
+                    if (nextGroup == syncPhase)
+                    {
+                        preferChange = true;
+                    }
+                }
+
                 if (preferChange && nextGroup != trafficLights.m_CurrentSignalGroup)
                 {
                     trafficLights.m_State = TrafficLightState.Ending;
@@ -193,8 +1155,15 @@ namespace C2VM.TrafficToolEssentials.Systems.TrafficLightSystems.Simulation
                 newDistance = math.lerp(laneFlow.m_Distance, laneFlow.m_Next.y, timeFactors);
                 newDuration = math.lerp(laneFlow.m_Duration, laneFlow.m_Next.x, timeFactors);
 
-                LaneFlowHistory laneFlowHistory = new LaneFlowHistory();
-                if (job.m_ExtraTypeHandle.m_LaneFlowHistory.TryGetComponent(subLaneEntity, out laneFlowHistory))
+                // V442.79: LaneFlowHistory is a pure runtime delta anchor (no longer
+                // serialized — see component comment). On miss (fresh lane, or first tick
+                // after load since old-save blocks are skipped by the engine) the anchor is
+                // created and the flow CONTRIBUTION below is skipped for this one tick —
+                // a delta against 0 would be arbitrary, not a measurement.
+                // (The V442.78 LFH-2 re-construction became obsolete with the schema field's
+                // removal: default(T) and new are identical now.)
+                bool hasHistory = job.m_ExtraTypeHandle.m_LaneFlowHistory.TryGetComponent(subLaneEntity, out LaneFlowHistory laneFlowHistory);
+                if (hasHistory)
                 {
                     oldDistance = laneFlowHistory.m_Distance;
                     oldDuration = laneFlowHistory.m_Duration;
@@ -216,7 +1185,7 @@ namespace C2VM.TrafficToolEssentials.Systems.TrafficLightSystems.Simulation
                 job.m_CommandBuffer.SetComponent(unfilteredChunkIndex, subLaneEntity, laneFlowHistory);
 
                 int group = trafficLights.m_CurrentSignalGroup - 1;
-                if (group < customPhaseDataBuffer.Length && diffFrame > 0)
+                if (hasHistory && group < customPhaseDataBuffer.Length && diffFrame > 0)
                 {
                     CustomPhaseData customPhaseData = customPhaseDataBuffer[group];
                     // V425.02: Nur Distance verwenden (Meter) — Duration (Sekunden) hat andere Einheit
@@ -311,7 +1280,9 @@ namespace C2VM.TrafficToolEssentials.Systems.TrafficLightSystems.Simulation
                     }
                     if (job.m_ExtraTypeHandle.m_PedestrianLane.TryGetComponent(subLaneEntity, out var pedestrianLane))
                     {
-                        if ((pedestrianLane.m_Flags & PedestrianLaneFlags.Crosswalk) != 0)
+                        // V442.52 GC-1: Entfernte Crosswalks (Unsafe) nicht als belegt zaehlen — Ghost-CWs
+                        // erhoehen sonst die Phasen-Prioritaet fuer unsichtbare Fussgaenger-Querungs-Lanes
+                        if ((pedestrianLane.m_Flags & PedestrianLaneFlags.Crosswalk) != 0 && (pedestrianLane.m_Flags & PedestrianLaneFlags.Unsafe) == 0)
                         {
                             customPhaseData.m_PedestrianLaneOccupied++;
                             if ((customPhaseData.m_Options & CustomPhaseData.Options.PrioritisePedestrian) != 0)
@@ -353,7 +1324,31 @@ namespace C2VM.TrafficToolEssentials.Systems.TrafficLightSystems.Simulation
             // When enabled, phases progress in strict order: 1→2→3→4→1
             // This is REQUIRED for Green Wave synchronization to work correctly!
             // Also respects AvoidSignalGroup to prevent entering sync phase too early.
-            if (customTrafficLights.m_UseSequentialPhases)
+            //
+            // V442.45: Bei aktivem GW-Sync mit avoidPhase IMMER Sequential erzwingen.
+            // Priority-Reihenfolge mit avoidPhase fuehrt zu Phasen-Oszillation (Deadlock-Klasse):
+            // Entity an phaseBeforeSync (P3), avoidPhase=P1: bestGroup=P1 (blockiert) ->
+            // secondBest=P2 -> Wechsel P3->P2 -> Timer=0. In P2: bestGroup=P1 (blockiert) ->
+            // secondBest=P3 -> Wechsel P2->P3 -> Timer=0. Endlose P2<->P3-Oszillation,
+            // Timer wird bei JEDEM Wechsel auf 0 gesetzt -> Safety Timeout feuert NIE
+            // -> PERMANENTER Deadlock. Sequential: Entity bleibt stehen, Timer akkumuliert,
+            // Safety Timeout greift. Sobald avoidPhase=0 (frei), gilt Priority wieder.
+            // V442.96: Aktive Selbstjustierung erzwingt SEQUENTIAL zur Laufzeit (das
+            // User-Flag m_UseSequentialPhases bleibt unangetastet — nach Deaktivierung
+            // gilt wieder die User-Wahl). Begruendung (Zessons-Testrunde [5], am Code
+            // belegt): Im Priority-Modus lebt nur die Top-Priority-Phase ihr Target —
+            // jede andere stirbt ~2 Ticks nach dem Minimum (LowPriorityTimer-Pfad),
+            // und das Zyklen-Fenster (phaseCount Starts = 1 Umlauf) verliert seine
+            // Semantik, wenn Phasen uebersprungen/wiederholt werden. "Dauern
+            // proportional verteilen" ist nur in fester Reihenfolge ehrlich.
+            // Gleiche Mechanik wie die GW-avoidPhase-Erzwingung darunter.
+            bool useSequential = customTrafficLights.m_UseSequentialPhases
+                || (customTrafficLights.m_DynamicPhaseMode > 0
+                    && !(customTrafficLights.m_UseSyncedCycle && customTrafficLights.m_SyncGroupId > 0))
+                || (customTrafficLights.m_AvoidSignalGroup > 0
+                    && customTrafficLights.m_UseSyncedCycle
+                    && customTrafficLights.m_SyncGroupId > 0);
+            if (useSequential)
             {
                 int phaseCount = customPhaseDataBuffer.Length;
                 // V426.86 (C-7): 0 statt 1 — bei 0 Phasen gibt es keine gültige Gruppe. 0 hält die
@@ -463,6 +1458,7 @@ namespace C2VM.TrafficToolEssentials.Systems.TrafficLightSystems.Simulation
             {
                 linked = true;
                 // Check avoid logic for linked group too
+                // V442.45: De facto toter Code — s. Kommentar am Haupt-avoidPhase-Block unten.
                 if (customTrafficLights.m_AvoidSignalGroup > 0 && linkedNextGroup == customTrafficLights.m_AvoidSignalGroup)
                 {
                     // V422.31: Stay at current group — but ONLY if currentGroup is valid!
@@ -488,8 +1484,12 @@ namespace C2VM.TrafficToolEssentials.Systems.TrafficLightSystems.Simulation
             }
             
             // === AVOID SIGNAL GROUP LOGIC ===
-            // If the normal logic wants to go to the avoided group, use second best instead
-            // If no second best, stay at current group
+            // V442.45: Dieser Block ist de facto TOTER CODE — m_AvoidSignalGroup wird
+            // ausschliesslich von SyncGroupSystem gesetzt (immer im GW-Kontext), und bei
+            // GW + avoidPhase > 0 erzwingt useSequential den Sequential Mode (s.o.).
+            // Bleibt als Sicherheitsnetz fuer hypothetische kuenftige avoidPhase-Nutzer.
+            // Historisch: secondBestGroup statt currentGroup verursachte den Priority-Mode-
+            // Deadlock (Phasen-Oszillation P2<->P3, Timer nie akkumuliert, V442.45 Fix 1).
             if (customTrafficLights.m_AvoidSignalGroup > 0 && nextGroup == customTrafficLights.m_AvoidSignalGroup)
             {
                 if (secondBestGroup > 0 && secondBestGroup != customTrafficLights.m_AvoidSignalGroup)

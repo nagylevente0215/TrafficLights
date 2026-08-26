@@ -203,6 +203,7 @@ interface IntersectionEntry {
   gw: boolean;  // V426.33: Green Wave membership
   gn?: string;  // V426.33: GW group name (only if gw=true)
   go?: number;  // V426.33: GW offset seconds (only if gw=true)
+  dp?: number;  // V442.75: DynPhase mode (1=Coarse, 2=Standard, 3=Precise; absent/0 = off)
 }
 
 // ========================================
@@ -490,6 +491,18 @@ const IconGreenWave16 = ({ color = GW_GREEN }: { color?: string }) => (
       strokeLinecap="round"
       fill="none"
     />
+  </svg>
+);
+
+// V442.75: DynPhase-Indikator "Adaptive Equalizer" — drei Balken verschiedener Höhe
+// (= Phasenlängen, dynamisch) + Bogen-Pfeil (= Regelkreis/Selbstjustierung)
+const IconDynPhase12 = ({ color = OPS_AMBER_LIGHT }: { color?: string }) => (
+  <svg width="12" height="12" viewBox="0 0 16 16" fill="none" xmlns="http://www.w3.org/2000/svg" style={{ flexShrink: 0, marginLeft: '4rem' }}>
+    <path d="M3 3.5 C3 1 13 1 13 3.5" stroke={color} strokeWidth="1.2" fill="none" strokeLinecap="round" opacity="0.5"/>
+    <path d="M11.5 2 L13 3.5 L11.5 4.8" stroke={color} strokeWidth="1" fill="none" strokeLinecap="round" strokeLinejoin="round" opacity="0.5"/>
+    <rect x="1.5" y="7.5" width="3" height="7" rx="0.4" fill={color} opacity="0.85"/>
+    <rect x="6.5" y="5" width="3" height="9.5" rx="0.4" fill={color}/>
+    <rect x="11.5" y="10" width="3" height="4.5" rx="0.4" fill={color} opacity="0.7"/>
   </svg>
 );
 
@@ -1249,6 +1262,7 @@ export default function IntersectionOverview({ t }: IntersectionOverviewProps) {
                       {(labelOverrides[entry.ei] !== undefined ? labelOverrides[entry.ei] : entry.il) || t('IO_NamePlaceholder', 'Name...')}
                     </NicknameText>
                   )}
+                  {entry.dp != null && entry.dp > 0 && <IconDynPhase12 />}
                 </NameTile>
               </ValueCell>
               <ValueCell $width={COL_IO.vph} $divider>{Math.round(entry.vph).toLocaleString()}</ValueCell>

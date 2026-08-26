@@ -1,8 +1,6 @@
-using System;
 using System.Collections.Generic;
 using System.Text;
 using C2VM.TrafficToolEssentials.Components;
-using Colossal.Logging;
 using Colossal.Serialization.Entities;
 using Game;
 using Game.Buildings;  // V400.74: TransportDepot, Building
@@ -56,7 +54,6 @@ namespace C2VM.TrafficToolEssentials.Systems.DepotZone;
 /// </summary>
 public partial class DepotZoneSystem : GameSystemBase
 {
-    private static ILog s_Log = LogManager.GetLogger(nameof(DepotZoneSystem));
 
     // V401.56: Use global debug setting from Mod.Settings
     private static bool IsDebugLogging => Mod.IsDebugLoggingEnabled;
@@ -192,7 +189,7 @@ public partial class DepotZoneSystem : GameSystemBase
         m_ParkedTrainLookup = GetComponentLookup<ParkedTrain>(true);
         m_PublicTransportLookup = GetComponentLookup<Game.Vehicles.PublicTransport>(true);  // V401.52b
 
-        Mod.LogInfo("[DepotZoneSystem] V401.52: System created with zone-depot cache + activity tracking");
+        Mod.LogDebug("[DepotZoneSystem] V401.52: System created with zone-depot cache + activity tracking"); // V442.41: DEBUG (Boot-Spur)
     }
 
     protected override void OnUpdate()
@@ -271,7 +268,7 @@ public partial class DepotZoneSystem : GameSystemBase
     {
         base.OnGameLoadingComplete(purpose, mode);
 
-        Mod.LogInfo($"[DepotZoneSystem] V400.87: OnGameLoadingComplete (Purpose={purpose}, Mode={mode})");
+        Mod.LogDebug($"[DepotZoneSystem] V400.87: OnGameLoadingComplete (Purpose={purpose}, Mode={mode})"); // V442.41: DEBUG (Load-Spur)
 
         m_HasRecoveredAfterLoad = false;
         RecoverAfterLoad();
@@ -463,8 +460,9 @@ public partial class DepotZoneSystem : GameSystemBase
                     // V401.26: Check if depot is already assigned to another zone
                     if (assignedDepots.Contains(depots[d]))
                     {
-                        // Depot already in another zone - skip with warning
-                        Mod.LogWarn($"[DepotZoneSystem] V401.26: Depot {depots[d].Index} already assigned to another zone, skipping for zone {zoneData.m_ZoneId} (overlapping zones?)");
+                        // Depot already in another zone - skip. V442.41: Detail je Depot = DEBUG (Summe unten bleibt WARN;
+                        // der Rebuild laeuft alle ~1-2 s per Force-Refresh, pro-Depot-WARN waere Dauerspam)
+                        Mod.LogDebug($"[DepotZoneSystem] V401.26: Depot {depots[d].Index} already assigned to another zone, skipping for zone {zoneData.m_ZoneId} (overlapping zones?)");
                         overlapCount++;
                         continue;
                     }
@@ -484,7 +482,7 @@ public partial class DepotZoneSystem : GameSystemBase
 
         if (overlapCount > 0)
         {
-            Mod.LogWarn($"[DepotZoneSystem] V401.26: {overlapCount} depot(s) skipped due to zone overlap!");
+            Mod.LogWarn($"[DepotZoneSystem] V401.26: {overlapCount} depot(s) skipped due to zone overlap!"); // V442.41: gleichlautend => der Wiederholungs-Filter in Mod.LogWarn fasst Rebuild-Wiederholungen zusammen
         }
 
         if (Mod.IsDebugLoggingEnabled) Mod.LogDebug($"[DepotZoneSystem] Cache rebuilt ({zones.Length} zones, {depots.Length} depots, {totalMappings} mappings)"); // V426.115
@@ -512,13 +510,13 @@ public partial class DepotZoneSystem : GameSystemBase
     {
         if (points == null || points.Count < 3)
         {
-            Mod.LogInfo("[DepotZoneSystem] CreateZone failed: Need at least 3 points");
+            Mod.LogDebug("[DepotZoneSystem] CreateZone failed: Need at least 3 points"); // V442.41: DEBUG (Eingabe-Validierung, kein Anomaliefall)
             return Entity.Null;
         }
 
         if (points.Count > 20)
         {
-            Mod.LogInfo("[DepotZoneSystem] CreateZone: Truncating to 20 points");
+            Mod.LogWarn("[DepotZoneSystem] CreateZone: Truncating to 20 points"); // V442.41: WARN (User-Daten werden gekappt = WARN)
             points = points.GetRange(0, 20);
         }
 
@@ -1650,7 +1648,7 @@ public partial class DepotZoneSystem : GameSystemBase
         RecoverNextZoneId();
         CleanupOrphanedAssignments(); // V426.108 (STALE-ZONE-1)
 
-        Mod.LogInfo("[DepotZoneSystem] V400.87: Recovery complete");
+        Mod.LogDebug("[DepotZoneSystem] V400.87: Recovery complete"); // V442.41: DEBUG (Recovery-Spur ohne Zahl)
     }
 
     // V426.108 (STALE-ZONE-1): Remove LineDepotZoneAssignments referencing deleted zones

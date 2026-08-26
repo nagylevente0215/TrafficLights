@@ -17,6 +17,7 @@ import Row from "@/components/main-panel/items/row";
 import Item from "./item";
 // ManualControlPanel removed - now only used internally by Green Wave sync
 import SubPanel from "./sub-panel";
+import DynamicPhaseSection from "./DynamicPhaseSection";
 import SyncSection from "./SyncSection";
 
 // === STATIC STYLES ONLY ===
@@ -459,9 +460,12 @@ export default function MainPanel(props: {
           {activeItem && <SubPanel data={activeItem} />}
           {!activeItem && currentItem && <SubPanel data={currentItem} statisticsOnly={true} />}
           <Divider />
-          <SyncSection 
-            onOpenPanel={props.onOpenGreenWave || (() => {})} 
-            isPanelOpen={props.isGreenWavePanelOpen || false} 
+          {/* V442.69: Dynamic Phase Section — self-adjusting phase durations */}
+          <DynamicPhaseSection isCustomPhaseMode={length > 0} />
+          <Divider />
+          <SyncSection
+            onOpenPanel={props.onOpenGreenWave || (() => {})}
+            isPanelOpen={props.isGreenWavePanelOpen || false}
           />
         </Scrollable>
       </RightPanelContainer>

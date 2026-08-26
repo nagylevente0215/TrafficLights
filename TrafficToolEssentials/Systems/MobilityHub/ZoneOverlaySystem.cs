@@ -70,7 +70,7 @@ public partial class ZoneOverlaySystem : GameSystemBase
         // So gibt es keinen ClearLineMesh() Spam der den blauen Kreis löscht!
         Enabled = false;
 
-        Mod.LogInfo("[ZoneOverlaySystem] V372: Created (starts disabled - no RenderSystem conflict)");
+        Mod.LogDebug("[ZoneOverlaySystem] V372: Created (starts disabled - no RenderSystem conflict)"); // V442.41: DEBUG (Boot-Spur)
     }
 
     /// <summary>
@@ -274,7 +274,7 @@ public partial class ZoneOverlaySystem : GameSystemBase
         m_HoveredZone = Entity.Null;
         Enabled = false;
 
-        Mod.LogInfo($"[ZoneOverlay] V418.88: State reset for savegame load (Purpose={purpose}, Mode={mode})");
+        Mod.LogDebug($"[ZoneOverlay] V418.88: State reset for savegame load (Purpose={purpose}, Mode={mode})"); // V442.41: DEBUG (Load-Spur)
     }
 
     protected override void OnDestroy()

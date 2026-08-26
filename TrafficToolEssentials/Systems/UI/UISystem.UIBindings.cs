@@ -52,6 +52,11 @@ public partial class UISystem : UISystemBase
     private float m_OccupiedLanesEMA = 0f;
     private const float UI_STATS_EMA_ALPHA = 0.3f;  // ~2 Sekunden bis 90% Konvergenz bei 4 Updates/Sek
 
+    // V442.77: DynPhase-Kalibrierungs-Log — loggt die Kernzahlen der selektierten Kreuzung
+    // genau EINMAL pro Berechnungsrunde (Rundenwechsel-Erkennung), nur bei aktivem Debug-Logging.
+    private Entity m_DynPhaseLogEntity = Entity.Null;
+    private byte m_DynPhaseLogRound = 0;
+
     /// <summary>
     /// V421.02: Reset all UIBindings caches for savegame hot reload.
     /// Called from OnGameLoadingComplete to prevent stale data from previous savegame.
@@ -69,6 +74,10 @@ public partial class UISystem : UISystemBase
         m_StatsEmaEntity = Entity.Null;
         m_WaitingVehiclesEMA = 0f;
         m_OccupiedLanesEMA = 0f;
+
+        // V442.77: DynPhase-Log-State — Entity-Referenz nach Load ungültig
+        m_DynPhaseLogEntity = Entity.Null;
+        m_DynPhaseLogRound = 0;
 
         Mod.LogDebug("[UIBindings] V421.02: Caches reset for savegame hot reload");
     }
@@ -155,6 +164,10 @@ public partial class UISystem : UISystemBase
         // V422.28: CallMoveIntersectionUp/Down + CallSetIntersectionOffset entfernt (kein Frontend-Caller)
         AddBinding(new CallBinding<string, string>("C2VM.TLE", "CallRemoveIntersectionFromGroup", CallRemoveIntersectionFromGroup));
         
+        // V442.69: Dynamic Phase Durations
+        AddBinding(new CallBinding<string, string>("C2VM.TLE", "CallSetDynamicPhaseMode", CallSetDynamicPhaseMode));
+        AddBinding(new CallBinding<string, string>("C2VM.TLE", "CallResetDynPhaseLearning", CallResetDynPhaseLearning)); // V442.96
+
         // Dashboard live updates
         AddBinding(new TriggerBinding<bool>("C2VM.TLE", "SetDashboardActive", (active) => { m_GreenWaveDashboardActive = active; }));
 
@@ -269,23 +282,39 @@ public partial class UISystem : UISystemBase
             // Safety: only proceed if entity has CustomTrafficLights
             if (EntityManager.TryGetComponent(m_SelectedEntity, out CustomTrafficLights ctl))
             {
-                // Get total cycle duration from phases
+                // Get total cycle duration + phase count from phases.
+                // V442.93: ONE buffer lookup instead of two back-to-back identical
+                // TryGetBuffer calls (same entity, same buffer — the second was a
+                // leftover duplicate).
                 uint totalCycleDuration = 0;
+                int phaseCount = 0;
                 if (EntityManager.TryGetBuffer(m_SelectedEntity, true, out DynamicBuffer<CustomPhaseData> phaseBuffer))
                 {
+                    phaseCount = phaseBuffer.Length;
                     for (int i = 0; i < phaseBuffer.Length; i++)
                     {
                         totalCycleDuration += (uint)((phaseBuffer[i].m_MinimumDuration + phaseBuffer[i].m_MaximumDuration) / 2);
                     }
                 }
                 
-                // Build phase info for dropdown
-                int phaseCount = 0;
-                if (EntityManager.TryGetBuffer(m_SelectedEntity, true, out DynamicBuffer<CustomPhaseData> phaseBufferForCount))
+                // V443.1 [2]: decode the sim-written chip log (CustomTrafficLights
+                // .m_DynPhaseChipLog — one packed uint per chip, see field comment).
+                // Delivered inside syncSettings, which exists in BOTH the Main and the
+                // CustomPhase panel state — the old frontend-state history lost every
+                // round that finished outside the Main state. r=round, i=phase index
+                // (0xFF = quiet-round marker), d=applied delta in whole seconds.
+                var dynPhaseChips = new object[ctl.m_DynPhaseChipLog.Length];
+                for (int ci = 0; ci < ctl.m_DynPhaseChipLog.Length; ci++)
                 {
-                    phaseCount = phaseBufferForCount.Length;
+                    uint chipEntry = ctl.m_DynPhaseChipLog[ci];
+                    dynPhaseChips[ci] = new
+                    {
+                        r = (int)((chipEntry >> 16) & 0xFF),
+                        i = (int)((chipEntry >> 8) & 0xFF),
+                        d = (int)(sbyte)(chipEntry & 0xFF)
+                    };
                 }
-                
+
                 syncSettings = new
                 {
                     syncGroupId = ctl.m_SyncGroupId,
@@ -295,13 +324,36 @@ public partial class UISystem : UISystemBase
                     totalCycleDuration = totalCycleDuration,
                     phaseCount = phaseCount,
                     selectedEntityIndex = m_SelectedEntity.Index,  // Node ID for UI display
-                    useSequentialPhases = ctl.m_UseSequentialPhases
+                    useSequentialPhases = ctl.m_UseSequentialPhases,
+                    // V442.74: Dynamic Phase Durations — redesigned with progress indicator
+                    dynamicPhaseMode = (int)ctl.m_DynamicPhaseMode,
+                    dynPhaseRound = (int)ctl.m_DynPhaseRound,
+                    // V442.85: Cycle-window progress — phase starts observed in the
+                    // current window; the frontend renders "Zyklus X/Y" + a live window
+                    // progress bar from these plus phaseCount (needed = phaseCount x
+                    // cycles). Cycle count comes from the shared formula source
+                    // CustomStateMachine.DynPhaseCyclesPerWindow (trigger + UI identical).
+                    dynPhaseWindowChanges = (int)ctl.m_DynPhaseWindowChanges,
+                    dynPhaseCyclesPerWindow = TrafficLightSystems.Simulation.CustomStateMachine.DynPhaseCyclesPerWindow(
+                        ctl.m_DynamicPhaseMode, ctl.m_DynPhaseRound),
+                    // V443.7: mode-dependent calibration rounds — the frontend needs this
+                    // to show the correct "Calibration X/N" indicator per mode.
+                    dynPhaseCalibrationRounds = TrafficLightSystems.Simulation.CustomStateMachine.DynPhaseCalibrationRounds(
+                        ctl.m_DynamicPhaseMode),
+                    // V442.89: "No room" diagnostic — every phase clamped to its band in
+                    // the last calculation; the status card shows the LimitedHint line.
+                    dynPhaseAllClamped = ctl.m_DynPhaseAllClamped,
+                    // V443.1 [2]: backend chip history (decoded above)
+                    dynPhaseChips
                 };
                 
                 // Get all sync groups (with safety check)
                 if (m_SyncGroupSystem != null)
                 {
-                    // Ensure groups are loaded from file (fixes groups not showing after game load)
+                    // V442.85 Kommentar-Fix: Gruppen kommen NICHT aus einer Datei (das war
+                    // ein Alt-Stand) — EnsureGroupsLoaded rekonstruiert sie als Fallback aus
+                    // den im Save embedded Intersection-Daten (Schema 7), falls Initialize
+                    // noch nicht lief (fixes groups not showing right after game load).
                     m_SyncGroupSystem.EnsureGroupsLoaded();
                     
                     // V199.3: Use try-finally to ALWAYS dispose NativeArray
@@ -702,6 +754,45 @@ public partial class UISystem : UISystemBase
                     }
                 }
 
+                // V442.77: DynPhase-Kalibrierungs-Log (Zessons [3]) — die Kernzahlen der
+                // selektierten Kreuzung genau EINMAL pro Berechnungsrunde ins Log, sobald
+                // Debug-Logging in den Options aktiv ist. Rundenwechsel-Erkennung über
+                // (Entity, Round); StringBuilder-Alloc nur im Log-Fall (GC-harmlos, selten).
+                // Einheiten: tgt/d in Sekunden, flow = Meter Fahrleistung pro Gruen-Tick,
+                // dem = mittlere gewichtete Warteschlangen-Belegung des Fensters.
+                // V442.84 (Pre-Flight-Fund): Round FRISCH vom Entity lesen (V421.00-Muster) —
+                // der UI-Cache m_CustomTrafficLights wird nur bei Selektion/Setter-Bindings
+                // aktualisiert, NIE von der Simulation; mit Cache-Round feuerte der Log genau
+                // einmal pro Selektion statt einmal pro Berechnungsrunde.
+                if (Mod.IsDebugLoggingEnabled && hasPhaseBuffer
+                    && EntityManager.TryGetComponent<CustomTrafficLights>(m_SelectedEntity, out var dynLogCtl)
+                    && dynLogCtl.m_DynamicPhaseMode > 0
+                    && (m_SelectedEntity != m_DynPhaseLogEntity
+                        || dynLogCtl.m_DynPhaseRound != m_DynPhaseLogRound))
+                {
+                    // V442.96: "(sel)"-Marker — der Dedup-Zustand ist EIN (Entity, Round)-Paar;
+                    // ein Selektions-Wechsel zurueck auf eine Kreuzung loggt deren letzte Runde
+                    // ERNEUT (bitgleiche Zahlen). Ohne Marker las sich das in der Testrunden-
+                    // Auswertung wie eine doppelt gelaufene Berechnung.
+                    bool dynLogBySelection = m_SelectedEntity != m_DynPhaseLogEntity;
+                    m_DynPhaseLogEntity = m_SelectedEntity;
+                    m_DynPhaseLogRound = dynLogCtl.m_DynPhaseRound;
+                    var dynSb = new System.Text.StringBuilder(256);
+                    // V443.11: calibRounds + cycles im Log — damit die Testrunde verifizieren
+                    // kann, ob die modus-abhaengige Kalibrierung (V443.7) korrekt greift.
+                    int logCalibRounds = TrafficLightSystems.Simulation.CustomStateMachine.DynPhaseCalibrationRounds(dynLogCtl.m_DynamicPhaseMode);
+                    int logCycles = TrafficLightSystems.Simulation.CustomStateMachine.DynPhaseCyclesPerWindow(dynLogCtl.m_DynamicPhaseMode, dynLogCtl.m_DynPhaseRound);
+                    dynSb.Append($"[DynPhase] E{m_SelectedEntity.Index} mode={dynLogCtl.m_DynamicPhaseMode} round={dynLogCtl.m_DynPhaseRound} calib={logCalibRounds} cyc={logCycles}{(dynLogBySelection ? " (sel)" : "")}");
+                    for (int i = 0; i < phaseStatsBuffer.Length; i++)
+                    {
+                        var p = phaseStatsBuffer[i];
+                        // V443.12: (q=…) qv=… entfernt (V443.0 DIAG-Rueckbau, Kalibrierung
+                        // abgeschlossen — Queue-Felder bleiben im Struct fuer kuenftige Diagnose).
+                        dynSb.Append($" | P{i + 1}: tgt={p.m_TargetDuration:F1} d={p.m_LastCalcDelta:+0.0;-0.0} flow={p.m_LastFlowRate:F1} dem={p.m_LastAvgDemand:F1}");
+                    }
+                    Mod.LogDebug(dynSb.ToString());
+                }
+
                 // V420.19: Collect ALL phases for editor tab (reuse buffer from above)
                 UITypes.ItemCustomPhase[] customPhasesArray = null;
                 if (hasPhaseBuffer)
@@ -729,6 +820,9 @@ public partial class UISystem : UISystemBase
                             bicycleLaneOccupied = phase.m_BicycleLaneOccupied,
                             weightedWaiting = phase.m_WeightedWaiting,
                             targetDuration = phase.m_TargetDuration,
+                            targetDelta = phase.m_LastCalcDelta, // V442.76: DynPhase trend
+                            dynFlowRate = phase.m_LastFlowRate,   // V442.77: calibration diagnostics
+                            dynAvgDemand = phase.m_LastAvgDemand, // V442.77
                             priority = phase.m_Priority,
                             minimumDuration = phase.m_MinimumDuration,
                             maximumDuration = phase.m_MaximumDuration,
@@ -854,12 +948,20 @@ public partial class UISystem : UISystemBase
             {
                 menu.items.Add(new UITypes.ItemButton{label = "CustomPhaseEditor", key = "state", value = $"{(int)MainPanelState.CustomPhase}", engineEventName = "C2VM.TLE.CallSetMainPanelState"});
             }
-            // Green Wave Button - always visible, but disabled if CustomPhase not active
+            // Green Wave Button - always visible, but disabled if CustomPhase not active.
+            // V442.92 HARD EXCLUSIVITY: also disabled while self-adjusting phases
+            // actively work (mode > 0 and not already in a group — a legacy hybrid
+            // keeps access so the group can still be left, no deadlock). Fresh entity
+            // read: the sim-side healing writes the entity, never the UI cache. This
+            // value gates EVERY GW button instance (traffic-panel + legacy content.tsx).
             bool isCustomPhaseActive = m_CustomTrafficLights.GetPatternOnly() == CustomTrafficLights.Patterns.CustomPhase;
+            bool gwBlockedByDynPhase = EntityManager.TryGetComponent<CustomTrafficLights>(m_SelectedEntity, out var gwGateCtl)
+                && gwGateCtl.m_DynamicPhaseMode > 0
+                && !(gwGateCtl.m_UseSyncedCycle && gwGateCtl.m_SyncGroupId > 0);
             menu.items.Add(new UITypes.ItemButton{
-                label = "GreenWaveButton", 
-                key = "greenwave", 
-                value = isCustomPhaseActive ? "open" : "disabled", 
+                label = "GreenWaveButton",
+                key = "greenwave",
+                value = isCustomPhaseActive && !gwBlockedByDynPhase ? "open" : "disabled",
                 engineEventName = "C2VM.TLE.CallOpenGreenWave"
             });
             
@@ -937,6 +1039,9 @@ public partial class UISystem : UISystemBase
                     bicycleLaneOccupied = customPhaseDataBuffer[i].m_BicycleLaneOccupied,
                     weightedWaiting = customPhaseDataBuffer[i].m_WeightedWaiting,
                     targetDuration = customPhaseDataBuffer[i].m_TargetDuration,
+                    targetDelta = customPhaseDataBuffer[i].m_LastCalcDelta, // V442.76: DynPhase trend
+                    dynFlowRate = customPhaseDataBuffer[i].m_LastFlowRate,   // V442.77: calibration diagnostics
+                    dynAvgDemand = customPhaseDataBuffer[i].m_LastAvgDemand, // V442.77
                     priority = customPhaseDataBuffer[i].m_Priority,
                     minimumDuration = customPhaseDataBuffer[i].m_MinimumDuration,
                     maximumDuration = customPhaseDataBuffer[i].m_MaximumDuration,
@@ -1062,6 +1167,13 @@ public partial class UISystem : UISystemBase
 
     protected string CallMainPanelUpdatePattern(string input)
     {
+        // V442.94: Exists-Guard (bulldoze race) — the CustomPhase branch below calls
+        // AddComponent on the selected entity, which throws when it was destroyed.
+        if (!HasValidSelectedEntity())
+        {
+            return "";
+        }
+
         UITypes.ItemRadio pattern = JsonConvert.DeserializeObject<UITypes.ItemRadio>(input);
 
         // V420.19C: Reset editing index when leaving CustomPhase pattern
@@ -1204,11 +1316,152 @@ public partial class UISystem : UISystemBase
             m_SyncGroupSystem.UpdateGroupBaseCycle(groupId); // BaseCycle-Anzeige aktualisieren
             m_SyncGroupSystem.ForceGroupResync(groupId);     // gruppenweiter BARRIER-Neustart
         }
+
+        // V442.79: DynPhase-Messfenster nach Struktur-Edit neu starten (Zessons [2]).
+        // Das laufende Fenster wuerde alte und neue Kreuzungs-Topologie fuer eine
+        // Berechnungsrunde mischen. Entity-DIREKT geschrieben (Muster
+        // CallSetDynamicPhaseMode) — UpdateEntity ist an dieser Stelle bereits gelaufen,
+        // eine reine Cache-Mutation ginge verloren. V442.86 Kommentar-Fix: Der Reset
+        // markiert das Fenster DIRTY (V442.85) — der naechste Calculate-Tick nullt
+        // Akkus + Zaehler und startet ein frisches Zyklen-Fenster; Round bleibt.
+        if (EntityManager.TryGetComponent<CustomTrafficLights>(m_SelectedEntity, out var dynCtl))
+        {
+            // V442.96: Ein Struktur-Edit invalidiert den Learned-State IMMER — auch bei
+            // AUSGESCHALTETER Automatik (Fingerprint-Zweck: User deaktiviert, editiert
+            // Phasen, reaktiviert => die gelernten Targets passen nicht mehr zur neuen
+            // Struktur; der reine phaseCount-Vergleich finge Remove+Add-Kombinationen
+            // gleicher Endzahl nicht). Bei aktiver Automatik ist das folgenlos: der
+            // naechste Deaktivierungs-Restore stempelt den Fingerprint frisch.
+            bool ctlChanged = dynCtl.m_DynPhaseLearnedPhaseCount != 0;
+            dynCtl.m_DynPhaseLearnedPhaseCount = 0;
+            m_CustomTrafficLights.m_DynPhaseLearnedPhaseCount = 0; // Cache konsistent halten
+            // V443.0 DIAG: Invalidierung sichtbar machen — Testpunkte pruefen "KEIN Resume
+            // nach Struktur-Edit"; ohne diese Zeile waere nur die ABWESENHEIT des
+            // Resume-Logs der Beleg (kein Beweis).
+            if (ctlChanged && Mod.IsDebugLoggingEnabled)
+                Mod.LogDebug($"[DynPhase] Entity={m_SelectedEntity.Index}: learned state invalidated (phase topology changed)");
+
+            if (dynCtl.m_DynamicPhaseMode > 0)
+            {
+                dynCtl.ResetDynPhaseWindow();
+                m_CustomTrafficLights.ResetDynPhaseWindow(); // Cache konsistent halten
+                ctlChanged = true;
+
+                // V442.90: added/pasted phases carry foreign user values — snapshot +
+                // neutralize them immediately (pause-safe; the dirty guard covers the
+                // same case sim-side as a fallback). No-op for existing phases.
+                if (EntityManager.TryGetBuffer(m_SelectedEntity, false, out DynamicBuffer<CustomPhaseData> topoBuffer))
+                {
+                    TrafficLightSystems.Simulation.CustomStateMachine.DynPhaseTakeoverPhases(topoBuffer);
+                }
+            }
+            if (ctlChanged)
+            {
+                EntityManager.SetComponentData(m_SelectedEntity, dynCtl);
+            }
+        }
+    }
+
+    /// <summary>
+    /// V442.98 (Zessons-Frage "sind Umbauten bedacht?"): A LANE-ASSIGNMENT edit
+    /// (edge/sublane group masks — which lanes are green in which phase) changes the
+    /// phase DEFINITION without changing the phase count: the learned targets then
+    /// describe an intersection that no longer exists, and a running measurement
+    /// window mixes old and new assignment. This is the DynPhase-only subset of
+    /// NotifyPhaseTopologyChanged: fingerprint always invalidated (also with the
+    /// mode off — the [7] criterion "Rahmenbedingungen geaendert"), window dirty
+    /// while active. Deliberately WITHOUT the GW part (UpdateGroupBaseCycle/
+    /// ForceGroupResync): mask edits do not change the cycle length, and mask edits
+    /// come in click SERIES — a group-wide resync per click would thrash (same
+    /// reasoning as the duration-slider exemption documented on
+    /// NotifyPhaseTopologyChanged). Idempotent per click, entity-direct + cache
+    /// (UpdateEntity has already run when this is called — Notify pattern).
+    /// V443.1 [3]: also called for phase PRIORITY-OPTION edits (Prioritise* keys in
+    /// CallUpdateCustomPhaseData) — since the options modulate the demand weights
+    /// (AccumulateDynPhaseDemand), a running window must not integrate two weight
+    /// regimes, and learned targets from the old regime must not resume. The reason
+    /// parameter only labels the debug log line.
+    /// </summary>
+    private void NotifyPhaseAssignmentChanged(string reason = "lane assignment changed")
+    {
+        if (EntityManager.TryGetComponent<CustomTrafficLights>(m_SelectedEntity, out var dynCtl))
+        {
+            bool ctlChanged = dynCtl.m_DynPhaseLearnedPhaseCount != 0;
+            dynCtl.m_DynPhaseLearnedPhaseCount = 0;
+            m_CustomTrafficLights.m_DynPhaseLearnedPhaseCount = 0; // Cache konsistent halten
+            // V443.0 DIAG: Invalidierung sichtbar machen (Testpunkt ix — Spur-Umbau
+            // darf kein Resume mehr erlauben; die Zeile ist der positive Beleg).
+            if (ctlChanged && Mod.IsDebugLoggingEnabled)
+                Mod.LogDebug($"[DynPhase] Entity={m_SelectedEntity.Index}: learned state invalidated ({reason})");
+            if (dynCtl.m_DynamicPhaseMode > 0)
+            {
+                dynCtl.ResetDynPhaseWindow();
+                m_CustomTrafficLights.ResetDynPhaseWindow(); // Cache konsistent halten
+                ctlChanged = true;
+            }
+            if (ctlChanged)
+            {
+                EntityManager.SetComponentData(m_SelectedEntity, dynCtl);
+            }
+        }
+    }
+
+    /// <summary>
+    /// V442.94: Bulldoze-race guard for UI call handlers that structurally mutate
+    /// the selected intersection. The panel can stay open (and clicks can fire) for
+    /// a binding cycle after the selected node was destroyed — AddBuffer/AddComponent
+    /// on a destroyed entity THROW. Main-thread only, so within one handler there is
+    /// no TOCTOU: a single check at the top covers the whole call.
+    /// </summary>
+    private bool HasValidSelectedEntity()
+    {
+        return m_SelectedEntity != Entity.Null && EntityManager.Exists(m_SelectedEntity);
+    }
+
+    /// <summary>
+    /// V442.94 (ECS-Konformitaet, verallgemeinert den V442.93-Paste-Fix): ensures the
+    /// three custom-phase buffers exist, THEN acquires all handles. AddBuffer is a
+    /// STRUCTURAL CHANGE and invalidates every previously acquired DynamicBuffer
+    /// handle — CallRemoveCustomPhase/CallDeletePhases operated on stale handles
+    /// whenever a mask buffer was missing on the target (editor:
+    /// InvalidOperationException; shipped build without safety checks: silent
+    /// foreign-memory access). GetBuffer performs no structural change, so the
+    /// three handles acquired at the end stay valid side by side; buffer GROWTH
+    /// inside the caller does not invalidate sibling handles.
+    /// Returns false when no valid entity is selected (Entity.Null or destroyed).
+    /// </summary>
+    private bool TryGetPhaseEditBuffers(out DynamicBuffer<CustomPhaseData> phases,
+        out DynamicBuffer<EdgeGroupMask> edgeMasks, out DynamicBuffer<SubLaneGroupMask> subLaneMasks)
+    {
+        phases = default;
+        edgeMasks = default;
+        subLaneMasks = default;
+        if (!HasValidSelectedEntity())
+        {
+            return false;
+        }
+        if (!EntityManager.HasBuffer<CustomPhaseData>(m_SelectedEntity))
+        {
+            EntityManager.AddBuffer<CustomPhaseData>(m_SelectedEntity);
+        }
+        if (!EntityManager.HasBuffer<EdgeGroupMask>(m_SelectedEntity))
+        {
+            EntityManager.AddBuffer<EdgeGroupMask>(m_SelectedEntity);
+        }
+        if (!EntityManager.HasBuffer<SubLaneGroupMask>(m_SelectedEntity))
+        {
+            EntityManager.AddBuffer<SubLaneGroupMask>(m_SelectedEntity);
+        }
+        phases = EntityManager.GetBuffer<CustomPhaseData>(m_SelectedEntity);
+        edgeMasks = EntityManager.GetBuffer<EdgeGroupMask>(m_SelectedEntity);
+        subLaneMasks = EntityManager.GetBuffer<SubLaneGroupMask>(m_SelectedEntity);
+        return true;
     }
 
     protected string CallAddCustomPhase(string input)
     {
-        if (!m_SelectedEntity.Equals(Entity.Null))
+        // V442.94: Exists-Guard (bulldoze race) — AddBuffer on a destroyed entity throws.
+        if (HasValidSelectedEntity())
         {
             DynamicBuffer<CustomPhaseData> customPhaseDataBuffer;
             if (!EntityManager.TryGetBuffer(m_SelectedEntity, false, out customPhaseDataBuffer))
@@ -1237,14 +1490,12 @@ public partial class UISystem : UISystemBase
     {
         var definition = new { index = 0 };
         var value = JsonConvert.DeserializeAnonymousType(input, definition);
-        if (!m_SelectedEntity.Equals(Entity.Null))
+        // V442.94: TryGetPhaseEditBuffers = Exists-Guard + ensure-all-then-acquire.
+        // The old form acquired the CPD buffer FIRST and AddBuffer'd missing mask
+        // buffers AFTERWARDS — a structural change that invalidated the CPD handle
+        // (and the edge handle before its SwapBit) on targets missing a mask buffer.
+        if (TryGetPhaseEditBuffers(out var customPhaseDataBuffer, out var edgeGroupMaskBuffer, out var subLaneGroupMaskBuffer))
         {
-            DynamicBuffer<CustomPhaseData> customPhaseDataBuffer;
-            if (!EntityManager.TryGetBuffer(m_SelectedEntity, false, out customPhaseDataBuffer))
-            {
-                customPhaseDataBuffer = EntityManager.AddBuffer<CustomPhaseData>(m_SelectedEntity);
-            }
-
             // V420.19C: Bounds check to prevent IndexOutOfRange
             if (value.index < 0 || value.index >= customPhaseDataBuffer.Length)
             {
@@ -1253,16 +1504,6 @@ public partial class UISystem : UISystemBase
 
             customPhaseDataBuffer.RemoveAt(value.index);
 
-            DynamicBuffer<EdgeGroupMask> edgeGroupMaskBuffer;
-            DynamicBuffer<SubLaneGroupMask> subLaneGroupMaskBuffer;
-            if (!EntityManager.TryGetBuffer(m_SelectedEntity, false, out edgeGroupMaskBuffer))
-            {
-                edgeGroupMaskBuffer = EntityManager.AddBuffer<EdgeGroupMask>(m_SelectedEntity);
-            }
-            if (!EntityManager.TryGetBuffer(m_SelectedEntity, false, out subLaneGroupMaskBuffer))
-            {
-                subLaneGroupMaskBuffer = EntityManager.AddBuffer<SubLaneGroupMask>(m_SelectedEntity);
-            }
             for (int i = value.index; i < 16; i++)
             {
                 CustomPhaseUtils.SwapBit(subLaneGroupMaskBuffer, i, i + 1);
@@ -1295,14 +1536,11 @@ public partial class UISystem : UISystemBase
     {
         var definition = new { index1 = 0, index2 = 0 };
         var value = JsonConvert.DeserializeAnonymousType(input, definition);
-        if (!m_SelectedEntity.Equals(Entity.Null))
+        // V442.94: TryGetPhaseEditBuffers = Exists-Guard + ensure-all-then-acquire
+        // (AddBuffer on a destroyed entity throws; interleaved AddBuffer calls
+        // invalidated sibling handles — see helper doc).
+        if (TryGetPhaseEditBuffers(out var customPhaseDataBuffer, out var edgeGroupMaskBuffer, out var subLaneGroupMaskBuffer))
         {
-            DynamicBuffer<CustomPhaseData> customPhaseDataBuffer;
-            if (!EntityManager.TryGetBuffer(m_SelectedEntity, false, out customPhaseDataBuffer))
-            {
-                customPhaseDataBuffer = EntityManager.AddBuffer<CustomPhaseData>(m_SelectedEntity);
-            }
-
             // V420.19C: Bounds check to prevent IndexOutOfRange
             if (value.index1 < 0 || value.index2 < 0 ||
                 value.index1 >= customPhaseDataBuffer.Length ||
@@ -1313,18 +1551,7 @@ public partial class UISystem : UISystemBase
 
             (customPhaseDataBuffer[value.index2], customPhaseDataBuffer[value.index1]) = (customPhaseDataBuffer[value.index1], customPhaseDataBuffer[value.index2]);
 
-            DynamicBuffer<EdgeGroupMask> edgeGroupMaskBuffer;
-            if (!EntityManager.TryGetBuffer(m_SelectedEntity, false, out edgeGroupMaskBuffer))
-            {
-                edgeGroupMaskBuffer = EntityManager.AddBuffer<EdgeGroupMask>(m_SelectedEntity);
-            }
             CustomPhaseUtils.SwapBit(edgeGroupMaskBuffer, value.index1, value.index2);
-
-            DynamicBuffer<SubLaneGroupMask> subLaneGroupMaskBuffer;
-            if (!EntityManager.TryGetBuffer(m_SelectedEntity, false, out subLaneGroupMaskBuffer))
-            {
-                subLaneGroupMaskBuffer = EntityManager.AddBuffer<SubLaneGroupMask>(m_SelectedEntity);
-            }
             CustomPhaseUtils.SwapBit(subLaneGroupMaskBuffer, value.index1, value.index2);
 
             // V426.83 (Audit B-3): m_SyncPhaseIndex folgt dem Phasen-Inhalt beim Tausch —
@@ -1380,7 +1607,8 @@ public partial class UISystem : UISystemBase
 
     protected string CallUpdateEdgeGroupMask(string input)
     {
-        if (m_SelectedEntity.Equals(Entity.Null))
+        // V442.94: Exists-Guard (bulldoze race) — AddBuffer on a destroyed entity throws.
+        if (!HasValidSelectedEntity())
         {
             return "";
         }
@@ -1411,13 +1639,15 @@ public partial class UISystem : UISystemBase
 
         UpdateEdgeInfo(m_SelectedEntity);
         UpdateEntity();
+        NotifyPhaseAssignmentChanged(); // V442.98: Spur-Zuordnung = Phasen-Definition geaendert
 
         return "";
     }
 
     protected string CallUpdateSubLaneGroupMask(string input)
     {
-        if (m_SelectedEntity.Equals(Entity.Null))
+        // V442.94: Exists-Guard (bulldoze race) — AddBuffer on a destroyed entity throws.
+        if (!HasValidSelectedEntity())
         {
             return "";
         }
@@ -1448,6 +1678,7 @@ public partial class UISystem : UISystemBase
 
         UpdateEdgeInfo(m_SelectedEntity);
         UpdateEntity();
+        NotifyPhaseAssignmentChanged(); // V442.98: Spur-Zuordnung = Phasen-Definition geaendert
 
         return "";
     }
@@ -1455,7 +1686,9 @@ public partial class UISystem : UISystemBase
     protected string CallUpdateCustomPhaseData(string jsonString)
     {
         var input = JsonConvert.DeserializeObject<UITypes.UpdateCustomPhaseData>(jsonString);
-        if (!m_SelectedEntity.Equals(Entity.Null))
+        // V442.94: Exists-Guard (bulldoze race) — the AddBuffer fallback below throws
+        // on a destroyed entity.
+        if (HasValidSelectedEntity())
         {
             DynamicBuffer<CustomPhaseData> customPhaseDataBuffer;
             if (!EntityManager.TryGetBuffer(m_SelectedEntity, false, out customPhaseDataBuffer))
@@ -1468,7 +1701,24 @@ public partial class UISystem : UISystemBase
             {
                 return "";
             }
+
+            // V442.90 defense-in-depth (Zessons "entweder Slider ODER Automatik"):
+            // while the self-adjusting mode is active, Min/Max/Multiplier belong to
+            // the automation (takeover holds them at 8/90/1.0; the frontend locks
+            // the sliders). Reject writes here too, so no alternate UI path can
+            // desync the automation band from the locked sliders.
+            if ((input.key == "MinimumDuration" || input.key == "MaximumDuration" || input.key == "TargetDurationMultiplier")
+                && EntityManager.TryGetComponent<CustomTrafficLights>(m_SelectedEntity, out var dynGuardCtl)
+                && dynGuardCtl.m_DynamicPhaseMode > 0)
+            {
+                return "";
+            }
+
             var newValue = customPhaseDataBuffer[index];
+            // V443.1 [3]: priority options modulate the DynPhase demand weights
+            // (AccumulateDynPhaseDemand) — an EFFECTIVE option change must reset the
+            // measurement window + invalidate learned state (see notify at the end).
+            bool prioOptionChanged = false;
 
             if (input.key == "MinimumDuration")
             {
@@ -1507,6 +1757,7 @@ public partial class UISystem : UISystemBase
                 {
                     newValue.m_Options &= ~(CustomPhaseData.Options.PrioritiseTrack | CustomPhaseData.Options.PrioritisePublicCar | CustomPhaseData.Options.PrioritisePedestrian);
                     newValue.m_Options |= CustomPhaseData.Options.PrioritiseTrack;
+                    prioOptionChanged = true; // V443.1 [3]
                 }
             }
             else if (input.key == "PrioritisePublicCar")
@@ -1516,6 +1767,7 @@ public partial class UISystem : UISystemBase
                 {
                     newValue.m_Options &= ~(CustomPhaseData.Options.PrioritiseTrack | CustomPhaseData.Options.PrioritisePublicCar | CustomPhaseData.Options.PrioritisePedestrian);
                     newValue.m_Options |= CustomPhaseData.Options.PrioritisePublicCar;
+                    prioOptionChanged = true; // V443.1 [3]
                 }
             }
             else if (input.key == "PrioritisePedestrian")
@@ -1525,11 +1777,13 @@ public partial class UISystem : UISystemBase
                 {
                     newValue.m_Options &= ~(CustomPhaseData.Options.PrioritiseTrack | CustomPhaseData.Options.PrioritisePublicCar | CustomPhaseData.Options.PrioritisePedestrian);
                     newValue.m_Options |= CustomPhaseData.Options.PrioritisePedestrian;
+                    prioOptionChanged = true; // V443.1 [3]
                 }
             }
             else if (input.key == "PrioritiseBicycle")
             {
                 newValue.m_Options ^= CustomPhaseData.Options.PrioritiseBicycle;
+                prioOptionChanged = true; // V443.1 [3]: XOR always toggles
             }
             else if (input.key == "LinkedWithNextPhase")
             {
@@ -1544,6 +1798,13 @@ public partial class UISystem : UISystemBase
             m_MainPanelBinding.Update();
             UpdateEdgeInfo(m_SelectedEntity);
             UpdateEntity(addUpdated: false);
+            // V443.1 [3]: after UpdateEntity (notify pattern — entity-direct + cache).
+            // Only for an EFFECTIVE option change: clicking the already-active
+            // exclusive flag is a no-op and must not wipe the running window.
+            if (prioOptionChanged)
+            {
+                NotifyPhaseAssignmentChanged("phase priority option changed");
+            }
         }
         return "";
     }
@@ -1696,6 +1957,28 @@ public partial class UISystem : UISystemBase
             if (index < 0 || index >= phaseBuffer.Length) continue;
             
             var copied = new CopiedPhaseData { PhaseData = phaseBuffer[index], OriginalPhaseIndex = index };
+
+            // V442.90: the clipboard always carries the USER's values, never the
+            // automation state — a phase copied under active self-adjustment holds
+            // neutralized 8/90/1.0 plus the snapshot bit; pasting that verbatim onto
+            // a non-automated intersection would leak automation values (and a later
+            // restore there would revive foreign settings). Normalize the COPY only
+            // (source entity untouched); pasting onto an automated intersection
+            // re-runs the takeover via NotifyPhaseTopologyChanged anyway.
+            if ((copied.PhaseData.m_Options & CustomPhaseData.Options.HasDynPhaseSnapshot) != 0)
+            {
+                copied.PhaseData.m_MinimumDuration = copied.PhaseData.m_SavedMinimumDuration;
+                copied.PhaseData.m_MaximumDuration = copied.PhaseData.m_SavedMaximumDuration;
+                copied.PhaseData.m_TargetDurationMultiplier = copied.PhaseData.m_SavedTargetDurationMultiplier;
+                copied.PhaseData.m_Options &= ~CustomPhaseData.Options.HasDynPhaseSnapshot;
+            }
+            // V442.97 (Audit, Hygiene): Learned targets are INTERSECTION knowledge, not a
+            // phase setting — never into the clipboard. Outside the snapshot-if: a phase
+            // can carry a learned value WITHOUT the bit (deactivation clears the bit but
+            // keeps the learned target). Consuming it on the paste target is structurally
+            // impossible anyway (NotifyPhaseTopologyChanged zeroes the target fingerprint),
+            // so this is data hygiene, not a bug fix.
+            copied.PhaseData.m_LearnedTargetDuration = 0f;
             
             // Copy edge masks for this phase (bit index = phase index)
             if (edgeGroupMasks.IsCreated)
@@ -1737,19 +2020,13 @@ public partial class UISystem : UISystemBase
             return JsonConvert.SerializeObject(new { success = false, error = "Clipboard is empty" });
         }
         
-        if (!EntityManager.TryGetBuffer<CustomPhaseData>(m_SelectedEntity, false, out var phaseBuffer))
+        // V442.93/94 (ECS-Konformitaet): ensure-all-then-acquire via shared helper —
+        // AddBuffer ist ein STRUCTURAL CHANGE und invalidiert jeden zuvor geholten
+        // DynamicBuffer-Handle; der Helper deckt zusaetzlich den Bulldoze-Race
+        // (destroyed Entity => AddBuffer wirft).
+        if (!TryGetPhaseEditBuffers(out var phaseBuffer, out var targetEdgeMasks, out var targetSubLaneMasks))
         {
-            phaseBuffer = EntityManager.AddBuffer<CustomPhaseData>(m_SelectedEntity);
-        }
-        
-        // Get mask buffers
-        if (!EntityManager.TryGetBuffer<EdgeGroupMask>(m_SelectedEntity, false, out var targetEdgeMasks))
-        {
-            targetEdgeMasks = EntityManager.AddBuffer<EdgeGroupMask>(m_SelectedEntity);
-        }
-        if (!EntityManager.TryGetBuffer<SubLaneGroupMask>(m_SelectedEntity, false, out var targetSubLaneMasks))
-        {
-            targetSubLaneMasks = EntityManager.AddBuffer<SubLaneGroupMask>(m_SelectedEntity);
+            return JsonConvert.SerializeObject(new { success = false, error = "No intersection selected" });
         }
         
         int availableSlots = 16 - phaseBuffer.Length;
@@ -1863,21 +2140,22 @@ public partial class UISystem : UISystemBase
             return JsonConvert.SerializeObject(new { success = false, error = "No phases selected" });
         }
         
-        if (!EntityManager.TryGetBuffer<CustomPhaseData>(m_SelectedEntity, false, out var phaseBuffer))
+        // V442.94: Fachlichkeits-Guard VOR dem Helper — deleting needs existing phase
+        // data; without this the helper would create an empty CPD buffer just to
+        // delete nothing from it. HasBuffer on a destroyed entity returns false, so
+        // this also covers the bulldoze race for the error path.
+        if (!EntityManager.HasBuffer<CustomPhaseData>(m_SelectedEntity))
         {
             return JsonConvert.SerializeObject(new { success = false, error = "No phase data found" });
         }
-        
-        // Get mask buffers
-        if (!EntityManager.TryGetBuffer<EdgeGroupMask>(m_SelectedEntity, false, out var edgeGroupMaskBuffer))
+        // V442.94: TryGetPhaseEditBuffers = Exists-Guard + ensure-all-then-acquire.
+        // The old form AddBuffer'd missing mask buffers AFTER acquiring the phase
+        // buffer — the structural change invalidated it before RemoveAt/SwapBit.
+        if (!TryGetPhaseEditBuffers(out var phaseBuffer, out var edgeGroupMaskBuffer, out var subLaneGroupMaskBuffer))
         {
-            edgeGroupMaskBuffer = EntityManager.AddBuffer<EdgeGroupMask>(m_SelectedEntity);
+            return JsonConvert.SerializeObject(new { success = false, error = "No intersection selected" });
         }
-        if (!EntityManager.TryGetBuffer<SubLaneGroupMask>(m_SelectedEntity, false, out var subLaneGroupMaskBuffer))
-        {
-            subLaneGroupMaskBuffer = EntityManager.AddBuffer<SubLaneGroupMask>(m_SelectedEntity);
-        }
-        
+
         // Sort descending to delete from end first
         var sortedIndices = input.indices.OrderByDescending(i => i).ToArray();
         int deletedCount = 0;
@@ -1970,6 +2248,20 @@ public partial class UISystem : UISystemBase
 
             if (Mod.IsDebugLoggingEnabled) Mod.LogDebug($"[UpdateSyncSettings] BEFORE: Entity {m_SelectedEntity.Index} has SyncGroupId={ctl.m_SyncGroupId}"); // V426.115
 
+            // V442.92 HARD EXCLUSIVITY (Zessons "keine Kreuzung darf gleichzeitig GW
+            // betrieben und selbstjustierend sein"): joining a green wave group while
+            // self-adjusting phases are active is REJECTED — the mirror of the
+            // CallSetDynamicPhaseMode guard (which blocks activating the mode while in
+            // a group). Only the JOIN is blocked: leaving a group (useSyncedCycle false
+            // or groupId 0) must always work, so a legacy hybrid save can be dissolved
+            // from either side. The frontend greys the GW access out (GWButton), so
+            // this is the defense-in-depth net for legacy/alternate UI paths.
+            if (input.useSyncedCycle && input.syncGroupId > 0 && ctl.m_DynamicPhaseMode > 0)
+            {
+                if (Mod.IsDebugLoggingEnabled) Mod.LogDebug($"[UpdateSyncSettings] REJECTED: Entity {m_SelectedEntity.Index} has active dynamic phase mode {ctl.m_DynamicPhaseMode}");
+                return JsonConvert.SerializeObject(new { success = false, error = "Cannot join a green wave group while self-adjusting phases are active" });
+            }
+
             // Store old group ID for updating BaseCycle when intersection moves
             uint oldGroupId = ctl.m_SyncGroupId;
 
@@ -1989,10 +2281,15 @@ public partial class UISystem : UISystemBase
             {
                 ctl.SetUseSequentialPhases(true);  // Force sequential for Green Wave
             }
-            else
+            else if (ctl.m_DynamicPhaseMode == 0)
             {
                 ctl.SetUseSequentialPhases(input.useSequentialPhases);
             }
+            // V443.1 [1]: else — active self-adjusting phases freeze the stored user
+            // flag (CallSetPhaseMode rejects too). This non-join path is reachable
+            // while the mode is active (e.g. leaving a legacy hybrid group / offset
+            // edits) and carried whatever flag value the GW panel last knew — it must
+            // not overwrite the frozen user choice.
             
             // IMPORTANT: Copy group definition to intersection for savegame persistence
             if (input.syncGroupId > 0)
@@ -2035,10 +2332,14 @@ public partial class UISystem : UISystemBase
             }
 
             EntityManager.SetComponentData(m_SelectedEntity, ctl);
-            
+
             // CRITICAL FIX: Also update the class member to keep it in sync!
             // Without this, UpdateEntity() would overwrite with old data when switching intersections.
             m_CustomTrafficLights = ctl;
+
+            // V427.5 (F2): Flow-Rivers-Green-Wave-Overlay invalidieren — Sync-Aenderungen passieren auf
+            // NODE-Entities ohne Updated-Tag, das Edge-Gate des Overlays sieht sie sonst nicht (Pause!).
+            m_FlowRiversSystem?.Invalidate();
             
             // Update the group's BaseCycle duration when intersections change
             if (input.syncGroupId > 0 && input.useSyncedCycle)
@@ -2101,6 +2402,20 @@ public partial class UISystem : UISystemBase
                 return JsonConvert.SerializeObject(new { success = false, error = "Green Wave forces sequential mode" });
             }
 
+            // V443.1 [1] (Zessons): Active self-adjusting phases force sequential at
+            // runtime (GetNextSignalGroup) — the stored user flag is FROZEN while the
+            // mode is active: it silently decided what applies after deactivation, so
+            // a mid-automation toggle changed future behavior without visible effect.
+            // Mirror of the GW guard above; the frontend greys the tiles out and shows
+            // the DynPhaseForcesSequential banner (defense-in-depth for legacy paths).
+            if (ctl.m_DynamicPhaseMode > 0)
+            {
+                // V443.3: Debug-Sichtbarkeit fuer Legacy-/Alternativ-UI-Pfade — das
+                // Haupt-Frontend graut die Kacheln aus und ruft hier gar nicht erst an.
+                if (Mod.IsDebugLoggingEnabled) Mod.LogDebug($"[SetPhaseMode] REJECTED Entity={m_SelectedEntity.Index}: dynamic phase mode {ctl.m_DynamicPhaseMode} active (sequential forced)");
+                return JsonConvert.SerializeObject(new { success = false, error = "Self-adjusting phases force sequential mode" });
+            }
+
             ctl.SetUseSequentialPhases(input.useSequentialPhases);
             EntityManager.SetComponentData(m_SelectedEntity, ctl);
             m_CustomTrafficLights = ctl;
@@ -2114,6 +2429,152 @@ public partial class UISystem : UISystemBase
         catch (System.Exception ex)
         {
             if (Mod.IsDebugLoggingEnabled) Mod.LogDebug($"[SetPhaseMode] ERROR: {ex.Message}"); // V426.115
+            return JsonConvert.SerializeObject(new { success = false, error = ex.Message });
+        }
+    }
+
+    /// <summary>
+    /// V442.69: Sets the dynamic phase mode for the selected intersection.
+    /// Input: { mode: int } — 0=Off, 1=Coarse, 2=Standard, 3=Precise
+    /// Mutually exclusive with Green Wave — rejects if GW is active.
+    /// </summary>
+    protected string CallSetDynamicPhaseMode(string jsonString)
+    {
+        if (m_SelectedEntity == Entity.Null)
+        {
+            return JsonConvert.SerializeObject(new { success = false, error = "No intersection selected" });
+        }
+
+        try
+        {
+            var input = JsonConvert.DeserializeAnonymousType(jsonString, new { mode = 0 });
+
+            if (!EntityManager.TryGetComponent<CustomTrafficLights>(m_SelectedEntity, out var ctl))
+            {
+                return JsonConvert.SerializeObject(new { success = false, error = "No CustomTrafficLights component" });
+            }
+
+            // V442.69: Mutual exclusion — cannot enable dynamic phases while Green Wave is active
+            if (input.mode > 0 && ctl.m_UseSyncedCycle && ctl.m_SyncGroupId > 0)
+            {
+                return JsonConvert.SerializeObject(new { success = false, error = "Cannot use dynamic phases with Green Wave" });
+            }
+
+            byte mode = (byte)System.Math.Clamp(input.mode, 0, 3);
+            byte oldMode = ctl.m_DynamicPhaseMode; // V442.97: vor dem Setter sichern — steuert das Resume-Gate unten
+            ctl.SetDynamicPhaseMode(mode);
+
+            // V442.90 AUTOMATIC TAKEOVER (Zessons-Entscheid "entweder Slider ODER
+            // Automatik"): snapshot + neutralize (on) / restore (off) SYNCHRONOUSLY
+            // here — the sim-side dirty guard only runs on the next TL tick, which
+            // never comes while the game is paused; the (locked) sliders must show
+            // the automation values immediately, and a pause-deactivation must not
+            // let a later tick overwrite fresh user edits with the restore.
+            bool resumedLearned = false;
+            if (EntityManager.TryGetBuffer(m_SelectedEntity, false, out DynamicBuffer<CustomPhaseData> takeoverBuffer))
+            {
+                if (mode > 0)
+                {
+                    TrafficLightSystems.Simulation.CustomStateMachine.DynPhaseTakeoverPhases(takeoverBuffer);
+                    // V442.96: RE-activation resumes the learned targets and skips the
+                    // calibration rounds when the fingerprint still matches (Zessons
+                    // [2]/[7] — the off/on toggle previously restarted from 20s every
+                    // time). Structurally edited phases never resume (fingerprint
+                    // invalidated via NotifyPhaseTopologyChanged).
+                    // V442.97 (Audit-Fund): Resume ONLY on a real activation
+                    // (oldMode == 0). The fingerprint SURVIVES a successful resume —
+                    // after any earlier deactivate/reactivate it is still stamped, so a
+                    // plain mode change (1->2) while active would match again and roll
+                    // the further-learned LIVE targets back to the older learned state
+                    // (plus round back to 4). The mode is reaction tempo only — a mode
+                    // change must leave the live targets untouched.
+                    if (oldMode == 0)
+                    {
+                        resumedLearned = TrafficLightSystems.Simulation.CustomStateMachine.DynPhaseTryResumeLearned(ref ctl, takeoverBuffer);
+                    }
+                }
+                else
+                {
+                    TrafficLightSystems.Simulation.CustomStateMachine.DynPhaseRestorePhases(ref ctl, takeoverBuffer);
+                    ctl.m_DynPhaseNeedsReset = false; // restore already done — no fallback pass needed
+                }
+            }
+
+            EntityManager.SetComponentData(m_SelectedEntity, ctl);
+            m_CustomTrafficLights = ctl;
+
+            m_MainPanelBinding.Update();
+
+            // V443.0 DIAG: drei unterscheidbare Ausgänge für die Testauswertung —
+            // Resume, ehrliche Neu-Kalibrierung (Aktivierung ohne gültigen Learned-State)
+            // und Deaktivierung mit gestempeltem Fingerprint. Ein reiner Modus-Wechsel
+            // (oldMode>0 -> mode>0) trägt bewusst KEIN Suffix.
+            // V443.4: Deaktivierung vor abgeschlossener Kalibrierung captured NICHT
+            // (Capture-Gate in DynPhaseRestorePhases) — eigener Suffix, damit die
+            // Testauswertung "kein Capture" von "Capture" unterscheiden kann.
+            if (Mod.IsDebugLoggingEnabled)
+            {
+                // V443.11: der Modus-Wechsel-Fall (oldMode>0 && mode>0) zeigt jetzt
+                // "window kept" — damit die Testrunde V443.4 (Window-Keep) verifizieren
+                // kann, dass das Fenster NICHT gedirty wurde. Capture-Gate-Schwelle
+                // (round < calibRounds statt hartcodiert 3) mitloggen.
+                int calibThreshold = TrafficLightSystems.Simulation.CustomStateMachine.DynPhaseCalibrationRounds(mode);
+                string dynModeSuffix = resumedLearned ? ", resumed learned targets (calibration skipped)"
+                    : (mode > 0 && oldMode == 0) ? ", fresh calibration (no valid learned state)"
+                    : (mode == 0 && ctl.m_DynPhaseRound < calibThreshold) ? $", learned NOT captured (calibration incomplete, round={ctl.m_DynPhaseRound}, threshold={calibThreshold})"
+                    : (mode == 0) ? $", learned captured (fingerprint={ctl.m_DynPhaseLearnedPhaseCount})"
+                    : $", window kept (mode change {oldMode}->{mode})";
+                Mod.LogDebug($"[SetDynamicPhaseMode] Entity={m_SelectedEntity.Index}, Mode={mode}{dynModeSuffix}");
+            }
+
+            return JsonConvert.SerializeObject(new { success = true });
+        }
+        catch (System.Exception ex)
+        {
+            if (Mod.IsDebugLoggingEnabled) Mod.LogDebug($"[SetDynamicPhaseMode] ERROR: {ex.Message}");
+            return JsonConvert.SerializeObject(new { success = false, error = ex.Message });
+        }
+    }
+
+    /// <summary>
+    /// V442.96: "Start a fresh measurement" (UI reset button in the self-adjusting
+    /// status card, Zessons [7]) — wipes the learned targets + fingerprint and, while
+    /// the mode is active, restarts the calibration from the neutral baseline. Formula
+    /// source: CustomStateMachine.DynPhaseRestartLearning. Pause-safe (synchronous,
+    /// entity-direct, same pattern as CallSetDynamicPhaseMode).
+    /// </summary>
+    protected string CallResetDynPhaseLearning(string jsonString)
+    {
+        if (!HasValidSelectedEntity())
+        {
+            return JsonConvert.SerializeObject(new { success = false, error = "No intersection selected" });
+        }
+        try
+        {
+            if (!EntityManager.TryGetComponent<CustomTrafficLights>(m_SelectedEntity, out var ctl))
+            {
+                return JsonConvert.SerializeObject(new { success = false, error = "No CustomTrafficLights component" });
+            }
+            if (EntityManager.TryGetBuffer(m_SelectedEntity, false, out DynamicBuffer<CustomPhaseData> phaseBuffer))
+            {
+                TrafficLightSystems.Simulation.CustomStateMachine.DynPhaseRestartLearning(ref ctl, phaseBuffer);
+            }
+            else
+            {
+                // Kein Phasen-Buffer: nur den CTL-seitigen Learned-State abraeumen.
+                ctl.m_DynPhaseLearnedPhaseCount = 0;
+                ctl.m_DynPhaseRound = 0;
+                ctl.ResetDynPhaseWindow();
+            }
+            EntityManager.SetComponentData(m_SelectedEntity, ctl);
+            m_CustomTrafficLights = ctl;
+            m_MainPanelBinding.Update();
+            if (Mod.IsDebugLoggingEnabled) Mod.LogDebug($"[ResetDynPhaseLearning] Entity={m_SelectedEntity.Index}, mode={ctl.m_DynamicPhaseMode} — fresh measurement");
+            return JsonConvert.SerializeObject(new { success = true });
+        }
+        catch (System.Exception ex)
+        {
+            if (Mod.IsDebugLoggingEnabled) Mod.LogDebug($"[ResetDynPhaseLearning] ERROR: {ex.Message}");
             return JsonConvert.SerializeObject(new { success = false, error = ex.Message });
         }
     }
@@ -2345,7 +2806,9 @@ public partial class UISystem : UISystemBase
             bool isPedestrian = EntityManager.TryGetComponent<PedestrianLane>(subLaneEntity, out var pedestrianLane);
             if (EntityManager.HasComponent<MasterLane>(subLaneEntity)) continue;
             if (!EntityManager.HasComponent<CarLane>(subLaneEntity) && !EntityManager.HasComponent<TrackLane>(subLaneEntity) && !isPedestrian) continue;
-            if (isPedestrian && (pedestrianLane.m_Flags & Game.Net.PedestrianLaneFlags.Crosswalk) == 0) continue;
+            // V442.52 GC-3: Entfernte Crosswalks (Unsafe) nicht als unzugewiesen zaehlen — sie sind
+            // unsichtbar und vom User nicht zuweisbar; ohne Filter zaehlt GroupMask==0 als "offen"
+            if (isPedestrian && ((pedestrianLane.m_Flags & Game.Net.PedestrianLaneFlags.Crosswalk) == 0 || (pedestrianLane.m_Flags & Game.Net.PedestrianLaneFlags.Unsafe) != 0)) continue;
             if (EntityManager.TryGetComponent<LaneSignal>(subLaneEntity, out var laneSignal) && laneSignal.m_GroupMask == 0)
             {
                 count++;

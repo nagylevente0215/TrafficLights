@@ -22,6 +22,14 @@ public class Mod : IMod
 
     public static World m_World;
 
+    /// <summary>
+    /// V443.12: Static flag for pathfinding mod conflict detection — set by
+    /// PathfindCostModifierSystem.OnCreate (assembly scan) BEFORE the World exists.
+    /// IsPathfindingConflict() in Settings reads this instead of going through
+    /// m_World?.GetExistingSystemManaged() which is null in the main menu.
+    /// </summary>
+    public static bool HasPathfindingConflict { get; set; }
+
     // V283: Debug logging helper - only logs when debug setting is enabled
     // Use this for frequent/verbose logging that would impact performance
     public static bool IsDebugLoggingEnabled => m_Settings?.m_DebugLogging == true;
@@ -29,16 +37,41 @@ public class Mod : IMod
     /// <summary>
     /// V283: Log debug message - only when debug logging is enabled in settings.
     /// Use for: sync details, state changes, frame-by-frame info, verbose diagnostics
+    /// V442.41: Dieser string-Overload gilt nur noch fuer KONSTANTEN und Weiterleitungen — jeder
+    /// Aufruf mit interpoliertem String ($"...") landet im Handler-Overload darunter, der bei Debug
+    /// AUS gar nicht erst formatiert (Compiler-Beweis: Overload temporaer entfernt, Build listete
+    /// ausschliesslich nicht-interpolierte Aufrufer). Aufrufer muessen deshalb NICHT mehr selbst
+    /// mit IsDebugLoggingEnabled guarden — ausser sie rechnen VOR dem Aufruf etwas Teures nur fuers Log.
     /// </summary>
     public static void LogDebug(string message)
     {
-        if (IsDebugLoggingEnabled)
+        if (IsDebugLoggingEnabled && ShouldEmitRepeated(ref message))
             m_Log.Info(message);
+    }
+
+    /// <summary>
+    /// V442.41: Zero-Cost-Debug-Log — s. DebugLogHandler (Utils/DebugLogHandler.cs). Bei Debug AUS
+    /// ueberspringt der Compiler die Interpolation vollstaendig; hier kommt nur noch der fertige Text an.
+    /// </summary>
+    public static void LogDebug(ref DebugLogHandler message)
+    {
+        if (!message.Enabled) return;
+        string text = message.GetFormattedText();
+        if (ShouldEmitRepeated(ref text))
+            m_Log.Info(text);
     }
     
     /// <summary>
     /// V283: Log info message - always logs regardless of debug setting.
-    /// Use for: important lifecycle events, user actions, one-time initializations
+    /// V442.41 LOGGING-POLICY (Production-Clean-up, Zessons: "keine regulaeren Logs fuer Info-Erhebung"):
+    ///   INFO  = nur Boot (Version/OnDispose), User-Aktionen MIT Persistenzwirkung (Zone/Gruppe
+    ///           erstellt/geloescht/umbenannt/zugewiesen), Recovery-ERGEBNISSE (eine Zeile je Load
+    ///           mit Zahl), Self-Healing mit Wirkung. Nie pro Frame/Intervall.
+    ///           V442.48 (N2): Boot-Zeile in Settings.LogSettingsDiffIfChanged — einmal beim
+    ///           Start alle Settings als INFO; bei Folgeaufrufen nur wenn sich etwas aenderte.
+    ///   WARN/ERROR = echte Anomalien; Dauerwiederholung faengt der Wiederholungs-Filter unten.
+    ///   DEBUG = alles andere: "System created", Load-/Lifecycle-Spuren, UI-Navigation, Kennzahlen,
+    ///           Traces — kostenlos bei Debug AUS (Handler-Overload), gefiltert bei Dauerzustand.
     /// </summary>
     public static void LogInfo(string message)
     {
@@ -48,19 +81,85 @@ public class Mod : IMod
     /// <summary>
     /// V283: Log warning message - always logs.
     /// Use for: recoverable errors, unexpected but handled situations
+    /// V442.41: laeuft durch den Wiederholungs-Filter (s. ShouldEmitRepeated).
     /// </summary>
     public static void LogWarn(string message)
     {
-        m_Log.Warn(message);
+        if (ShouldEmitRepeated(ref message))
+            m_Log.Warn(message);
     }
     
     /// <summary>
     /// V283: Log error message - always logs.
     /// Use for: errors, exceptions, failed operations
+    /// V442.41: laeuft durch den Wiederholungs-Filter (s. ShouldEmitRepeated).
     /// </summary>
     public static void LogError(string message)
     {
-        m_Log.Error(message);
+        if (ShouldEmitRepeated(ref message))
+            m_Log.Error(message);
+    }
+
+    // V442.41 (Logging-Clean-up, Production-Netz): WIEDERHOLUNGS-FILTER fuer Warn/Error UND Debug.
+    // Problem: ein Dauerfehler in einem Update-Pfad (Exception pro Sim-Tick/pro 3-s-Intervall,
+    // Zonen-Ueberlappung bei jedem Cache-Rebuild ...) schreibt dieselbe Zeile hundertfach — das
+    // Log waechst unbegrenzt, Disk-I/O pro Frame, und die EINE relevante Zeile ertrinkt. Statt an
+    // ~80 Stellen Einzel-Latches zu pflegen, filtert der Logger zentral: je GLEICHLAUTENDER Meldung
+    // laufen innerhalb eines Fensters von REPEAT_WINDOW_SECONDS die ersten REPEAT_FREE_COUNT Zeilen
+    // durch (Ereignis-Wiederholungen — Doppelklick, drei Fehler hintereinander — bleiben einzeln mit
+    // Zeitstempel sichtbar); alles Weitere wird gezaehlt, und die erste Ausgabe des NAECHSTEN Fensters
+    // traegt "(+N gleichlautende ... unterdrueckt)" — kein Informationsverlust, nur Kompression.
+    // Meldungen mit wechselnden Zahlen (Entity-Index, Zaehler, Zeiten) sind verschiedene Texte und
+    // laufen immer durch. Thread-sicher (lock + Stopwatch, kein UnityEngine.Time); Tabelle gedeckelt
+    // (bei Ueberlauf erst Sweep abgelaufener Fenster, Clear nur als letzte Instanz).
+    // Fuer DEBUG gilt derselbe Filter: Zustands-WIEDERHOLUNGEN ("Linie 12: kein Depot in Zone 3",
+    // jede Sekunde dieselbe Zeile — T18-Log: 4156 von 4629 DepotZoneDispatch-Zeilen) werden je Fenster
+    // zu 3 Zeilen + Zaehler; Kennzahlen-Zeilen (Stats/Perf/Diag) sind nie gleichlautend und bleiben.
+    private const float REPEAT_WINDOW_SECONDS = 30f;
+    private const int REPEAT_FREE_COUNT = 3;
+    private const int REPEAT_TABLE_MAX = 256;
+    private struct RepeatEntry { public long m_WindowStartTicks; public int m_Count; }
+    private static readonly System.Collections.Generic.Dictionary<string, RepeatEntry> s_Repeats = new();
+    private static readonly object s_RepeatLock = new();
+    private static System.Collections.Generic.List<string> s_SweepKeys; // nur unter s_RepeatLock
+
+    private static bool ShouldEmitRepeated(ref string message)
+    {
+        long now = System.Diagnostics.Stopwatch.GetTimestamp();
+        long window = (long)(REPEAT_WINDOW_SECONDS * System.Diagnostics.Stopwatch.Frequency);
+        lock (s_RepeatLock)
+        {
+            if (s_Repeats.TryGetValue(message, out RepeatEntry e))
+            {
+                if (now - e.m_WindowStartTicks < window)
+                {
+                    e.m_Count++;
+                    s_Repeats[message] = e;
+                    return e.m_Count <= REPEAT_FREE_COUNT;
+                }
+                int suppressed = e.m_Count - REPEAT_FREE_COUNT;
+                s_Repeats[message] = new RepeatEntry { m_WindowStartTicks = now, m_Count = 1 };
+                // V442.42 (T19-Befund): NICHT "in den letzten 30 s" — die unterdrueckten Zeilen stammen aus
+                // dem LETZTEN Fenster, und das kann Minuten her sein (Debug AUS->AN, Save-Wechsel: T19 trug
+                // eine 3 Minuten alte +58 als "letzte 30 s"). "seit der vorigen Ausgabe" ist immer wahr.
+                if (suppressed > 0)
+                    message = $"{message} (+{suppressed} gleichlautende seit der vorigen Ausgabe unterdrueckt)";
+                return true;
+            }
+            if (s_Repeats.Count >= REPEAT_TABLE_MAX)
+            {
+                // Erst abgelaufene Fenster wegraeumen (Kennzahlen-Zeilen sind alle verschieden und fuellen
+                // die Tabelle stetig) — laufende Zaehlungen bleiben erhalten; Clear nur als letzte Instanz.
+                s_SweepKeys ??= new System.Collections.Generic.List<string>(REPEAT_TABLE_MAX);
+                s_SweepKeys.Clear();
+                foreach (var kv in s_Repeats)
+                    if (now - kv.Value.m_WindowStartTicks >= window) s_SweepKeys.Add(kv.Key);
+                for (int i = 0; i < s_SweepKeys.Count; i++) s_Repeats.Remove(s_SweepKeys[i]);
+                if (s_Repeats.Count >= REPEAT_TABLE_MAX) s_Repeats.Clear();
+            }
+            s_Repeats[message] = new RepeatEntry { m_WindowStartTicks = now, m_Count = 1 };
+            return true;
+        }
     }
 
     private static Game.Net.TrafficLightInitializationSystem m_TrafficLightInitializationSystem;
@@ -146,7 +245,19 @@ public class Mod : IMod
         m_World.GetOrCreateSystemManaged<C2VM.TrafficToolEssentials.Systems.DepotZone.DepotZoneToolSystem>();
         m_World.GetOrCreateSystemManaged<C2VM.TrafficToolEssentials.Systems.DepotZone.DepotZoneOverlaySystem>();
 
+        // V427.0: Flow Rivers (TTE 3.1) — Verkehrsfluss-Overlay
+        m_World.GetOrCreateSystemManaged<C2VM.TrafficToolEssentials.Systems.FlowRivers.FlowRiversSystem>();
+        // V428.0: Ribbon-Mesh-Renderer (Bandkoerper; Hook-getrieben, OnUpdate leer)
+        m_World.GetOrCreateSystemManaged<C2VM.TrafficToolEssentials.Systems.FlowRivers.FlowRibbonRenderSystem>();
+        // V427.7: Flow-Rivers-Destinations — Sampling (Durchgang/Hotspots).
+        // V442.7 (Zessons [7]): FlowTraceSystem/FlowTraceDrawSystem entfernt (Fluss-Spur-Rueckbau).
+        m_World.GetOrCreateSystemManaged<C2VM.TrafficToolEssentials.Systems.FlowRivers.VehicleSampleSystem>();
+
+        // V442.53: Pathfinding-Kosten-Modifikation (Simulationseinstellungen)
+        m_World.GetOrCreateSystemManaged<C2VM.TrafficToolEssentials.Systems.PathfindCostModifierSystem>();
+
         m_Settings = new Settings(this);
+        m_Settings.LogSettingsDiffIfChanged(); // V442.48 (N2): Boot-Zeile — Settings einmal loggen
 
         SystemSetup(updateSystem);
 
@@ -234,9 +345,24 @@ public class Mod : IMod
         updateSystem.UpdateAt<C2VM.TrafficToolEssentials.Systems.DepotZone.DepotZoneToolSystem>(SystemUpdatePhase.ToolUpdate);
         updateSystem.UpdateAt<C2VM.TrafficToolEssentials.Systems.DepotZone.DepotZoneOverlaySystem>(SystemUpdatePhase.UIUpdate);
 
+        // V427.0: Flow Rivers — MUSS via UpdateBefore VOR OverlayRenderSystem laufen (plain UpdateAt landet
+        // NACH allen Vanilla-Systemen der Phase -> 1-Frame-Latenz + Writer-Handle-Carry-Over; Guide N1/R3-4)
+        updateSystem.UpdateBefore<C2VM.TrafficToolEssentials.Systems.FlowRivers.FlowRiversSystem, Game.Rendering.OverlayRenderSystem>(SystemUpdatePhase.Rendering);
+        // V428.0: Ribbon-Renderer in der Rendering-Phase registrieren (Checkliste #1; zeichnet
+        // selbst ueber den beginContextRendering-Hook, OnUpdate ist leer/disabled)
+        updateSystem.UpdateAt<C2VM.TrafficToolEssentials.Systems.FlowRivers.FlowRibbonRenderSystem>(SystemUpdatePhase.Rendering);
+        // V427.7: Destinations-Paket — Sampling in GameSimulation (1/16-Slicing, startet disabled).
+        // V442.7 (Zessons [7]): Trace-Tool/Trace-Draw-Registrierungen entfernt (Fluss-Spur-Rueckbau).
+        updateSystem.UpdateAt<C2VM.TrafficToolEssentials.Systems.FlowRivers.VehicleSampleSystem>(SystemUpdatePhase.GameSimulation);
+
         // V400.106: Depot Zone Dispatch System — runs in GameSimulation, BEFORE TransportVehicleDispatchSystem
         // System ordering is handled via [UpdateBefore] attribute in the system class
         updateSystem.UpdateAt<C2VM.TrafficToolEssentials.Systems.DepotZone.DepotZoneDispatchSystem>(SystemUpdatePhase.GameSimulation);
+
+        // V442.53: Pathfinding-Kosten-Modifikation. V442.95-Korrektur (stale seit V442.58):
+        // OnUpdate LAEUFT im Spiel als Watchdog (~alle 4s, Enabled=true ab OnGameLoadingComplete,
+        // aus im Hauptmenue V442.83) — dazu Event-getrieben ueber die Settings-Setter.
+        updateSystem.UpdateAt<C2VM.TrafficToolEssentials.Systems.PathfindCostModifierSystem>(SystemUpdatePhase.GameSimulation);
 
         updateSystem.UpdateAt<C2VM.TrafficToolEssentials.Systems.Update.ModificationUpdateSystem>(SystemUpdatePhase.ModificationEnd);
         updateSystem.UpdateAfter<C2VM.TrafficToolEssentials.Systems.Update.SimulationUpdateSystem>(SystemUpdatePhase.GameSimulation);

@@ -115,8 +115,16 @@ public partial class PatchedTrafficLightSystem : GameSystemBase
             BufferAccessor<Game.Net.SubLane> bufferAccessor = chunk.GetBufferAccessor(ref m_SubLaneType);
             BufferAccessor<ConnectedEdge> bufferAccessor2 = chunk.GetBufferAccessor(ref m_ConnectedEdgeType);
             BufferAccessor<Game.Objects.SubObject> bufferAccessor3 = chunk.GetBufferAccessor(ref m_SubObjectType);
-            // V284: CRITICAL FIX - Allocator.Temp causes memory leak in parallel jobs!
-            // Must use Allocator.TempJob for worker thread allocations
+            // V284: switched this list to TempJob after a leak observation back then.
+            // V443.1 Praezisierung (Kommentar-als-Falle entschaerft): Allocator.Temp IS
+            // valid inside parallel jobs in this engine — vanilla's own TrafficLightSystem
+            // job allocates its laneSignals with Temp (Decomp TrafficLightSystem.cs:102),
+            // and the Flow-Rivers Burst jobs use Temp lists/hashmaps heavily, leak-free
+            // over 20 ingame test rounds. Whatever V284 saw, it was NOT a general
+            // Temp-in-jobs rule — do NOT "fix" other Temp allocations (e.g.
+            // CountApproachQueues) to TempJob: TempJob does real atomic alloc/free and
+            // is the MORE expensive allocator. This list stays on TempJob unchanged
+            // (working state, cost negligible for one alloc per chunk Execute).
             NativeList<Entity> laneSignals = new NativeList<Entity>(30, Allocator.TempJob);
 
             NativeArray<CustomTrafficLights> customTrafficLightsArray = chunk.GetNativeArray(ref m_ExtraTypeHandle.m_CustomTrafficLights);
@@ -150,10 +158,27 @@ public partial class PatchedTrafficLightSystem : GameSystemBase
                     DynamicBuffer<CustomPhaseData> customPhaseDataBuffer = customPhaseDataBufferAccessor[i];
                     CustomStateMachine.CalculatePriority(this, subLanes, customPhaseDataBuffer);
                     CustomStateMachine.CalculateFlow(this, unfilteredChunkIndex, subLanes, trafficLights, customPhaseDataBuffer);
-                    
+
                     // V144: Update flow history with real LaneFlow data
                     CustomStateMachine.UpdateFlowHistory(this, unfilteredChunkIndex, nativeArray[i], subLanes);
-                    
+
+                    // V442.96: Approach-queue vehicle count (per phase, deduplicated per
+                    // source lane) — internally gated on active mode; feeds the QUEUE_WEIGHT
+                    // term in AccumulateDynPhaseDemand below.
+                    CustomStateMachine.CountApproachQueues(this, in customTrafficLights, subLanes, customPhaseDataBuffer);
+
+                    // V442.76: DynPhase demand integration — EVERY tick, after CalculatePriority
+                    // (fresh occupancy counters) + CalculateFlow (fresh m_CarFlow.x for the
+                    // active group). No-op when DynPhase is off or paused by Green Wave.
+                    CustomStateMachine.AccumulateDynPhaseDemand(ref customTrafficLights, trafficLights, customPhaseDataBuffer);
+
+                    // V442.69: Dynamic Phase Durations — proportional redistribution
+                    // Runs AFTER traffic data collection, BEFORE state machine decision.
+                    // Modifies m_TargetDuration on each phase; UpdateTrafficLightState
+                    // then reads the pre-calculated EMA value instead of computing per-tick.
+                    // V442.76: consumes the window integrals from AccumulateDynPhaseDemand.
+                    CustomStateMachine.CalculateDynamicPhaseDurations(ref customTrafficLights, customPhaseDataBuffer);
+
                     if (CustomStateMachine.UpdateTrafficLightState(ref trafficLights, ref customTrafficLights, customPhaseDataBuffer))
                     {
                         UpdateLaneSignals(laneSignals, trafficLights);
@@ -268,9 +293,6 @@ public partial class PatchedTrafficLightSystem : GameSystemBase
                     {
                         greenDuration *= customTrafficLights.m_PedestrianPhaseDurationMultiplier;
                     }
-                    #if VERBOSITY_DEBUG
-                    System.Console.WriteLine($"UpdateTrafficLightState m_CurrentSignalGroup {trafficLights.m_CurrentSignalGroup} greenDuration {greenDuration} m_PedestrianPhaseGroupMask {customTrafficLights.m_PedestrianPhaseGroupMask}");
-                    #endif
                     if (++trafficLights.m_Timer >= greenDuration)
                     {
                         int num2 = 6;

@@ -213,10 +213,15 @@ namespace C2VM.TrafficToolEssentials.Components
         {
             var history = new FixedList128Bytes<ushort>();
             reader.Read(out byte len);
-            for (int i = 0; i < len && i < HISTORY_SIZE; i++)
+            // V442.78 (F-1): Read ALL len values for byte symmetry — the old `i < len &&
+            // i < HISTORY_SIZE` loop left excess bytes unconsumed on a corrupt/over-long
+            // len, desyncing the whole component block (ComponentSerializerException on
+            // load). Store only up to HISTORY_SIZE; drain the rest (THC drain pattern).
+            for (int i = 0; i < len; i++)
             {
                 reader.Read(out ushort val);
-                history.Add(val);
+                if (i < HISTORY_SIZE)
+                    history.Add(val);
             }
             return history;
         }

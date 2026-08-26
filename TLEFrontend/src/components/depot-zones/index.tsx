@@ -1079,7 +1079,15 @@ const S: Record<string, CSSProperties> = {
     marginBottom: '8rem',
   },
 
+  // V442.31-Fix (Zessons: "x / y Punkte" stand seit jeher in Einzelzeilen; mehrere Runden
+  // vergeblich): Ursache = CS2/Cohtml-Default flex-direction:column — jeder JSX-Text-Node
+  // ({a} / {b} {t}) wird ein eigenes Flex-Item. Fix: Container explizit Row + EIN Text-Node
+  // (Template-String, s. Render-Stelle). white-space/inline greifen hier nicht.
   drawingProgress: {
+    display: 'flex',
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    alignItems: 'center',
     fontSize: '10rem',
     color: TEXT_DIM,
   },
@@ -2787,7 +2795,7 @@ export default function DepotZonesPanel({ onClose, selectedLineId, selectedLineN
                       })}
                       onClick={() => setActiveTab('zones')}
                     >
-                      +{depotZones.length - 5} {t('DEPOT_ZONES_MoreZones', 'weitere Zonen')}
+                      {`+${depotZones.length - 5} ${t('DEPOT_ZONES_MoreZones', 'weitere Zonen')}`} {/* V442.31: EIN Text-Node (Cohtml-Flex-Item-Klasse) */}
                     </div>
                   )}
                 </div>
@@ -2824,7 +2832,7 @@ export default function DepotZonesPanel({ onClose, selectedLineId, selectedLineN
                     )}
                   </div>
                   <div style={S.drawingProgress}>
-                    {drawingState.pointCount} / {drawingState.maxPoints} {t('DEPOT_ZONES_Points', 'Punkte')}
+                    {`${drawingState.pointCount} / ${drawingState.maxPoints} ${t('DEPOT_ZONES_Points', 'Punkte')}`}
                     {drawingState.pointCount >= drawingState.minPoints && (
                       <span style={S.drawingCanCloseHint}>
                         {t('DEPOT_ZONES_CanClose', '(kann geschlossen werden)')}

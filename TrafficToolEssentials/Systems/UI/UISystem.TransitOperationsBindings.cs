@@ -110,7 +110,7 @@ namespace C2VM.TrafficToolEssentials.Systems.UI
             m_TransitOperationsSystem = World.GetOrCreateSystemManaged<TransitOperationsSystem>();
             m_VehicleStatsSystem = World.GetOrCreateSystemManaged<VehicleStatsSystem>();
 
-            Mod.m_Log.Info("V382: Transit bindings initialized");
+            Mod.LogDebug("[UISystem.Transit] V382: Transit bindings initialized"); // V442.41: Boot-Spur = DEBUG
         }
 
         /// <summary>
@@ -250,7 +250,7 @@ namespace C2VM.TrafficToolEssentials.Systems.UI
                 (entityIndex, enabled) => SetLineDepotZoneEnabled(entityIndex, enabled)
             ));
 
-            Mod.m_Log.Info("V382: Transit bindings added");
+            Mod.LogDebug("[UISystem.Transit] V382: Transit bindings added"); // V442.41: Boot-Spur = DEBUG
         }
 
         /// <summary>
@@ -701,7 +701,7 @@ namespace C2VM.TrafficToolEssentials.Systems.UI
             }
             catch (Exception ex)
             {
-                Mod.m_Log.Warn($"V399.11: SetLineNumber failed: {ex.Message}");
+                Mod.LogWarn($"[UISystem.Transit] V399.11: SetLineNumber failed: {ex.Message}");
                 return false;
             }
         }
@@ -730,7 +730,7 @@ namespace C2VM.TrafficToolEssentials.Systems.UI
             }
             catch (Exception ex)
             {
-                Mod.m_Log.Warn($"V399.11: SetLineName failed: {ex.Message}");
+                Mod.LogWarn($"[UISystem.Transit] V399.11: SetLineName failed: {ex.Message}");
                 return false;
             }
         }
@@ -819,7 +819,7 @@ namespace C2VM.TrafficToolEssentials.Systems.UI
             }
             catch (Exception ex)
             {
-                Mod.m_Log.Warn($"V400.95: GetLineDepotZoneId failed: {ex.Message}");
+                Mod.LogWarn($"[UISystem.Transit] V400.95: GetLineDepotZoneId failed: {ex.Message}");
                 return 0;
             }
         }
@@ -857,7 +857,7 @@ namespace C2VM.TrafficToolEssentials.Systems.UI
             }
             catch (Exception ex)
             {
-                Mod.m_Log.Warn($"V400.105: GetLineTransportType failed: {ex.Message}");
+                Mod.LogWarn($"[UISystem.Transit] V400.105: GetLineTransportType failed: {ex.Message}");
                 return "transit";
             }
         }
@@ -874,7 +874,7 @@ namespace C2VM.TrafficToolEssentials.Systems.UI
                 Entity foundEntity = FindLineEntityByIndex(entityIndex);
                 if (foundEntity == Entity.Null)
                 {
-                    Mod.m_Log.Warn($"V400.95: SetLineDepotZone - Line entity not found: {entityIndex}");
+                    Mod.LogWarn($"[UISystem.Transit] V400.95: SetLineDepotZone - Line entity not found: {entityIndex}");
                     return false;
                 }
 
@@ -908,12 +908,12 @@ namespace C2VM.TrafficToolEssentials.Systems.UI
                 // V418.67: Invalidate lines cache to ensure UI refresh
                 m_CachedLinesHash.Clear();
                 m_AvailableDepotZonesBinding?.Update();  // V401.45: Sofortiges UI-Update für lineCount
-                Mod.m_Log.Info($"V400.95: Set depot zone {zoneId} for line entity {entityIndex}");
+                Mod.LogInfo($"[UISystem.Transit] V400.95: Set depot zone {zoneId} for line entity {entityIndex}"); // V442.41: User-Aktion mit Persistenz = INFO
                 return true;
             }
             catch (Exception ex)
             {
-                Mod.m_Log.Error($"V400.95: SetLineDepotZone failed: {ex.Message}");
+                Mod.LogError($"[UISystem.Transit] V400.95: SetLineDepotZone failed: {ex.Message}");
                 return false;
             }
         }
@@ -930,13 +930,13 @@ namespace C2VM.TrafficToolEssentials.Systems.UI
                 Entity foundEntity = FindLineEntityByIndex(entityIndex);
                 if (foundEntity == Entity.Null)
                 {
-                    Mod.m_Log.Warn($"V400.95: SetLineDepotZoneEnabled - Line entity not found: {entityIndex}");
+                    Mod.LogWarn($"[UISystem.Transit] V400.95: SetLineDepotZoneEnabled - Line entity not found: {entityIndex}");
                     return false;
                 }
 
                 if (!EntityManager.HasComponent<LineDepotZoneAssignment>(foundEntity))
                 {
-                    Mod.m_Log.Warn($"V400.95: SetLineDepotZoneEnabled - No assignment for entity: {entityIndex}");
+                    Mod.LogWarn($"[UISystem.Transit] V400.95: SetLineDepotZoneEnabled - No assignment for entity: {entityIndex}");
                     return false;
                 }
 
@@ -949,12 +949,12 @@ namespace C2VM.TrafficToolEssentials.Systems.UI
                 m_CachedLinesHash.Clear();
                 m_AvailableDepotZonesBinding?.Update();  // V401.45: Sofortiges UI-Update für lineCount
 
-                Mod.m_Log.Info($"V400.95: Line {entityIndex} depot zone enabled={enabled}");
+                Mod.LogInfo($"[UISystem.Transit] V400.95: Line {entityIndex} depot zone enabled={enabled}"); // V442.41: User-Aktion mit Persistenz = INFO
                 return true;
             }
             catch (Exception ex)
             {
-                Mod.m_Log.Error($"V400.95: SetLineDepotZoneEnabled failed: {ex.Message}");
+                Mod.LogError($"[UISystem.Transit] V400.95: SetLineDepotZoneEnabled failed: {ex.Message}");
                 return false;
             }
         }
@@ -1046,7 +1046,7 @@ namespace C2VM.TrafficToolEssentials.Systems.UI
             }
             catch (Exception ex)
             {
-                Mod.m_Log.Warn($"V400.43: GetAvailableDepotZonesJson failed: {ex.Message}");
+                Mod.LogWarn($"[UISystem.Transit] V400.43: GetAvailableDepotZonesJson failed: {ex.Message}");
             }
 
             m_DepotZonesJsonBuilder.Append(']');
@@ -1078,7 +1078,7 @@ namespace C2VM.TrafficToolEssentials.Systems.UI
             }
             catch (Exception ex)
             {
-                Mod.m_Log.Warn($"V400.97-fix: BuildLineCountMap failed: {ex.Message}");
+                Mod.LogWarn($"[UISystem.Transit] V400.97-fix: BuildLineCountMap failed: {ex.Message}");
             }
             return m_LineCountMap;
         }

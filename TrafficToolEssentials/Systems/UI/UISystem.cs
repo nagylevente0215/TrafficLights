@@ -4,6 +4,7 @@ using C2VM.TrafficToolEssentials.Components;
 using C2VM.TrafficToolEssentials.Systems.Overlay;
 using C2VM.TrafficToolEssentials.Systems.Update;
 using C2VM.TrafficToolEssentials.Utils;
+using Colossal.Entities; // V442.93: TryGetBuffer-Extension (Snapshot-Restore vor CTL-Remove)
 using Colossal.UI.Binding;
 using Game;
 using Game.Common;
@@ -66,6 +67,11 @@ public partial class UISystem : UISystemBase
     internal DepotZone.DepotZoneSystem m_DepotZoneSystem;
     internal DepotZone.DepotZoneToolSystem m_DepotZoneToolSystem;  // V400.70
     internal DepotZone.DepotZoneOverlaySystem m_DepotZoneOverlaySystem;
+
+    // V427.1: Flow Rivers (System-Referenz gehoert in die Haupt-Datei — partial class Pattern)
+    internal FlowRivers.FlowRiversSystem m_FlowRiversSystem;
+
+    // V442.7 (Zessons [7]): m_FlowTraceSystem entfernt (Fluss-Spur-Rueckbau).
 
     private Camera m_Camera;
 
@@ -184,6 +190,9 @@ public partial class UISystem : UISystemBase
         m_DepotZoneToolSystem = World.GetOrCreateSystemManaged<DepotZone.DepotZoneToolSystem>();  // V400.70
         m_DepotZoneOverlaySystem = World.GetOrCreateSystemManaged<DepotZone.DepotZoneOverlaySystem>();
 
+        // V427.1: Flow Rivers (V442.7: FlowTraceSystem-Referenz entfernt, Fluss-Spur-Rueckbau)
+        m_FlowRiversSystem = World.GetOrCreateSystemManaged<FlowRivers.FlowRiversSystem>();
+
         // V382: Initialize transit bindings
         InitializeTransitBindings();
 
@@ -200,6 +209,10 @@ public partial class UISystem : UISystemBase
         AddDepotZoneBindings();
         // V426.08: Intersection Overview bindings
         AddIntersectionOverviewBindings();
+        // V427.1: Flow Rivers bindings
+        AddFlowRiversBindings();
+        // V442.55: Simulationseinstellungen bindings
+        AddSimSettingsBindings();
         SetupKeyBindings();
         UpdateLocale();
 
@@ -321,7 +334,23 @@ public partial class UISystem : UISystemBase
 
     private int m_PostLoadRefreshCounter = 0;
     private const int POST_LOAD_REFRESH_FRAMES = 60; // Refresh binding after 60 frames (~1 second)
-    
+
+    /// <summary>
+    /// V442.85: Reset BEFORE deserialization (Zessons-Befund [5], Cross-Save-Haertung).
+    /// OnGameLoadingComplete alone left a window between world teardown/deserialization
+    /// and the reset in which m_SelectedEntity and the m_CustomTrafficLights cache still
+    /// carried the PREVIOUS save's state — save COPIES can reproduce entity ids, so any
+    /// UpdateEntity call in that window could materialize old-save data (incl. an active
+    /// DynPhase mode) onto the freshly loaded world. Closing the window here makes the
+    /// order irrelevant. Fields only — no panel/tool calls during preload.
+    /// </summary>
+    protected override void OnGamePreload(Colossal.Serialization.Entities.Purpose purpose, GameMode mode)
+    {
+        base.OnGamePreload(purpose, mode);
+        m_SelectedEntity = Entity.Null;
+        m_CustomTrafficLights = new CustomTrafficLights(CustomTrafficLights.Patterns.Vanilla);
+    }
+
     protected override void OnGameLoadingComplete(Colossal.Serialization.Entities.Purpose purpose, GameMode mode)
     {
         // V400.78: Reset Main Panel State — "selbstheilend" bei jedem Load
@@ -330,6 +359,29 @@ public partial class UISystem : UISystemBase
         {
             SetMainPanelState(MainPanelState.Hidden);
             Mod.LogDebug("[UISystem] V400.78: Main panel reset for game load");
+
+            // V442.85: Load-Inventar (Zessons-Befund [5], Beweis-Messung) — genau EINE
+            // Zeile pro Load: Wie viele Kreuzungen kommen mit aktiver Selbstjustierung
+            // AUS DER SAVE-DATEI? n>0 direkt nach Load = der Zustand steht im Save;
+            // n==0 und spaeter trotzdem aktiv = er entsteht zur LAUFZEIT (Leak). Damit
+            // ist das Cross-Save-Szenario in einer Logzeile diagnostizierbar.
+            try
+            {
+                var dynQuery = GetEntityQuery(ComponentType.ReadOnly<CustomTrafficLights>());
+                using (var ctlArray = dynQuery.ToComponentDataArray<CustomTrafficLights>(Allocator.Temp))
+                {
+                    int dynActive = 0;
+                    for (int i = 0; i < ctlArray.Length; i++)
+                    {
+                        if (ctlArray[i].m_DynamicPhaseMode > 0) dynActive++;
+                    }
+                    Mod.LogInfo($"[DynPhase] Load-Inventar: {dynActive}/{ctlArray.Length} TTE-Kreuzungen mit aktiver Selbstjustierung im geladenen Spielstand");
+                }
+            }
+            catch (System.Exception e)
+            {
+                Mod.LogError($"[UISystem] V442.85: Load-Inventar failed: {e.Message}");
+            }
         }
 
         // V400.77: Reset UI states to match freshly loaded frontend
@@ -337,6 +389,8 @@ public partial class UISystem : UISystemBase
         m_IsDepotZonesPanelOpen = false;
         m_IsZonesTabActive = false;
         m_ShowNotificationUnsaved = false;
+        // V441.11: m_IsFlowRiversPanelOpen-Reset entfernt (Feld war toter Code, s. UISystem.FlowRiversBindings.cs-Kopf)
+        m_FlowRiversStateBinding?.Update(); // V427.1: Frontend-State nach Load synchronisieren (event-getrieben, N24)
 
         // V402.3.1 MOD-H1: Reset selected entity — alte Entity existiert nicht mehr nach Load
         m_SelectedEntity = Entity.Null;
@@ -590,15 +644,43 @@ public partial class UISystem : UISystemBase
                 // setzt es via Cache + UpdateEntity(addUpdated:false) — fresh-read würde die manuelle
                 // User-Phasenwahl zerstören (analog m_SyncPhaseIndex/Sprint-2).
                 m_CustomTrafficLights.m_AvoidSignalGroup = liveCtl.m_AvoidSignalGroup;
+                // V442.79: DynPhase-Runtime-Felder IMMER frisch vom Entity (B1-1/B-4-Muster).
+                // Die Simulation besitzt Fensterzaehler/Round (schreibt jeden Tick);
+                // der Setter (CallSetDynamicPhaseMode) schreibt direkt aufs Entity + refresht
+                // den Cache und verlaesst sich nie auf UpdateEntity. Ohne Fresh-Read spulte
+                // jeder Panel-Edit (Slider, Phasen-Option, ...) das Messfenster auf den
+                // Selektionszeitpunkt zurueck, waehrend die Demand-Akkus im Phasen-Buffer
+                // weiterliefen -> Fenster-Desync, verfaelschte Mittelwerte (V422.30-Klasse).
+                m_CustomTrafficLights.CopyDynPhaseRuntimeFrom(liveCtl);
                 EntityManager.SetComponentData<CustomTrafficLights>(m_SelectedEntity, m_CustomTrafficLights);
             }
 
+            // V442.93: Both remove paths dissolve a dangling automation snapshot FIRST
+            // (same reasoning as ToolSystem's right-click reset): removing the component
+            // also removes m_DynamicPhaseMode, but the phase buffer survives — without a
+            // restore it would keep neutralized 8/90/1.0 values plus the snapshot bit,
+            // which a later takeover skips and a later restore revives over user edits.
+            // Buffer op BEFORE RemoveComponent (structural change invalidates the handle);
+            // restore is idempotent (bit-gated), harmless when no snapshot exists.
+            // V442.96: Discard-Kopie in beiden Zweigen — die CTL-Komponente (und mit ihr
+            // der Learned-Fingerprint) wird direkt danach entfernt; das Capture der
+            // Restore-Signatur laeuft hier bewusst ins Leere.
             if (!EntityManager.HasComponent<Game.Net.TrafficLights>(m_SelectedEntity))
             {
+                if (EntityManager.TryGetBuffer(m_SelectedEntity, false, out DynamicBuffer<CustomPhaseData> orphanPhases))
+                {
+                    var discardCtl = EntityManager.GetComponentData<CustomTrafficLights>(m_SelectedEntity);
+                    TrafficLightSystems.Simulation.CustomStateMachine.DynPhaseRestorePhases(ref discardCtl, orphanPhases);
+                }
                 EntityManager.RemoveComponent<CustomTrafficLights>(m_SelectedEntity);
             }
             else if (m_CustomTrafficLights.GetPatternOnly() == CustomTrafficLights.Patterns.ModDefault)
             {
+                if (EntityManager.TryGetBuffer(m_SelectedEntity, false, out DynamicBuffer<CustomPhaseData> orphanPhases))
+                {
+                    var discardCtl = EntityManager.GetComponentData<CustomTrafficLights>(m_SelectedEntity);
+                    TrafficLightSystems.Simulation.CustomStateMachine.DynPhaseRestorePhases(ref discardCtl, orphanPhases);
+                }
                 EntityManager.RemoveComponent<CustomTrafficLights>(m_SelectedEntity);
             }
 

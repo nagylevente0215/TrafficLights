@@ -36,6 +36,13 @@ public struct EdgeGroupMask : IBufferElementData, ISerializable, IJsonWritable
 
     public void Serialize<TWriter>(TWriter writer) where TWriter : IWriter
     {
+        // V442.95: Version HART setzen statt das Feld zu vertrauen (Muster CTL/CPD/SyncGroup).
+        // Ein zero-init Element (default/AddComponent ohne Wert — Ctor läuft dort NICHT) trüge
+        // sonst Version 0: Serialize schriebe ALLE Felder, Deserialize überspränge m_Bicycle
+        // (Gate >= 2) => Byte-Versatz => ComponentSerializerException = Load-Total-Fail.
+        // Heute existiert kein zero-init-Pfad (alle Erzeugungen via Ctor, Grep-Beweis), die
+        // Härtung eliminiert die Klasse für jeden künftigen Refactor.
+        m_SchemaVersion = 2;
         writer.Write(m_SchemaVersion);
         writer.Write(m_Edge);
         writer.Write((float3)m_Position);

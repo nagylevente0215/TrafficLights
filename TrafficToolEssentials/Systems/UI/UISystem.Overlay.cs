@@ -58,7 +58,10 @@ public partial class UISystem : UISystemBase
                     {
                         continue;
                     }
-                    if (isPedestrian && (pedestrianLane.m_Flags & PedestrianLaneFlags.Crosswalk) == 0)
+                    // V442.52 GC-6: Entfernte Crosswalks (Unsafe) nicht im Overlay anzeigen — CS2 entfernt
+                    // die SubLane nicht, setzt nur PedestrianLaneFlags.Unsafe; ohne Filter zeichnet das
+                    // Overlay gruene/orange Ampellinien auf optisch nicht vorhandene Fussgaengeruebergaenge
+                    if (isPedestrian && ((pedestrianLane.m_Flags & PedestrianLaneFlags.Crosswalk) == 0 || (pedestrianLane.m_Flags & PedestrianLaneFlags.Unsafe) != 0))
                     {
                         continue;
                     }

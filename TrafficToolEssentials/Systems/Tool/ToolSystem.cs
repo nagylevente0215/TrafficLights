@@ -92,6 +92,22 @@ public partial class ToolSystem : NetToolSystem
                 {
                     if (EntityManager.HasComponent<CustomTrafficLights>(m_RaycastResult))
                     {
+                        // V442.93: Dissolve a dangling automation snapshot BEFORE the component
+                        // (and with it m_DynamicPhaseMode) is removed. Without this, the phase
+                        // buffer keeps neutralized 8/90/1.0 values plus the snapshot bit with no
+                        // owner: re-enabling CustomPhase later would show automation values as
+                        // "user settings", and a future takeover would skip these phases (bit
+                        // already set) while a later restore revives the stale snapshot over
+                        // fresh user edits. Restore is idempotent (bit-gated) and MUST run
+                        // before RemoveComponent — the structural change invalidates the handle.
+                        if (EntityManager.TryGetBuffer(m_RaycastResult, false, out DynamicBuffer<CustomPhaseData> orphanPhases))
+                        {
+                            // V442.96: Discard-Kopie — die CTL-Komponente (und mit ihr der
+                            // Learned-Fingerprint) wird direkt danach entfernt; das Capture
+                            // der Restore-Signatur laeuft hier bewusst ins Leere.
+                            var discardCtl = EntityManager.GetComponentData<CustomTrafficLights>(m_RaycastResult);
+                            TrafficLightSystems.Simulation.CustomStateMachine.DynPhaseRestorePhases(ref discardCtl, orphanPhases);
+                        }
                         EntityManager.RemoveComponent<CustomTrafficLights>(m_RaycastResult);
                         EntityManager.AddComponentData(m_RaycastResult, default(Game.Common.Updated));
                         m_UISystem.RedrawIcon();

@@ -967,7 +967,7 @@ public partial class PatchedTrafficLightInitializationSystem : Game.GameSystemBa
 
         if (purpose == Purpose.LoadGame || purpose == Purpose.NewGame)
         {
-            Mod.LogInfo($"[V421.16] OnGameLoadingComplete: Starting entity recovery (Purpose={purpose})");
+            Mod.LogDebug($"[V421.16] OnGameLoadingComplete: Starting entity recovery (Purpose={purpose})"); // V442.41: DEBUG (Load-Spur (Ergebnis-Zeile bleibt INFO))
             RecoverEntityReferencesAfterLoad();
         }
     }

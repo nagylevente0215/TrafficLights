@@ -164,6 +164,13 @@ public partial class DepotZoneDispatchSystem : GameSystemBase
             Mod.LogDebug(message);
     }
 
+    // V442.41: Handler-Overload - jeder DebugLog($"...")-Aufruf baut bei Debug AUS keinen String mehr
+    // (s. Utils/DebugLogHandler.cs); die vorhandenen if-(IsDebugLogging)-Guards bleiben harmlos stehen.
+    private void DebugLog(ref DebugLogHandler message)
+    {
+        Mod.LogDebug(ref message);
+    }
+
     // ═══════════════════════════════════════════════════════════════
     // BLOCKING REQUESTS (V401.8)
     // ═══════════════════════════════════════════════════════════════
@@ -301,7 +308,7 @@ public partial class DepotZoneDispatchSystem : GameSystemBase
             return;
         }
 
-        Mod.LogInfo("[DepotZoneDispatch] V401.39: System created (ECB destruction)");
+        Mod.LogDebug("[DepotZoneDispatch] V401.39: System created (ECB destruction)"); // V442.41: DEBUG (Boot-Spur)
     }
 
     protected override void OnDestroy()
@@ -365,7 +372,7 @@ public partial class DepotZoneDispatchSystem : GameSystemBase
         // Ensure clean state
         m_RequestsCreatedThisFrame = 0;
 
-        Mod.LogInfo($"[DepotZoneDispatch] V401.11: OnGameLoadingComplete (Purpose={purpose}, Mode={mode}), Blocking={m_BlockingRequests.Count}");
+        Mod.LogDebug($"[DepotZoneDispatch] V401.11: OnGameLoadingComplete (Purpose={purpose}, Mode={mode}), Blocking={m_BlockingRequests.Count}"); // V442.41: DEBUG (Load-Spur)
     }
 
     /// <summary>
@@ -1028,9 +1035,15 @@ public partial class DepotZoneDispatchSystem : GameSystemBase
 
                         if (!m_TransportVehicleRequestLookup.TryGetComponent(requestEntity, out var request))
                         {
-                            // Invalid request — remove stale entry
-                            dispatchBuffer.RemoveAt(i);
-                            totalFiltered++;
+                            // V442.63: NOT a TransportVehicleRequest — skip, don't remove!
+                            // TaxiDispatchSystem writes TaxiRequests into the same ServiceDispatch
+                            // buffer. Removing them breaks taxi dispatch from zone-depots.
+                            // Only entries that fail EntityManager.Exists are truly stale.
+                            if (!EntityManager.Exists(requestEntity))
+                            {
+                                dispatchBuffer.RemoveAt(i);
+                                totalFiltered++;
+                            }
                             continue;
                         }
 
@@ -1330,8 +1343,10 @@ public partial class DepotZoneDispatchSystem : GameSystemBase
 
                     if (!m_TransportVehicleRequestLookup.TryGetComponent(reqEntity, out var req))
                     {
-                        // Stale entry - remove directly
-                        dispatchBuffer.RemoveAt(j);
+                        // V442.63: NOT a TransportVehicleRequest (could be TaxiRequest etc.)
+                        // — skip, don't remove! Only remove truly dead entities.
+                        if (!EntityManager.Exists(reqEntity))
+                            dispatchBuffer.RemoveAt(j);
                         continue;
                     }
 

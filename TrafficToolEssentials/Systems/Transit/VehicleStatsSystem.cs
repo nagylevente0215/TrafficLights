@@ -1,5 +1,4 @@
 using System;
-using System.Collections.Generic;
 using Unity.Entities;
 using Unity.Collections;
 using Game;
@@ -8,7 +7,6 @@ using Game.Vehicles;
 using Game.Prefabs;
 using Game.Simulation;
 using Game.Tools;
-using Colossal.Logging;
 using Colossal.Entities;  // V418.45: For EntitiesExtensions (TryGetBuffer)
 using Colossal.Serialization.Entities;  // V418.85: For Purpose in OnGameLoadingComplete
 using Game.Buildings;     // V418.45: For BuildingUtils, Efficiency
@@ -195,7 +193,7 @@ namespace C2VM.TrafficToolEssentials.Systems.Transit
     [UpdateInGroup(typeof(SimulationSystemGroup))]
     public partial class VehicleStatsSystem : GameSystemBase
     {
-        private static readonly ILog s_Log = LogManager.GetLogger(nameof(Mod)).SetShowsErrorsInUI(false);
+        // V442.41 (Logging-Clean-up): eigener "Mod"-Logger (Logs/Mod.log) entfernt — alles ueber Mod.Log* (s. TransitOperationsSystem).
 
         // Queries
         private EntityQuery m_PersonalCarQuery;
@@ -409,7 +407,7 @@ namespace C2VM.TrafficToolEssentials.Systems.Transit
             catch (Exception ex)
             {
                 m_ServiceQueriesValid = false;
-                s_Log.Warn($"V397: Service vehicle queries failed (game version issue?): {ex.Message}");
+                Mod.LogWarn($"[VehicleStats] V397: Service vehicle queries failed (game version issue?): {ex.Message}");
             }
 
             // V414.0: PostVan query (separate try-catch)
@@ -426,7 +424,7 @@ namespace C2VM.TrafficToolEssentials.Systems.Transit
             catch (Exception ex)
             {
                 m_PostVanQueryValid = false;
-                s_Log.Warn($"V414.0: PostVan query failed: {ex.Message}");
+                Mod.LogWarn($"[VehicleStats] V414.0: PostVan query failed: {ex.Message}");
             }
 
             // V418.93: Bicycle + E-Scooter query (requires Bike Patch 1.4.2f1+)
@@ -443,7 +441,7 @@ namespace C2VM.TrafficToolEssentials.Systems.Transit
             catch (Exception ex)
             {
                 m_BicycleQueryValid = false;
-                s_Log.Warn($"V418.93: Bicycle query failed (pre-Bike-Patch savegame?): {ex.Message}");
+                Mod.LogWarn($"[VehicleStats] V418.93: Bicycle query failed (pre-Bike-Patch savegame?): {ex.Message}");
             }
 
             // V418.45: Service Building Queries for Fleet Size calculation
@@ -498,7 +496,7 @@ namespace C2VM.TrafficToolEssentials.Systems.Transit
             catch (Exception ex)
             {
                 m_FleetQueriesValid = false;
-                s_Log.Warn($"V418.45: Service building queries failed: {ex.Message}");
+                Mod.LogWarn($"[VehicleStats] V418.45: Service building queries failed: {ex.Message}");
             }
 
             // V416.0: Parked vehicles (alle geparkten Autos)
@@ -610,7 +608,7 @@ namespace C2VM.TrafficToolEssentials.Systems.Transit
 
             Mod.LogDebug("[VehicleStats] Burst job lookups + aggregation array initialized");
 
-            s_Log.Info("V397: VehicleStatsSystem created");
+            Mod.LogDebug("[VehicleStats] V397: VehicleStatsSystem created"); // V442.41: Boot-Spur = DEBUG
         }
 
         /// <summary>
@@ -699,7 +697,7 @@ namespace C2VM.TrafficToolEssentials.Systems.Transit
             m_Stats = new VehicleStats();
             m_LastUpdateTime = 0f;
 
-            Mod.LogInfo($"[VehicleStats] V418.90: State reset for savegame load (Purpose={purpose}, Mode={mode})");
+            Mod.LogDebug($"[VehicleStats] V418.90: State reset for savegame load (Purpose={purpose}, Mode={mode})"); // V442.41: DEBUG (Load-Spur)
         }
 
         /// <summary>
@@ -726,6 +724,19 @@ namespace C2VM.TrafficToolEssentials.Systems.Transit
                 return;
 
             m_LastUpdateTime = currentTime;
+
+            // V442.80 (H-1, Sprint-6-Befund endlich umgesetzt): Bei GESCHLOSSENEM Panel nur
+            // aggregieren, wenn die persistente 30-Spielminuten-History ein Sample braucht —
+            // vorher liefen ToEntityArray ueber ALLE Fahrzeuge + synchroner Burst-Job +
+            // 7 Service-Query-Scans alle 2s komplett ins Leere (m_PanelVisible war seit
+            // V399.18 deklariert, wurde hier aber nie geprueft). FAIL-OPEN: bei fehlender
+            // History-Entity oder unklarer Spielzeit wird aggregiert (History kann nie
+            // verhungern). Panel offen: volle 2s-Kadenz fuer Live-Stats.
+            // NACH dem m_LastUpdateTime-Stempel: der Gate-Check selbst laeuft so hoechstens
+            // alle UPDATE_INTERVAL (2s), nie pro Frame; das 30-min-Sample verschiebt sich
+            // dadurch um maximal 2s — irrelevant.
+            if (!m_PanelVisible && !IsHistorySampleDue())
+                return;
 
             // Update all lookups
             m_PersonalCarLookup.Update(this);
@@ -785,7 +796,7 @@ namespace C2VM.TrafficToolEssentials.Systems.Transit
             }
             catch (Exception ex)
             {
-                s_Log.Error($"V418.35: Job error: {ex.Message}");
+                Mod.LogError($"[VehicleStats] V418.35: Job error: {ex.Message}");
             }
             finally
             {
@@ -793,6 +804,30 @@ namespace C2VM.TrafficToolEssentials.Systems.Transit
                 if (entities.IsCreated) entities.Dispose();
                 if (results.IsCreated) results.Dispose();
             }
+        }
+
+        /// <summary>
+        /// V442.80 (H-1): Cheap pre-check whether the persistent history needs a sample —
+        /// gates the full aggregation while the panel is closed. FAIL-OPEN by design:
+        /// missing entity (must be created by the aggregation path) or unusable game time
+        /// returns true/false in the direction that keeps the history healthy.
+        /// </summary>
+        private bool IsHistorySampleDue()
+        {
+            if (m_HistoryEntity == Entity.Null || !EntityManager.Exists(m_HistoryEntity))
+                return true; // entity not created yet — let the aggregation path create it
+
+            float normalizedTime = 0f;
+            if (m_TimeSystem != null)
+            {
+                try { normalizedTime = m_TimeSystem.normalizedTime; }
+                catch { /* TimeSystem noch nicht ready */ }
+            }
+            if (!(normalizedTime > 0f && normalizedTime <= 1f))
+                return false; // UpdateVehicleHistory could not sample either (canSample false)
+
+            var histComp = EntityManager.GetComponentData<VehicleStatsHistoryComponent>(m_HistoryEntity);
+            return histComp.ShouldSample(normalizedTime);
         }
 
         // V426.109: Fleet-Berechnung mit verifizierten Feld-Namen aus Game.dll AISystem-Pattern
@@ -855,7 +890,7 @@ namespace C2VM.TrafficToolEssentials.Systems.Transit
             }
             catch (Exception ex)
             {
-                s_Log.Warn($"[V426.109] Fleet calculation failed: {ex.Message}");
+                Mod.LogWarn($"[VehicleStats] V426.109: Fleet calculation failed: {ex.Message}");
             }
         }
 

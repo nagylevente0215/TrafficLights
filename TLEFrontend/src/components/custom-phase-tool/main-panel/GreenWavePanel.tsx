@@ -96,6 +96,7 @@ interface SyncSettings {
   totalCycleDuration: number;
   phaseCount: number;
   selectedEntityIndex?: number;
+  dynamicPhaseMode?: number; // V442.96: harte Exklusivitaet — Zuweisung sperren bei aktiver Selbstjustierung
 }
 
 interface IntersectionInfo {
@@ -317,8 +318,25 @@ const AddGroupButton = styled.div`
   }
 `;
 
+// V442.65: Mini-Icons fuer InfoTiles — schlank, TTE-Designsprache (keine schweren Linien)
+const PhasesIcon = ({ size = 8 }: { size?: number }) => (
+  <svg width={size} height={size} viewBox="0 0 10 10" fill="none" xmlns="http://www.w3.org/2000/svg" style={{ marginRight: '3rem', flexShrink: 0 }}>
+    <rect x="1" y="1" width="8" height="2" rx="0.5" fill={TEXT_DIM} />
+    <rect x="1" y="4" width="8" height="2" rx="0.5" fill={TEXT_DIM} />
+    <rect x="1" y="7" width="8" height="2" rx="0.5" fill={TEXT_DIM} />
+  </svg>
+);
+
+const CycleIcon = ({ size = 8 }: { size?: number }) => (
+  <svg width={size} height={size} viewBox="0 0 10 10" fill="none" xmlns="http://www.w3.org/2000/svg" style={{ marginRight: '3rem', flexShrink: 0 }}>
+    <path d="M5 1.5A3.5 3.5 0 118.5 5" stroke={TEXT_DIM} strokeWidth="1.2" fill="none" />
+    <path d="M8.5 3L8.5 5.2L6.5 5" stroke={TEXT_DIM} strokeWidth="1" fill="none" strokeLinejoin="round" />
+  </svg>
+);
+
 // V420.87: Info-Tile als Styled Component (für :last-child ohne Margin)
-const InfoTile = styled.div<{ $isRef?: boolean }>`
+// V442.73: $isRef Prop entfernt (war seit V442.65 tot — REF-Kachel entfernt, kein Nutzer mehr)
+const InfoTile = styled.div`
   display: flex;
   flex-direction: row;
   align-items: center;
@@ -328,8 +346,8 @@ const InfoTile = styled.div<{ $isRef?: boolean }>`
   height: 28rem;
   padding: 0 8rem;
   margin-right: 6rem;
-  background: ${p => p.$isRef ? 'rgba(255, 180, 0, 0.15)' : 'rgba(0, 0, 0, 0.2)'};
-  border: 1rem solid ${p => p.$isRef ? 'rgba(255, 180, 0, 0.4)' : BORDER};
+  background: rgba(0, 0, 0, 0.2);
+  border: 1rem solid ${BORDER};
   &:last-child {
     margin-right: 0;
   }
@@ -341,17 +359,19 @@ const InfoTile = styled.div<{ $isRef?: boolean }>`
 
 const S: Record<string, CSSProperties> = {
   // --- PANEL ---
+  // V442.49: position: relative damit Toast (position: absolute) innerhalb des Panels bleibt
   panel: {
     width: '420rem',
     maxHeight: '85vh',
     backgroundColor: 'var(--panelColorNormal)',
     backdropFilter: 'var(--panelBlur)',
+    // V442.65: Uniform border (TTE-Konvention, keine farbigen Seitenraender — V442.55-Lehre)
     border: `1rem solid ${BORDER}`,
-    borderLeft: `4rem solid ${WERDER_GREEN}`,
     color: TEXT_PRIMARY,
     fontSize: '12rem',
     display: 'flex',
     flexDirection: 'column',
+    position: 'relative',
   },
 
   // --- HEADER ---
@@ -371,13 +391,14 @@ const S: Record<string, CSSProperties> = {
     minWidth: 0,
   },
   headerIcon: {
-    width: '32rem',
-    height: '32rem',
+    // V442.49: 36rem/12rem = TTE-Haupt-Panel-Konvention (Flow Rivers HeaderIconBox)
+    width: '36rem',
+    height: '36rem',
     display: 'flex',
     alignItems: 'center',
     justifyContent: 'center',
     background: 'rgba(0, 0, 0, 0.25)',
-    marginRight: '10rem',
+    marginRight: '12rem',
     flexShrink: 0,
   },
   headerTitle: {
@@ -448,12 +469,16 @@ const S: Record<string, CSSProperties> = {
   },
 
   // --- CONTENT (V420.75: Nativer Scroll) ---
+  // V442.55: minHeight:0 — CSS-Flexbox: Flex-Items haben default min-height:auto,
+  // was sie daran hindert kleiner als ihr Content zu werden. Ohne 0 scrollt
+  // der Container bei vielen Dashboard-Cards nicht vollständig (Cohtml-Scroll-Bug).
   content: {
     padding: '16rem',
-    paddingBottom: '32rem',
+    paddingBottom: 0,  // V442.55: via Scroll-Spacer am Content-Ende (Cohtml ignoriert padding-bottom im overflow:auto)
     display: 'flex',
     flexDirection: 'column',
     flex: 1,
+    minHeight: 0,
     overflowY: 'auto',
   },
 
@@ -485,6 +510,7 @@ const S: Record<string, CSSProperties> = {
     marginBottom: '16rem',
   },
   // V420.77: Node ID Badge — absolute top-right im syncStatusBox
+  // V442.65: whiteSpace nowrap verhindert Zeilenumbruch bei langen Entity-IDs
   nodeIdBadge: {
     position: 'absolute',
     top: '6rem',
@@ -492,6 +518,7 @@ const S: Record<string, CSSProperties> = {
     fontSize: '9rem',
     color: TEXT_DIM,
     opacity: 0.7,
+    whiteSpace: 'nowrap',
   },
   syncStatusHeader: {
     display: 'flex',
@@ -863,12 +890,26 @@ const S: Record<string, CSSProperties> = {
     marginBottom: '12rem',
     background: WERDER_GREEN,
   },
-  dbLiveIndicator: {
-    width: '10rem',
-    height: '10rem',
+  // V442.50: LIVE-Badge (Punkt + Text)
+  dbLiveBadge: {
+    display: 'flex',
+    flexDirection: 'row',
+    alignItems: 'center',
+    padding: '2rem 8rem',
     marginRight: '10rem',
+    background: 'rgba(255, 255, 255, 0.2)',
+    fontSize: '9rem',
+    fontWeight: 700,
+    color: '#ffffff',
+    letterSpacing: '0.5rem',
+    flexShrink: 0,
+  },
+  dbLiveIndicator: {
+    width: '7rem',
+    height: '7rem',
+    marginRight: '5rem',
     background: '#ffffff',
-    boxShadow: '0 0 8rem rgba(255, 255, 255, 0.8)',
+    boxShadow: '0 0 6rem rgba(255, 255, 255, 0.9)',
     flexShrink: 0,
   },
   dbGroupName: {
@@ -913,9 +954,10 @@ const S: Record<string, CSSProperties> = {
   },
   dbCardIndex: {
     display: 'flex',
+    flexDirection: 'row', // V442.50: explizit row (Cohtml-Default ist column) — Icon + "#1"
     alignItems: 'center',
     justifyContent: 'center',
-    width: '42rem',
+    width: '48rem', // V442.50: 42→48 fuer Icon + Index
     height: '28rem',
     marginRight: '10rem',
     background: WERDER_GREEN,
@@ -926,6 +968,10 @@ const S: Record<string, CSSProperties> = {
   },
   dbCardIndexRef: {
     background: 'rgba(255, 180, 0, 0.9)',
+  },
+  // V442.73: Dritter State — alle Kreuzungen bilden definitiven Sync (Offset 0)
+  dbCardIndexSync: {
+    background: 'rgba(80, 160, 255, 0.9)',
   },
   // V420.86: Card Info als Mini-Kacheln-Grid
   dbCardInfoGrid: {
@@ -1022,6 +1068,33 @@ const S: Record<string, CSSProperties> = {
     background: 'linear-gradient(90deg, transparent, rgba(255, 200, 100, 0.5))',
     animation: 'waitingPulse 1.5s ease-in-out infinite',
   },
+  // V442.50: Phase-Dots — visuelle Phasen-Indikatoren unter dem Fortschrittsbalken
+  dbPhaseDots: {
+    display: 'flex',
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    padding: '6rem 0 4rem 0',
+  },
+  dbPhaseDot: {
+    width: '8rem',
+    height: '8rem',
+    marginRight: '5rem',
+    background: 'rgba(255, 255, 255, 0.15)',
+    flexShrink: 0,
+  },
+  dbPhaseDotActive: {
+    background: 'rgba(255, 165, 0, 0.8)',
+    boxShadow: '0 0 4rem rgba(255, 165, 0, 0.5)',
+  },
+  dbPhaseDotSync: {
+    border: `2rem solid ${WERDER_GREEN}`,
+    background: 'transparent',
+  },
+  dbPhaseDotSyncActive: {
+    background: WERDER_GREEN,
+    boxShadow: `0 0 4rem rgba(50, 180, 110, 0.5)`,
+  },
   dbStats: {
     display: 'flex',
     flexDirection: 'row',
@@ -1040,13 +1113,15 @@ const S: Record<string, CSSProperties> = {
   dbStatItemMargin: {
     marginRight: '6rem',
   },
-  // V420.86: dbStatIcon nicht mehr verwendet
+  // V442.50: dbStatIcon reaktiviert (Row-Layout)
   dbStatIcon: {
     width: '14rem',
     height: '14rem',
-    marginBottom: '4rem',
+    marginRight: '6rem',
     color: TEXT_DIM,
     flexShrink: 0,
+    display: 'flex',
+    alignItems: 'center',
   },
   dbStatValue: {
     fontSize: '13rem',
@@ -1063,6 +1138,7 @@ const S: Record<string, CSSProperties> = {
   },
   dbSummary: {
     display: 'flex',
+    flexDirection: 'row', // V442.50: explizit row (Cohtml-Default ist column — Multi-Node-Falle!)
     alignItems: 'center',
     justifyContent: 'center',
     padding: '10rem',
@@ -1079,6 +1155,8 @@ const S: Record<string, CSSProperties> = {
   },
 
   // --- TOAST ---
+  // V442.62: pointerEvents 'none' — Toast ist rein informativ und darf keine Klicks fangen.
+  // Ohne dies blockierte der unsichtbare (opacity:0) Toast nach Fade-Out die Tab-Buttons.
   toast: {
     position: 'absolute',
     top: '60rem',
@@ -1092,6 +1170,7 @@ const S: Record<string, CSSProperties> = {
     alignItems: 'center',
     zIndex: 200,
     opacity: 0,
+    pointerEvents: 'none',
     transition: 'opacity 0.2s',
   },
   toastVisible: {
@@ -1159,8 +1238,9 @@ const S: Record<string, CSSProperties> = {
 // SVG ICONS
 // =============================================================================
 
-const GreenWaveIcon = () => (
-  <svg width="32" height="32" viewBox="0 0 100 100" fill="none">
+// V442.50: size-parametrierbar (Default 32 fuer Header, 18 fuer Summary)
+const GreenWaveIcon = ({ size = 32 }: { size?: number }) => (
+  <svg width={size} height={size} viewBox="0 0 100 100" fill="none" style={{ flexShrink: 0 }}>
     <path d="M10 50 Q25 30 40 50 T70 50 T100 50" stroke={WERDER_GREEN_LIGHT} strokeWidth="6" fill="none" strokeLinecap="round"/>
     <circle cx="25" cy="40" r="8" fill={WERDER_GREEN_LIGHT}/>
     <circle cx="55" cy="40" r="8" fill={WERDER_GREEN_LIGHT}/>
@@ -1179,6 +1259,23 @@ const CloseIcon = () => (
 const CheckIcon = () => (
   <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke={WERDER_GREEN_LIGHT} strokeWidth="3">
     <path d="M5 12l5 5L20 7"/>
+  </svg>
+);
+
+// V442.50: Dashboard-Icons fuer Stats-Leiste
+const SyncIcon = ({ size = 14, color = TEXT_DIM }: { size?: number; color?: string }) => (
+  <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke={color} strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round">
+    <path d="M4 12a8 8 0 0 1 14.3-4.8"/>
+    <polyline points="18 2 18 7.5 12.5 7.5"/>
+    <path d="M20 12a8 8 0 0 1-14.3 4.8"/>
+    <polyline points="6 22 6 16.5 11.5 16.5"/>
+  </svg>
+);
+
+const OffsetIcon = ({ size = 14, color = TEXT_DIM }: { size?: number; color?: string }) => (
+  <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke={color} strokeWidth="2" strokeLinecap="round">
+    <circle cx="12" cy="12" r="9"/>
+    <path d="M12 7v5l3 3"/>
   </svg>
 );
 
@@ -1253,6 +1350,12 @@ export default function GreenWavePanel({ onClose }: GreenWavePanelProps) {
     return Math.min(capped, 90);
   }, [currentGroup, syncSettings]);
 
+  // V442.73: Prüfe ob ALLE Kreuzungen in der Gruppe Offset 0 haben (definitiver Sync)
+  const allZeroOffset = useMemo(() => {
+    if (!currentGroup?.intersections || currentGroup.intersections.length === 0) return false;
+    return currentGroup.intersections.every((i: IntersectionInfo) => i.offset === 0);
+  }, [currentGroup]);
+
   // V420.78: calculatedOffset useMemo entfernt (Offset-Rechner entfernt)
 
   const filteredGroups = useMemo(() => {
@@ -1280,9 +1383,23 @@ export default function GreenWavePanel({ onClose }: GreenWavePanelProps) {
     }, 2500);
   }, []);
 
+  // V442.96 (Zessons [6]): Beitritt sperren, solange die Selbstjustierung dieser
+  // Kreuzung aktiv ist (harte Exklusivitaet V442.92). Nur der BEITRITT — eine
+  // bestehende Mitgliedschaft (Alt-Zwitter-Save) bleibt verlassbar.
+  const joinBlockedByDynPhase = (syncSettings?.dynamicPhaseMode ?? 0) > 0 && (syncSettings?.syncGroupId ?? 0) <= 0;
+  useEffect(() => {
+    // Aktiviert der User die Automatik bei OFFENEM Dropdown, schliesst es sich mit.
+    if (joinBlockedByDynPhase && isDropdownOpen) setIsDropdownOpen(false);
+  }, [joinBlockedByDynPhase, isDropdownOpen]);
+
   const handleSelectGroup = useCallback((groupId: number) => {
     if (!syncSettings) return;
     const shouldSync = groupId > 0;
+    // V442.96: Guard gegen den offenen-Dropdown-Race — Beitritt abfangen, Austritt (0) erlauben.
+    if (shouldSync && (syncSettings.dynamicPhaseMode ?? 0) > 0 && syncSettings.syncGroupId <= 0) {
+      setIsDropdownOpen(false);
+      return;
+    }
     call("C2VM.TLE", "CallUpdateSyncSettings", JSON.stringify({
       syncGroupId: groupId, useSyncedCycle: shouldSync,
       cycleOffsetSeconds: syncSettings.cycleOffsetSeconds, syncPhaseIndex: syncSettings.syncPhaseIndex
@@ -1437,11 +1554,15 @@ export default function GreenWavePanel({ onClose }: GreenWavePanelProps) {
         </TabButton>
       </div>
 
-      {/* Info Banner */}
+      {/* Info Banner — V442.49: tab-spezifischer Default statt generischem Hover-Hint */}
       <div style={S.infoBanner}>
         <Info style={S.infoBannerIcon} />
         <div style={S.infoBannerText}>
-          {hoveredInfo || t("GWP_InfoBannerDefault", "Hover over elements for detailed descriptions.")}
+          {hoveredInfo || (
+            activeTab === 'intersection' ? t("GWP_InfoBannerIntersection", "Assign this intersection to a sync group and adjust its offset for green wave timing.")
+            : activeTab === 'groups' ? t("GWP_InfoBannerGroups", "Manage sync groups. Intersections in the same group share one base cycle.")
+            : t("GWP_InfoBannerDashboard", "Live overview of all intersections in the active sync group.")
+          )}
         </div>
       </div>
 
@@ -1482,21 +1603,31 @@ export default function GreenWavePanel({ onClose }: GreenWavePanelProps) {
               </div>
               {/* V420.77: Hero Cards immer sichtbar — disabled state wenn nicht synchronisiert */}
               <div style={S.syncInfoGrid}>
-                <div style={m(S.syncInfoItem, S.syncInfoItemAccent1, !isSyncing && S.syncInfoItemDisabled)}>
+                {/* V442.66: Hover-Infotexte auf Hero Cards */}
+                <div style={m(S.syncInfoItem, S.syncInfoItemAccent1, !isSyncing && S.syncInfoItemDisabled)}
+                  onMouseEnter={() => handleInfoHover(t("GWP_TT_Group", "The sync group this intersection belongs to."))}
+                  onMouseLeave={handleInfoLeave}
+                >
                   <Layers style={S.syncInfoIcon} />
                   <div style={m(S.syncInfoValue, { fontSize: isSyncing && currentGroup ? getGroupFontSize(currentGroup.groupName) : '14rem' })}>
                     {isSyncing && currentGroup ? currentGroup.groupName : '--'}
                   </div>
                   <div style={S.syncInfoLabel}>{t("GWP_Group", "Group")}</div>
                 </div>
-                <div style={m(S.syncInfoItem, S.syncInfoItemAccent2, !isSyncing && S.syncInfoItemDisabled)}>
+                <div style={m(S.syncInfoItem, S.syncInfoItemAccent2, !isSyncing && S.syncInfoItemDisabled)}
+                  onMouseEnter={() => handleInfoHover(t("GWP_TT_Offset", "Time delay relative to the reference intersection. Offset 0 means this IS the reference — all other offsets refer to it."))}
+                  onMouseLeave={handleInfoLeave}
+                >
                   <Clock style={S.syncInfoIcon} />
                   <div style={S.syncInfoValue}>
                     {isSyncing ? `${syncSettings.cycleOffsetSeconds}s` : '--'}
                   </div>
                   <div style={S.syncInfoLabel}>{t("GWP_Offset", "Offset")}</div>
                 </div>
-                <div style={m(S.syncInfoItem, S.syncInfoItemAccent3, !isSyncing && S.syncInfoItemDisabled, { marginRight: 0 })}>
+                <div style={m(S.syncInfoItem, S.syncInfoItemAccent3, !isSyncing && S.syncInfoItemDisabled, { marginRight: 0 })}
+                  onMouseEnter={() => handleInfoHover(t("GWP_TT_SyncPhase", "The traffic light phase that is synchronized across all intersections in the group."))}
+                  onMouseLeave={handleInfoLeave}
+                >
                   <div style={S.syncInfoIcon}><NumericIcon /></div>
                   <div style={S.syncInfoValue}>
                     {isSyncing ? `${syncSettings.syncPhaseIndex + 1}` : '--'}
@@ -1512,11 +1643,29 @@ export default function GreenWavePanel({ onClose }: GreenWavePanelProps) {
             <div style={S.section}>
               <div style={S.sectionTitle}>{t("GWP_AssignSyncGroup", "Assign Sync Group")}</div>
 
+              {/* V442.96 (Zessons [6]): Das Panel kann offen bleiben, waehrend der User an
+                  DERSELBEN Kreuzung die Selbstjustierung aktiviert — bisher blieb die
+                  Zuweisung hier klickbar und lief erst in den Backend-Reject. Jetzt graut
+                  der Block im selben Moment aus (Binding-getrieben) und erklaert warum.
+                  Nur der BEITRITT ist gesperrt; eine bestehende Mitgliedschaft
+                  (Alt-Zwitter) bleibt verlassbar — syncGroupId > 0 sperrt nie. */}
+              {joinBlockedByDynPhase && (
+                <div style={{
+                  display: 'flex', flexDirection: 'row' as const, alignItems: 'center',
+                  padding: '8rem 10rem', marginBottom: '8rem',
+                  background: 'rgba(245, 158, 11, 0.08)',
+                  border: '1rem solid rgba(245, 158, 11, 0.25)',
+                  color: 'rgba(245, 180, 60, 0.95)', fontSize: '10.5rem', lineHeight: 1.35
+                }}>
+                  {t('GreenWaveBlockedDynPhaseTooltip', 'Not available: self-adjusting phases are active. Green Wave and self-adjusting phases are mutually exclusive — deactivate self-adjustment first.')}
+                </div>
+              )}
+
               {/* Dropdown */}
-              <div style={S.dropdownContainer}>
+              <div style={joinBlockedByDynPhase ? { ...S.dropdownContainer, opacity: 0.45 } : S.dropdownContainer}>
                 <div
-                  style={isDropdownOpen ? S.dropdownTriggerOpen : S.dropdownTrigger}
-                  onClick={() => setIsDropdownOpen(!isDropdownOpen)}
+                  style={isDropdownOpen ? S.dropdownTriggerOpen : (joinBlockedByDynPhase ? { ...S.dropdownTrigger, cursor: 'not-allowed' as const } : S.dropdownTrigger)}
+                  onClick={() => !joinBlockedByDynPhase && setIsDropdownOpen(!isDropdownOpen)}
                 >
                   <div style={currentGroup ? S.dropdownTriggerTextSelected : S.dropdownTriggerText}>
                     {currentGroup ? currentGroup.groupName : t("GWP_NoGroupSelected", "No group selected")}
@@ -1563,7 +1712,7 @@ export default function GreenWavePanel({ onClose }: GreenWavePanelProps) {
                           <span>{group.groupName}</span>
                           <div style={S.flexRowCenter}>
                             <div style={S.dropdownBadge}>{group.intersectionCount}</div>
-                            <span style={S.groupCycleLabel}>{group.baseCycleDuration}s</span>
+                            <span style={S.groupCycleLabel}>{`${group.baseCycleDuration}s`}</span>
                           </div>
                         </DropdownItem>
                       ))}
@@ -1573,9 +1722,11 @@ export default function GreenWavePanel({ onClose }: GreenWavePanelProps) {
               </div>
 
               {/* Buttons */}
-              <div style={S.buttonRow}>
+              <div style={joinBlockedByDynPhase ? { ...S.buttonRow, opacity: 0.45 } : S.buttonRow}>
                 <div style={S.buttonRowItem}>
-                  <ActionButton onClick={handleCreateGroup}>{t("GWP_NewGroup", "+ New Group")}</ActionButton>
+                  {/* V442.96 (Zessons [6]): Neue-Gruppe-Flow endet bei aktiver
+                      Selbstjustierung ohnehin im Backend-Reject — hier direkt sperren. */}
+                  <ActionButton onClick={() => { if (!joinBlockedByDynPhase) handleCreateGroup(); }}>{t("GWP_NewGroup", "+ New Group")}</ActionButton>
                 </div>
                 {currentGroup && !isRenaming && (
                   <div style={S.buttonRowItemLast}>
@@ -1589,6 +1740,7 @@ export default function GreenWavePanel({ onClose }: GreenWavePanelProps) {
               {/* Rename Input */}
               {isRenaming && currentGroup && renamingGroupId === currentGroup.groupId && (
                 <div style={S.renameContainer}>
+                  {/* V442.49: maxLength=60 als Frontend-Guard (Backend FixedString64Bytes = max 61 UTF-8-Bytes, SER-1 Guard) */}
                   <input
                     style={S.renameInput}
                     value={renameValue}
@@ -1597,6 +1749,7 @@ export default function GreenWavePanel({ onClose }: GreenWavePanelProps) {
                       if (e.key === 'Enter') handleConfirmRename();
                       if (e.key === 'Escape') { setIsRenaming(false); setRenamingGroupId(null); }
                     }}
+                    maxLength={60}
                     autoFocus
                   />
                   <ActionButton onClick={handleConfirmRename}>OK</ActionButton>
@@ -1631,7 +1784,7 @@ export default function GreenWavePanel({ onClose }: GreenWavePanelProps) {
                   >
                     <div style={S.sliderHeader}>
                       <div style={S.sliderLabel}>{t("GWP_TimeDelay", "Time Delay")}</div>
-                      <div style={S.sliderValue}>{localOffsetValue !== null ? localOffsetValue : Math.min(syncSettings.cycleOffsetSeconds, maxOffset)}s</div>
+                      <div style={S.sliderValue}>{`${localOffsetValue !== null ? localOffsetValue : Math.min(syncSettings.cycleOffsetSeconds, maxOffset)}s`}</div>
                     </div>
                     <OffsetSliderTrack
                       ref={sliderTrackRef}
@@ -1644,7 +1797,7 @@ export default function GreenWavePanel({ onClose }: GreenWavePanelProps) {
                   {/* V420.78: Hint line under slider with cycle info */}
                   <div style={S.sliderHint}>
                     <span>{t("GWP_TimeDelayHint", "Seconds after reference (0)")}</span>
-                    <span style={S.sliderHintCycle}>{t("OwnCycle", "Own Cycle")}: {syncSettings.totalCycleDuration}s</span>
+                    <span style={S.sliderHintCycle}>{`${t("OwnCycle", "Own Cycle")}: ${syncSettings.totalCycleDuration}s`}</span>
                   </div>
                 </div>
               </>
@@ -1660,7 +1813,7 @@ export default function GreenWavePanel({ onClose }: GreenWavePanelProps) {
             {/* Add Button (im Depot Zone Stil) */}
             <AddGroupButton onClick={handleCreateGroup}>
               <span style={S.groupsAddBtnIcon}><PlusIcon /></span>
-              {t("GWP_NewGroup_Add", "Neue Gruppe")}
+              {t("GWP_NewGroup_Add", "New Group")}
             </AddGroupButton>
 
             {/* Divider */}
@@ -1701,6 +1854,7 @@ export default function GreenWavePanel({ onClose }: GreenWavePanelProps) {
                           {/* Name oder Rename-Input */}
                           {isRenaming && renamingGroupId === group.groupId ? (
                             <div style={{ display: 'flex', flex: '1 1 0%', minWidth: 0 }}>
+                              {/* V442.49: maxLength=60 — siehe Tab 1 Rename */}
                               <input
                                 style={S.renameInput}
                                 value={renameValue}
@@ -1709,6 +1863,7 @@ export default function GreenWavePanel({ onClose }: GreenWavePanelProps) {
                                   if (e.key === 'Enter') handleConfirmRename();
                                   if (e.key === 'Escape') { setIsRenaming(false); setRenamingGroupId(null); }
                                 }}
+                                maxLength={60}
                                 autoFocus
                               />
                               <ActionButton onClick={handleConfirmRename} style={{ marginLeft: '6rem' }}>OK</ActionButton>
@@ -1726,7 +1881,7 @@ export default function GreenWavePanel({ onClose }: GreenWavePanelProps) {
                                 </div>
                                 <div style={S.groupListBadge}>
                                   <div style={S.groupListBadgeIcon}><Clock /></div>
-                                  {group.baseCycleDuration}s
+                                  {`${group.baseCycleDuration}s`}
                                 </div>
                               </div>
 
@@ -1782,10 +1937,13 @@ export default function GreenWavePanel({ onClose }: GreenWavePanelProps) {
                 <div style={S.emptyStateText}>{t("GWP_SelectGroupHint", "Select a group in the 'Intersection' tab to see details.")}</div>
               </div>
             ) : currentGroup.intersectionCount === 0 ? (
-              /* Empty State: Gruppe ohne Kreuzungen */
+              /* Empty State: Gruppe ohne Kreuzungen — V442.50: LIVE-Badge */
               <>
                 <div style={S.dbHeader}>
-                  <div style={S.dbLiveIndicator} />
+                  <div style={S.dbLiveBadge}>
+                    <div style={S.dbLiveIndicator} />
+                    {`LIVE`}
+                  </div>
                   <div style={S.dbGroupName}>{currentGroup.groupName}</div>
                   <div style={S.dbHeaderBadges}>
                     <div style={S.dbHeaderBadge}>{t("GWP_NoIntersections", "No intersections")}</div>
@@ -1799,9 +1957,12 @@ export default function GreenWavePanel({ onClose }: GreenWavePanelProps) {
             ) : (
               /* Dashboard mit Kreuzungen */
               <>
-                {/* Header */}
+                {/* Header — V442.50: LIVE-Badge statt nacktem Punkt */}
                 <div style={S.dbHeader}>
-                  <div style={S.dbLiveIndicator} />
+                  <div style={S.dbLiveBadge}>
+                    <div style={S.dbLiveIndicator} />
+                    {`LIVE`}
+                  </div>
                   <div style={S.dbGroupName}>{currentGroup.groupName}</div>
                   <div style={S.dbHeaderBadges}>
                     <div style={S.dbHeaderBadge}>
@@ -1810,7 +1971,7 @@ export default function GreenWavePanel({ onClose }: GreenWavePanelProps) {
                     </div>
                     <div style={S.dbHeaderBadge}>
                       <Clock style={{ width: '12rem', height: '12rem', marginRight: '4rem' }} />
-                      {currentGroup.baseCycleDuration}s
+                      {`${currentGroup.baseCycleDuration}s`}
                     </div>
                   </div>
                 </div>
@@ -1821,31 +1982,39 @@ export default function GreenWavePanel({ onClose }: GreenWavePanelProps) {
                     key={intersection.entity}
                     style={m(S.dbCard, intersection.isSyncPhaseActive && S.dbCardActive)}
                   >
-                    {/* Top Row: Index + Mini-Kacheln + Status Badges — V420.86 */}
+                    {/* Top Row: Icon + Index + Mini-Kacheln + Status Badges — V442.50, V442.73: offset-basierte Farbe */}
                     <div style={S.dbCardTop}>
-                      <div style={m(S.dbCardIndex, intersection.isReference && S.dbCardIndexRef)}>
-                        #{intersection.index}
+                      <div
+                        style={m(S.dbCardIndex,
+                          allZeroOffset ? S.dbCardIndexSync
+                          : intersection.offset === 0 && S.dbCardIndexRef
+                        )}
+                        onMouseEnter={() => handleInfoHover(
+                          allZeroOffset
+                            ? t('GWP_TT_IndexSync', 'All intersections form a definitive sync without offset — they switch simultaneously.')
+                            : intersection.offset === 0
+                              ? t('GWP_TT_IndexRef', 'This intersection has 0s offset and serves as a reference for the group.')
+                              : t('GWP_TT_IndexNormal', 'This intersection has a time offset and synchronizes with a delay to the reference.')
+                        )}
+                        onMouseLeave={handleInfoLeave}
+                      >
+                        <SignIntersection style={{ width: '12rem', height: '12rem', marginRight: '4rem', flexShrink: 0 }} />
+                        {`#${intersection.index}`}
                       </div>
                       <div style={S.dbCardInfoGrid}>
                         <InfoTile>
-                          <div style={S.dbCardInfoLabel}>{t("GWP_DB_Phases", "PHASES")}</div>
+                          <div style={m(S.dbCardInfoLabel, { display: 'flex', flexDirection: 'row', alignItems: 'center' })}><PhasesIcon />{t("GWP_DB_Phases", "PHASES")}</div>
                           <div style={m(S.dbCardInfoValue, { fontSize: getValueFontSize(intersection.phaseCount) })}>
                             {intersection.phaseCount}
                           </div>
                         </InfoTile>
                         <InfoTile>
-                          <div style={S.dbCardInfoLabel}>{t("GWP_DB_Cycle", "CYCLE")}</div>
+                          <div style={m(S.dbCardInfoLabel, { display: 'flex', flexDirection: 'row', alignItems: 'center' })}><CycleIcon />{t("GWP_DB_Cycle", "CYCLE")}</div>
                           <div style={m(S.dbCardInfoValue, { fontSize: getValueFontSize(intersection.cycleDuration + 's') })}>
-                            {intersection.cycleDuration}s
+                            {`${intersection.cycleDuration}s`}
                           </div>
                         </InfoTile>
-                        {intersection.isReference && (
-                          <InfoTile $isRef>
-                            <div style={m(S.dbCardInfoValue, { fontSize: '11rem', width: '100%', textAlign: 'center' })}>
-                              {t("GWP_DB_Ref", "REF")}
-                            </div>
-                          </InfoTile>
-                        )}
+                        {/* V442.65: REF-Kachel entfernt. V442.73: Index-Badge hat 3 Farben (gruen/orange/blau je Offset-Konstellation) */}
                       </div>
                       <div style={S.dbCardBadges}>
                         <div style={m(S.dbBadgeSync, !intersection.isSynced && S.dbBadgeSyncOff)}>
@@ -1886,29 +2055,53 @@ export default function GreenWavePanel({ onClose }: GreenWavePanelProps) {
                           <div style={S.dbProgressWaiting} />
                         )}
                       </div>
+                      {/* V442.50: Phase-Dots — visueller Phasen-Indikator */}
+                      <div style={S.dbPhaseDots}>
+                        {Array.from({ length: intersection.phaseCount }, (_, i) => {
+                          const phaseNum = i + 1; // 1-basiert
+                          const syncPhaseNum = intersection.syncPhase + 1;
+                          const isCurrent = intersection.currentPhase === i;
+                          const isSyncPhase = phaseNum === syncPhaseNum;
+                          return (
+                            <div
+                              key={i}
+                              style={m(
+                                S.dbPhaseDot,
+                                isSyncPhase && !isCurrent && S.dbPhaseDotSync,
+                                isSyncPhase && isCurrent && S.dbPhaseDotSyncActive,
+                                !isSyncPhase && isCurrent && S.dbPhaseDotActive,
+                                i === intersection.phaseCount - 1 && { marginRight: 0 }
+                              )}
+                            />
+                          );
+                        })}
+                      </div>
                     </div>
 
-                    {/* Stats — V420.86: Nur OFFSET + ZYKLUS, inline Layout */}
+                    {/* Stats — V442.50: Icons + OFFSET + SYNC PHASE */}
                     <div style={S.dbStats}>
                       <div style={m(S.dbStatItem, S.dbStatItemMargin)}>
+                        <div style={S.dbStatIcon}><OffsetIcon /></div>
                         <div style={S.dbStatLabel}>{t("GWP_DB_Offset", "OFFSET")}</div>
-                        <div style={S.dbStatValue}>{intersection.offset}s</div>
+                        <div style={S.dbStatValue}>{`${intersection.offset}s`}</div>
                       </div>
                       <div style={S.dbStatItem}>
-                        <div style={S.dbStatLabel}>{t("GWP_DB_Cycle", "CYCLE")}</div>
-                        <div style={S.dbStatValue}>{intersection.cycleDuration}s</div>
+                        <div style={S.dbStatIcon}><SyncIcon /></div>
+                        <div style={S.dbStatLabel}>{t("GWP_DB_SyncPhase", "SYNC PHASE")}</div>
+                        <div style={S.dbStatValue}>{`P${intersection.syncPhase + 1}`}</div>
                       </div>
                     </div>
                   </div>
                 ))}
 
-                {/* Summary */}
+                {/* Summary — V442.50: Icon + Single-Node-Text (Cohtml Multi-Node-Falle vermeiden) */}
                 <div style={S.dbSummary}>
-                  {t("GWP_DB_BaseCycle", "Base Cycle")}:
-                  <span style={S.dbSummaryHighlight}>{currentGroup.baseCycleDuration}s</span>
-                  · {t("GWP_DB_GreenWaveLabel", "Green Wave")}:
+                  <GreenWaveIcon size={18} />
+                  <span style={{ marginLeft: '8rem' }}>{`${t("GWP_DB_BaseCycle", "Base Cycle")}:`}</span>
+                  <span style={S.dbSummaryHighlight}>{`${currentGroup.baseCycleDuration}s`}</span>
+                  <span>{`· ${t("GWP_DB_GreenWaveLabel", "Green Wave")}:`}</span>
                   <span style={S.dbSummaryHighlight}>
-                    {currentGroup.intersections?.filter(i => i.isSyncPhaseActive).length || 0}/{currentGroup.intersections?.length || 0}
+                    {`${currentGroup.intersections?.filter(i => i.isSyncPhaseActive).length || 0}/${currentGroup.intersections?.length || 0}`}
                   </span>
                 </div>
               </>
@@ -1916,6 +2109,9 @@ export default function GreenWavePanel({ onClose }: GreenWavePanelProps) {
           </>
         )}
 
+        {/* V442.55: Scroll-Spacer — Cohtml ignoriert padding-bottom auf overflow:auto-Containern,
+            letztes Dashboard-Element war deshalb am Panel-Ende abgeschnitten (Jens-Befund [1]) */}
+        <div style={{ height: '32rem', flexShrink: 0 }} />
       </div>
     </div>
   );

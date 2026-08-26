@@ -1,7 +1,6 @@
 #if TCZ_ENABLED
 using System.Collections.Generic;
 using C2VM.TrafficToolEssentials.Components;
-using Colossal.Logging;
 using Colossal.Serialization.Entities;
 using Game;
 using Unity.Collections;
@@ -17,7 +16,6 @@ namespace C2VM.TrafficToolEssentials.Systems.MobilityHub;
 /// </summary>
 public partial class TrafficControlZoneSystem : GameSystemBase
 {
-    private static ILog s_Log = LogManager.GetLogger(nameof(TrafficControlZoneSystem));
 
     // Queries
     private EntityQuery m_ZoneQuery;
@@ -38,7 +36,7 @@ public partial class TrafficControlZoneSystem : GameSystemBase
             ComponentType.ReadOnly<TrafficControlZoneData>()
         );
 
-        Mod.LogInfo("[TrafficControlZoneSystem] V372: System created");
+        Mod.LogDebug("[TrafficControlZoneSystem] V372: System created"); // V442.41: DEBUG (Boot-Spur)
     }
 
     protected override void OnUpdate()
@@ -50,7 +48,7 @@ public partial class TrafficControlZoneSystem : GameSystemBase
     {
         base.OnGameLoadingComplete(purpose, mode);
 
-        Mod.LogInfo($"[TrafficControlZoneSystem] V372: OnGameLoadingComplete (Purpose={purpose}, Mode={mode})");
+        Mod.LogDebug($"[TrafficControlZoneSystem] V372: OnGameLoadingComplete (Purpose={purpose}, Mode={mode})"); // V442.41: DEBUG (Load-Spur)
 
         m_HasRecoveredAfterLoad = false;
         RecoverAfterLoad();
@@ -74,7 +72,7 @@ public partial class TrafficControlZoneSystem : GameSystemBase
 
         RecalculateCentroid(zoneEntity);
 
-        Mod.LogInfo($"[TrafficControlZoneSystem] V372: Zone {zoneId} refreshed");
+        Mod.LogDebug($"[TrafficControlZoneSystem] V372: Zone {zoneId} refreshed"); // V442.41: DEBUG (UI-Navigation)
         return true;
     }
 
@@ -107,13 +105,13 @@ public partial class TrafficControlZoneSystem : GameSystemBase
     {
         if (points == null || points.Count < 3)
         {
-            Mod.LogInfo("[TrafficControlZoneSystem] CreateZone failed: Need at least 3 points");
+            Mod.LogDebug("[TrafficControlZoneSystem] CreateZone failed: Need at least 3 points"); // V442.41: DEBUG (Eingabe-Validierung)
             return Entity.Null;
         }
 
         if (points.Count > 20)
         {
-            Mod.LogInfo("[TrafficControlZoneSystem] CreateZone: Truncating to 20 points");
+            Mod.LogWarn("[TrafficControlZoneSystem] CreateZone: Truncating to 20 points"); // V442.41: WARN (User-Daten werden gekappt = WARN)
             points = points.GetRange(0, 20);
         }
 
@@ -401,7 +399,7 @@ public partial class TrafficControlZoneSystem : GameSystemBase
 
         RecoverNextZoneId();
 
-        Mod.LogInfo("[TrafficControlZoneSystem] V372: Recovery complete");
+        Mod.LogDebug("[TrafficControlZoneSystem] V372: Recovery complete"); // V442.41: DEBUG (Recovery-Spur ohne Zahl)
     }
 
     private void RecoverNextZoneId()
@@ -425,7 +423,7 @@ public partial class TrafficControlZoneSystem : GameSystemBase
         m_NextZoneId = maxId + 1;
         entities.Dispose();
 
-        Mod.LogInfo($"[TrafficControlZoneSystem] V372: NextZoneId={m_NextZoneId}");
+        Mod.LogDebug($"[TrafficControlZoneSystem] V372: NextZoneId={m_NextZoneId}"); // V442.41: DEBUG (Recovery-Detail)
     }
 
     public void ResetRecoveryFlag()

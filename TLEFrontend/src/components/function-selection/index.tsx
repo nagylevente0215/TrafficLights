@@ -279,6 +279,28 @@ const ZoneIcon = () => (
   </svg>
 );
 
+// V427.1: Flow Rivers Icon — 3 horizontale Wellenlinien (Fluss)
+const RiversIcon = () => (
+  <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="rgba(255,255,255,0.85)" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+    <path d="M3 8c3-2 6 2 9 0s6-2 9 0" />
+    <path d="M3 13c3-2 6 2 9 0s6-2 9 0" />
+    <path d="M3 18c3-2 6 2 9 0s6-2 9 0" />
+  </svg>
+);
+
+// V442.55 Opus-5-Design: Equalizer/3-Regler fuer Menue-Button (20x20).
+// Versetzte Knopf-Positionen (15/8/13) — identisches Motiv wie SimSettingsHeaderIcon.
+const SimSettingsIcon = () => (
+  <svg width="20" height="20" viewBox="0 0 24 24" fill="none">
+    <line x1="4" y1="7" x2="20" y2="7" stroke="rgba(255,255,255,0.85)" strokeWidth="2" strokeLinecap="round"/>
+    <line x1="4" y1="12" x2="20" y2="12" stroke="rgba(255,255,255,0.85)" strokeWidth="2" strokeLinecap="round"/>
+    <line x1="4" y1="17" x2="20" y2="17" stroke="rgba(255,255,255,0.85)" strokeWidth="2" strokeLinecap="round"/>
+    <circle cx="15" cy="7" r="2.2" fill="rgba(255,255,255,0.85)"/>
+    <circle cx="8" cy="12" r="2.2" fill="rgba(255,255,255,0.85)"/>
+    <circle cx="13" cy="17" r="2.2" fill="rgba(255,255,255,0.85)"/>
+  </svg>
+);
+
 // =============================================================================
 // COMPONENT
 // =============================================================================
@@ -286,10 +308,12 @@ const ZoneIcon = () => (
 interface FunctionSelectionProps {
   onOpenMobilityHub?: () => void;  // Fuer zukuenftige Verwendung
   onOpenTransitOps?: () => void;
+  onOpenFlowRivers?: () => void;  // V427.1: Flow Rivers
+  onOpenSimSettings?: () => void;  // V442.55: Simulationseinstellungen
   onClose?: () => void;
 }
 
-export default function FunctionSelection({ onOpenTransitOps, onClose }: FunctionSelectionProps) {
+export default function FunctionSelection({ onOpenTransitOps, onOpenFlowRivers, onOpenSimSettings, onClose }: FunctionSelectionProps) {
   const locale = useContext(LocaleContext);
 
   // Helper fuer lokalisierte Strings
@@ -344,6 +368,22 @@ export default function FunctionSelection({ onOpenTransitOps, onClose }: Functio
               <DashboardIcon />
             </IconBox>
             <ButtonText>{t('TRANSIT_MenuButton', 'Verkehrsleitzentrale')}</ButtonText>
+          </FunctionButton>
+
+          {/* V427.1: Flow Rivers Button */}
+          <FunctionButton onClick={onOpenFlowRivers ?? (() => {})}>
+            <IconBox>
+              <RiversIcon />
+            </IconBox>
+            <ButtonText>{t('FR_MenuButton', 'Verkehrsfluss')}</ButtonText>
+          </FunctionButton>
+
+          {/* V442.55: Simulationseinstellungen */}
+          <FunctionButton onClick={onOpenSimSettings ?? (() => {})}>
+            <IconBox>
+              <SimSettingsIcon />
+            </IconBox>
+            <ButtonText>{t('SIM_MenuButton', 'Simulationseinstellungen')}</ButtonText>
           </FunctionButton>
 
           {/* Button 3: Traffic Control Zones — Coming Soon */}

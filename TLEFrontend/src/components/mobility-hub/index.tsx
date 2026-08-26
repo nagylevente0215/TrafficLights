@@ -158,7 +158,12 @@ const DrawingOverlay = styled.div`
   gap: 12rem;
 `;
 
+// V442.31-Fix (gleiche Klasse wie Depot-Zones-Zeichenmodus): mehrere JSX-Text-Nodes im
+// Cohtml-Default-Column-Flex = eine Zeile je Node -> EIN Text-Node + explizite Row.
 const DrawingText = styled.div`
+  display: flex;
+  flex-direction: row;
+  align-items: center;
   font-size: 13rem;
   font-weight: 600;
   color: ${TCZ_ORANGE_LIGHT};
@@ -1036,7 +1041,7 @@ export const MobilityHubPanel = ({ onClose }: MobilityHubPanelProps) => {
       {data.isDrawingZone && (
         <DrawingOverlay>
           <DrawingText>
-            {t('TCZ_DrawingZone', 'Drawing zone...')} ({data.zonePointCount}/{data.maxZonePoints})
+            {`${t('TCZ_DrawingZone', 'Drawing zone...')} (${data.zonePointCount}/${data.maxZonePoints})`}
           </DrawingText>
           <Button $variant="danger" onClick={() => trigger("C2VM.TLE", "CallCancelZoneDrawing", "{}")}>
             {t('TCZ_Cancel', 'Cancel')}
@@ -1050,7 +1055,7 @@ export const MobilityHubPanel = ({ onClose }: MobilityHubPanelProps) => {
           $variant="primary"
           onClick={() => trigger("C2VM.TLE", "CallStartZoneDrawing", "{}")}
         >
-          [+] {t('TCZ_DrawZone', 'Draw Zone')}
+          {`[+] ${t('TCZ_DrawZone', 'Draw Zone')}`}
         </Button>
       )}
 
@@ -1184,7 +1189,7 @@ export const MobilityHubPanel = ({ onClose }: MobilityHubPanelProps) => {
                     {zone.throughTrafficEnabled && (
                       <>
                         <div style={{ fontSize: '11rem', color: 'var(--textColorDim)', marginBottom: '4rem' }}>
-                          {t('TCZ_Penalty', 'Penalty')}: {zone.throughTrafficPenalty}%
+                          {`${t('TCZ_Penalty', 'Penalty')}: ${zone.throughTrafficPenalty}%`}
                         </div>
                         <ThroughTrafficRow>
                           <ThroughTrafficButton onClick={() => handleChangeThroughTraffic(zone.zoneId, zone.throughTrafficPenalty, -10)}>
@@ -1366,7 +1371,7 @@ export const MobilityHubPanel = ({ onClose }: MobilityHubPanelProps) => {
           <ModalContent onClick={(e: React.MouseEvent) => e.stopPropagation()}>
             <ModalTitle>{t('TCZ_DeleteTitle', 'Delete Zone?')}</ModalTitle>
             <ModalText>
-              {t('TCZ_DeleteConfirm', 'Are you sure you want to delete')} "{deleteModalZone.name}"?
+              {`${t('TCZ_DeleteConfirm', 'Are you sure you want to delete')} "${deleteModalZone.name}"?`}
             </ModalText>
             <ModalText style={{ fontSize: '10rem', color: 'var(--textColorDimmer)' }}>
               {t('TCZ_DeleteConfirm2', 'This action cannot be undone.')}

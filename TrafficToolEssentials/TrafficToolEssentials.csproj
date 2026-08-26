@@ -8,7 +8,7 @@
 
         <AssemblyName>C2VM.TrafficToolEssentials</AssemblyName>
         <RootNamespace>C2VM.TrafficToolEssentials</RootNamespace>
-        <Version>3.0.8</Version>
+        <Version>3.2.0</Version>
 
         <!--The file where mod information which is required for publishing mod on PDX mods are stored-->
         <PublishConfigurationPath>Properties\PublishConfiguration.xml</PublishConfigurationPath>
@@ -141,6 +141,11 @@
         <Copy SourceFiles="..\TLEFrontend\dist\C2VM.TrafficToolEssentials.mjs" DestinationFolder="$(OutDir)\" />
         <Copy SourceFiles="..\TLEFrontend\mod.json" DestinationFolder="$(OutDir)\" />
         <Copy SourceFiles="Properties\Thumbnail.png" DestinationFolder="$(OutDir)\" />
+        <!-- V442.19: TTE-Icon fuer das FlowRivers-Infoview. Das Spiel hostet das Verzeichnis des
+             UI-Moduls (.mjs) unter coui://ui-mods/ (ModManager.AddHostLocation) - der Backend-Code
+             referenziert coui://ui-mods/images/C2VM-TTE-Icon.svg. Eindeutiger Dateiname, weil sich
+             alle Mods den ui-mods-Host teilen. -->
+        <Copy SourceFiles="..\TLEFrontend\src\assets\tte-icon.svg" DestinationFiles="$(OutDir)\images\C2VM-TTE-Icon.svg" />
         <Message Text="[BuildFrontend] Dateien kopiert nach $(OutDir)" Importance="high" />
     </Target>
 
@@ -616,14 +621,6 @@
   </ItemGroup>
         <Copy SourceFiles="@(LaneSystemFiles)" DestinationFolder="$(OutDir)\" />
     </Target>
-
-    <PropertyGroup Condition="'$(Verbosity)' == 'Verbose'">
-        <DefineConstants>$(DefineConstants);VERBOSITY_VERBOSE</DefineConstants>
-    </PropertyGroup>
-
-    <PropertyGroup Condition="'$(Verbosity)' == 'Debug'">
-        <DefineConstants>$(DefineConstants);VERBOSITY_VERBOSE;VERBOSITY_DEBUG</DefineConstants>
-    </PropertyGroup>
 
     <PropertyGroup Condition="'$(ShowCanaryBuildWarning)' == 'true'">
         <DefineConstants>$(DefineConstants);SHOW_CANARY_BUILD_WARNING</DefineConstants>

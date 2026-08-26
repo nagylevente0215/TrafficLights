@@ -212,6 +212,7 @@
   GWP_NoMatches: "No matches for",
   GWP_RemoveFromGroup: "Remove from Group",
   GWP_DeleteGroup: "Delete Group",
+  GWP_NoIntersection: "Select an intersection with custom phases.", // V442.51: was missing — fallback always showed English
   GWP_NoIntersections: "No intersections",
   GWP_GroupsHint: "Groups without intersections can be deleted. Add intersections in the 'Intersection' tab.",
   GWP_SelectGroupHint: "Select a group in the 'Intersection' tab to see details.",
@@ -221,14 +222,21 @@
   GWP_SyncEnabled: "Sync enabled!",
   GWP_SyncDisabled: "Sync disabled",
   GWP_NewGroupCreated: "New group created!",
-  GWP_GroupRenamed: "Group renamed to",
+  GWP_GroupRenamed: "Group renamed", // V442.51: "to" removed — toast doesn't append name
   GWP_GroupDeleted: "Group deleted",
   GWP_IntersectionRemoved: "Intersection removed from group",
   GWP_OffsetSet: "Offset set to",
 
   // Green Wave Panel - Tooltips
   GWP_TT_EnableSync: "Enables synchronization of this intersection with the group.",
+  // V442.66: Hover info texts for Tab 1 Hero Cards
+  GWP_TT_Group: "The sync group this intersection belongs to.",
+  GWP_TT_Offset: "Time delay relative to the reference intersection. Offset 0 means this IS the reference — all other offsets refer to it.",
   GWP_TT_SyncPhase: "Select which phase to synchronize. Phase #1 should be the main direction (Green Wave).",
+  // V442.73: Hover texts for dashboard indicators
+  GWP_TT_IndexSync: "All intersections form a definitive sync without offset — they switch simultaneously.",
+  GWP_TT_IndexRef: "This intersection has 0s offset and serves as a reference for the group.",
+  GWP_TT_IndexNormal: "This intersection has a time offset and synchronizes with a delay to the reference.",
   GWP_TT_CycleOffset: "Time offset in seconds from the group base cycle.",
   GWP_TT_Distance: "Distance to the previous intersection in meters.",
   GWP_TT_Speed: "Traffic speed on the road.",
@@ -253,6 +261,7 @@
   GWP_DB_ReadyToSwitch: "Ready to switch",
   GWP_DB_Offset: "OFFSET",
   GWP_DB_Cycle: "CYCLE",
+  GWP_DB_SyncPhase: "SYNC PHASE", // V442.49: replaces redundant CYCLE in dashboard stats
   GWP_DB_Roads: "ROADS",
   GWP_DB_Lanes: "LANES",
   GWP_DB_Pedestrians: "PED.",
@@ -325,6 +334,49 @@
   FlowMedium: "Normal Flow",
   GreenWaveDisabledTooltip: "Only available with custom phases",
   GreenWaveDisabledHint: "Enable \"Custom Phase\" first to use Green Wave.",
+  // V442.69: Dynamic Phase Durations
+  DynPhase_Title: "Self-Adjusting Phases",
+  DynPhase_Coarse: "Coarse",
+  DynPhase_Standard: "Standard",
+  DynPhase_Precise: "Precise",
+  DynPhase_On: "ON",
+  DynPhase_Off: "OFF",
+  DynPhase_ModeLabel: "ADAPTATION MODE",
+  DynPhase_ActiveHint: "Phase durations are automatically adjusted based on traffic conditions.",
+  DynPhase_DisabledGW: "Not available while Green Wave is active.",
+  // V443.4: hover texts shortened (fixed info-header height; de is the master copy).
+  DynPhase_HoverBlockedGW: "Not available: this intersection is part of a green wave. Remove it from its sync group first.",
+  GreenWaveBlockedDynPhaseTooltip: "Not available: self-adjusting phases are active. Deactivate the automation first.",
+  DynPhase_DisabledPattern: "Only available with custom phases.",
+  // V442.74: DynPhase Redesign — new keys
+  // V442.96: HoverInfo shortened (overflowed the info header, Zessons [1]); CycleProgress/
+  // LastAdjust replaced by SVG icons; new hover keys for window/reset/history/calibration.
+  DynPhase_HoverInfo: "Adjusts phase durations automatically to traffic (8-90s). Your slider values return on deactivation.",
+  DynPhase_CoarseHover: "Calm adaptation: adjusts every 4 signal cycles. Ideal for stable traffic patterns.",
+  DynPhase_StandardHover: "Balanced adaptation: adjusts every 3 signal cycles. Recommended for most intersections.",
+  DynPhase_PreciseHover: "Reactive adaptation: adjusts after every signal cycle. For intersections with rapidly changing traffic.",
+  DynPhase_Active: "Active",
+  DynPhase_Progress: "Calibration",
+  DynPhase_Cycle: "Cycle",
+  DynPhase_Round: "Round",
+  DynPhase_ActiveDetail: "Adjusts the phase durations after every completed observation window.",
+  DynPhase_WindowHover: "The observation window: each segment is one phase start. Once every phase completed its cycles, the durations are adjusted.",
+  DynPhase_ResetHover: "Start a fresh measurement: discards the learned durations and calibration of this intersection and observes from scratch.",
+  DynPhase_ResetShort: "Reset",
+  DynPhase_ActivityHover: "Recent adjustments, newest on the left. Green = phase extended, amber = shortened, grey = round without change.",
+  DynPhase_CalibrationHover: "Calibration: the first 3 rounds observe one cycle each and adjust quickly — after that the chosen mode sets the pace.",
+  DynPhaseForcesSequential: "Self-adjusting phases run in sequential order while active",
+  DynPhase_StandardLockedHover: "Not selectable: the automation needs a fixed phase order for clean measurements. Your saved choice applies again after deactivation.",
+  DynPhase_FlowShort: "Rate",
+  DynPhase_DemandShort: "Demand",
+  DynPhase_DeltaShort: "Change",
+  // V442.88: section header (traffic-panel, whole DynPhase section)
+  DynPhase_SectionTitle: "Automatic Phase Durations",
+  // V442.90: slider lock while the automation is active (takeover); WeightLabel (V442.88) removed
+  DynPhase_SlidersManaged: "Self-adjusting phases active — the automation manages this value (your setting is restored when you deactivate).",
+  // V442.89: "no room" hint in the status card (all phases at the band limits)
+  DynPhase_LimitedHint: "No room to adjust: all phase durations sit at the automation band limits.",
+  GW_DisabledDynPhase: "Not available while self-adjusting phases are active.",
   LinkPhase: "Link Phase",
   UnlinkPhase: "Unlink Phase",
   LinkPhaseTooltip: "Links this phase with the next one. Both phases are treated as a group — if either has high priority, the system switches directly to it. (Legacy feature, only active in Standard mode)",
@@ -838,6 +890,10 @@
 
   // V420.74: Missing GWP Keys
   GWP_InfoBannerDefault: "Hover over elements for descriptions.",
+  // V442.49: tab-specific info banner defaults
+  GWP_InfoBannerIntersection: "Assign this intersection to a sync group and adjust its offset for green wave timing.",
+  GWP_InfoBannerGroups: "Manage sync groups. Intersections in the same group share one base cycle.",
+  GWP_InfoBannerDashboard: "Live overview of all intersections in the active sync group.",
   GWP_Tab2Placeholder: "Groups management — coming in V420.75",
   GWP_Tab3Placeholder: "Live dashboard — coming in V420.75",
   // V426.91 (C-9): Cycle-Diff warning in the Green Wave panel
@@ -873,4 +929,97 @@
   IO_Now: "Now",
   IO_NodeId: "Node ID",
   IO_NamePlaceholder: "Name...",
+
+  // V427.1: Flow Rivers Panel
+  FR_MenuButton: "Traffic flow",
+  FR_PanelTitle: "Traffic flow",
+  FR_Enabled: "Show traffic flow",
+  FR_EnabledDesc: "Traffic as flowing ribbons on the roads",
+  FR_On: "On",
+  FR_Off: "Off",
+  FR_SectionDisplay: "Display",
+  FR_ColorSpeed: "Traffic conditions",
+  FR_ColorVolume: "Traffic volume",
+  // V427.4: third color mode
+  FR_ColorPollution: "Noise & emissions",
+  FR_TimeLive: "Live",
+  FR_TimeRetro: "Lookback",
+  FR_TimeBackToLive: "Back to live",
+  FR_TT_BackToLive: "Ends the lookback — the map shows current traffic again.",
+  // V427.4: time-of-day slider (replaces the 4 time-of-day buttons)
+  FR_TimeSlider: "Time of day",
+  FR_TimeHint: "Values per time of day build up over several in-game days — early on, the lookback may still have gaps.",
+  FR_SectionFilter: "Filters",
+  FR_ProblemsOnly: "Problem areas only",
+  FR_HideEmpty: "Hide empty roads",
+  FR_Colorblind: "Colorblind mode",
+  // V427.4: green-wave corridor toggle
+  FR_ShowGreenWave: "Highlight green wave",
+  // V427.4: Compare section (snapshot + ghost overlay)
+  FR_LegendFree: "free",
+  FR_LegendSlow: "slow",
+  FR_LegendJam: "jam",
+  FR_LegendLow: "low",
+  FR_LegendMedium: "medium",
+  FR_LegendHigh: "heavy traffic",
+  // V427.4: legend for pollution color mode
+  FR_LegendQuiet: "quiet/clean",
+  FR_LegendLoud: "loud/polluted",
+  FR_LegendStandstill: "Standstill",
+  // V441.12: 4th (darkest) color stop per color mode — the backend renders it in ALL modes (preflight finding)
+  FR_LegendOverloaded: "overloaded",
+  FR_LegendExtreme: "extreme",
+  FR_LegendThroughOnly: "through only",
+  FR_LegendFlow: "The thicker the line, the more traffic. The light points travel in the direction of travel, as fast as the traffic.",
+  // V427.7: fourth color mode (through traffic), destination hotspots, flow trace section
+  FR_ColorModeThrough: "Through traffic",
+  FR_ShowHotspots: "Destination hotspots",
+  FR_LegendThroughGood: "local & destination",
+  FR_LegendThroughMid: "mixed",
+  FR_LegendThroughBad: "mostly through",
+  FR_LegendHotspot: "Destination hotspot",
+  // V427.19: legend for the neutral gray band "data coming in" (freshly built/modified roads without traffic data yet)
+  FR_LegendNeutral: "no data yet",
+  // V441.7: menu redesign — info hover banner (green-wave pattern) + mode dropdown descriptions
+  FR_InfoDefault: "Hover over an element to see details.",
+  FR_TT_Enabled: "Shows traffic as flowing ribbons: the thicker, the more vehicles — the color follows the selected mode.",
+  FR_TT_ModeSpeed: "Shows how smoothly traffic moves: green = flowing, dark red = standstill. Volume is in the line thickness.",
+  FR_TT_ModeVolume: "Colors roads by the number of vehicles at the selected time of day — the more, the stronger and thicker.",
+  FR_TT_ModePollution: "Shows noise and exhaust pollution. The color scale is relative to the most polluted road currently visible.",
+  FR_TT_ModeThrough: "Green = traffic headed nearby, red = through traffic (rat runs). Districts make the measurement more precise.",
+  FR_TT_ProblemsOnly: "Hides everything that flows freely — only slow and stopped sections remain, in every color mode.",
+  FR_TT_HideEmpty: "Hides roads with hardly any traffic — only the routes that are actually used remain visible.",
+  FR_TT_Colorblind: "Color scale for red-green color vision deficiency (blue/yellow/orange, Okabe-Ito). Saved permanently.",
+  FR_TT_GreenWave: "Green wave line = corridor of synced traffic lights. Its motion is animation only, not a travel direction.", // V442.36: Wellenlauf = Animation, keine Fahrtrichtung (Testrunde 16)
+  FR_TT_Hotspots: "Shows where most trips currently end — purple areas mark the most sought-after destinations, computed live.",
+  FR_TT_HotspotsRetro: "Not available in lookback: destination hotspots exist only live. \"Back to live\" shows them again.",
+  // V442.30 (Zessons [4], User-Kommunikation): Zustands-Badge + Erklaerzeile der Ziel-Hotspot-Kachel
+  FR_HotspotsHint: "Purple areas show where most trips recently ended. The denser the core, the higher the demand; bulges point to busy access roads.",
+  FR_HotspotsWarming: "collecting data…",
+  FR_HotspotsCount: "areas: {n}",
+  FR_HotspotsNone: "no hotspots",
+  FR_HotspotsNoneHint: "No hotspots: no area attracts clearly more trips than the city average — traffic is spread evenly.", // V442.31: Erklaerzeile statt FR_HotspotsHint, wenn das Badge "keine Haeufung" zeigt
+  FR_GreenWaveNoneHint: "There are no green-wave corridors in the current view. They appear once traffic lights are linked into a sync group in TTE.", // V442.34: Erklaerzeile unter der GW-Kachel, wenn im Ausschnitt keine Korridore liegen
+  // V442.31: Slider "Anzahl Gebiete" unter der Hotspot-Kachel (Label + Info-Banner-Text)
+  FR_HotspotLimit: "Number of areas",
+  FR_TT_HotspotLimit: "Sets how many of the most sought-after destination areas are shown. A "+" on the counter means: there are more.",
+
+  // V442.55: Simulationseinstellungen Panel
+  SIM_MenuButton: "Simulation settings",
+  SIM_Title: "Simulation",
+  SIM_InfoBanner: "Scales pathfinding costs. 100% = vanilla. Changes affect new routes; existing vehicles keep their path.",
+  SIM_CrosswalkLabel: "Unsignalized crossing",
+  SIM_CrosswalkDesc: "Penalty for crossing streets without traffic signals. Affects all unmarked crossings city-wide. 300% = strong detours to reach a signal.",
+  SIM_UturnLabel: "U-turns",
+  SIM_UturnDesc: "Penalty for U-turns at intersections. 300% = longer routes preferred over turning around. 0% = free U-turns.",
+  SIM_TurningLabel: "Turning",
+  SIM_TurningDesc: "Cost for turning at intersections (affects all route planning city-wide). 300% = vehicles prefer straighter routes even if slightly longer.",
+  SIM_LaneCrossLabel: "Lane changes",
+  SIM_LaneCrossDesc: "Cost for each lane change along the entire route, not just at intersections. 300% = earlier lane commitment, fewer last-second merges.",
+  SIM_Reset: "Reset to defaults",
+  // V442.56: Mod-Kompatibilitaet — Warn-Banner bei erkannter Fremd-Mod
+  SIM_ConflictWarning: "Another pathfinding mod detected",
+  SIM_ConflictDetail: "Slider values scale relative to the combined baseline.",
+  // V442.61: TTE fully disabled when conflicting mod detected
+  SIM_ConflictDisabled: "TTE pathfinding costs have been automatically disabled. The other mod handles pathfinding — TTE does not interfere.",
 };

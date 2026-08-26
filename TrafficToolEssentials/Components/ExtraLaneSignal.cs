@@ -22,6 +22,12 @@ public struct ExtraLaneSignal : IComponentData, IQueryTypeParameter, ISerializab
 
     public void Serialize<TWriter>(TWriter writer) where TWriter : IWriter
     {
+        // V442.95: Version HART setzen (Muster CTL/CPD/SyncGroup; Begründung s. EdgeGroupMask).
+        // Ein zero-init Struct (Version 0) verfehlte hier ALLE drei Read-Gates (==1, >=2, >=3):
+        // nur die Version würde konsumiert, der Rest bliebe im Block => Load-Total-Fail.
+        // Heute nur via Ctor erzeugt (Grep-Beweis, alle Stellen new ExtraLaneSignal()),
+        // die Härtung schließt die Klasse für jeden künftigen Refactor.
+        m_SchemaVersion = 3;
         writer.Write(m_SchemaVersion);
         writer.Write(m_YieldGroupMask);
         writer.Write(m_IgnorePriorityGroupMask);

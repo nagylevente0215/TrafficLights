@@ -388,7 +388,13 @@ const TrainIcon = () => (
   </svg>
 );
 
-// V419.22: FerryIcon & AirplaneIcon entfernt (nicht mehr benötigt)
+// V442.67: Airplane SubTab wiederhergestellt (Jens-Wunsch: Gueter-/Passagierfluglinien raus aus Bus)
+// Tabler plane (stroke) - MIT License
+const AirplaneIcon = () => (
+  <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="#ffffff" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+    <path d="M16 10h4a2 2 0 0 1 0 4h-4l-4 7h-3l2-7H7l-2 2H2l2-4-2-4h3l2 2h4L9 3h3z" />
+  </svg>
+);
 
 // V413.28: Close icon SVG (X) for panel header
 const TransitCloseIcon = () => (
@@ -398,13 +404,14 @@ const TransitCloseIcon = () => (
 );
 
 // Transport type ID to icon mapping
-// V419.22: 0: Bus, 1: Tram, 2: Subway/Metro, 3: Train (Ship & Airplane entfernt)
+// V442.67: 0: Bus, 1: Tram, 2: Subway/Metro, 3: Train, 5: Airplane
 const getTransitIcon = (typeId: number) => {
   switch (typeId) {
     case 0: return <BusIcon />;
     case 1: return <TramIcon />;
     case 2: return <MetroIcon />;
     case 3: return <TrainIcon />;
+    case 5: return <AirplaneIcon />;
     default: return null;
   }
 };
@@ -436,18 +443,18 @@ const SubTab = styled.div<{ $active?: boolean; $isLast?: boolean }>`
   border-radius: 0;
   white-space: nowrap;
   background: ${(p: { $active?: boolean }) => p.$active
-    ? 'rgba(0, 180, 180, 0.12)'
+    ? 'rgba(75, 180, 175, 0.12)'
     : 'rgba(255, 255, 255, 0.03)'};
   color: ${(p: { $active?: boolean }) => p.$active ? OPS_TEAL_LIGHT : 'var(--textColorDim)'};
   border: 1rem solid ${(p: { $active?: boolean }) => p.$active
     ? OPS_TEAL_LIGHT
     : 'rgba(255, 255, 255, 0.08)'};
   box-shadow: ${(p: { $active?: boolean }) => p.$active
-    ? '0 4rem 12rem rgba(0, 180, 180, 0.25)'
+    ? '0 4rem 12rem rgba(75, 180, 175, 0.25)'
     : 'none'};
   &:hover {
     background: ${(p: { $active?: boolean }) => p.$active
-      ? 'rgba(0, 180, 180, 0.12)'
+      ? 'rgba(75, 180, 175, 0.12)'
       : 'rgba(255, 255, 255, 0.06)'};
     color: ${(p: { $active?: boolean }) => p.$active ? OPS_TEAL_LIGHT : 'var(--textColor)'};
     border-color: ${(p: { $active?: boolean }) => p.$active
@@ -471,7 +478,7 @@ const SubTabDivider = styled.div<{ $active?: boolean }>`
   width: 1rem;
   height: 12rem;
   background: ${(p: { $active?: boolean }) => p.$active
-    ? 'rgba(0, 180, 180, 0.4)'
+    ? 'rgba(75, 180, 175, 0.4)'
     : 'rgba(255, 255, 255, 0.1)'};
   margin: 0 ${SP.sm};
   flex-shrink: 0;
@@ -483,9 +490,8 @@ const SubTabText = styled.div<{ $length?: number }>`
   text-align: center;
   font-size: ${(p: { $length?: number }) => {
     const len = p.$length || 0;
-    // V426.96: Bereich gestaucht (Min 0.85em statt 0.7em). Längster Untertab über alle 15 Sprachen
-    // ist "Straßenbahn" (de, 11 Zeichen) → jetzt 0.85em statt 0.8em (+6%); effektiv ×0.75 (SubTab-Basis).
-    // 4 Untertabs flex:1 — bewusst moderat gehalten, um Overflow im schmalen Container zu vermeiden.
+    // V426.96+V442.67: 5 Untertabs flex:1 (Bus/Tram/Subway/Train/Airplane). Laengster Tab ueber
+    // alle 15 Sprachen: "Strassenbahn" (de, 12 Z) und "Vliegtuig" (nl, 9 Z). Min 0.85em.
     if (len <= 6) return '1em';
     if (len <= 9) return '0.92em';
     return '0.85em';
@@ -1395,11 +1401,11 @@ const KpiBox = styled.div<{ $accent?: string }>`
   /* V426.92 (A1-1): ersetzt das von Cohtml ignorierte gap der KpiRow */
   margin-right: ${SP.md};
   &:last-child { margin-right: 0; }
-  background: linear-gradient(135deg, rgba(0, 0, 0, 0.25), rgba(0, 0, 0, 0.15));
+  // V442.68: Gradient→flat, border-left→uniform (V442.55-Konvention)
+  background: rgba(0, 0, 0, 0.2);
   border-radius: 0;
   padding: ${SP.lg} ${SP.xl};
-  border: 1rem solid rgba(255, 255, 255, 0.06);
-  border-left: 3rem solid ${(p: { $accent?: string }) => p.$accent || OPS_AMBER};
+  border: 1rem solid rgba(255, 255, 255, 0.08);
   display: flex;
   flex-direction: column;
   justify-content: center;
@@ -2101,14 +2107,15 @@ const ToolCard = styled.div<{ $disabled?: boolean; $active?: boolean }>`
   height: 70rem;
   padding: 10rem 12rem;
   margin-right: 8rem;
+  // V442.68: Gradients→flat (V442.55-Konvention), Teal milchig
   background: ${p => {
     if (p.$disabled) return 'rgba(30, 35, 45, 0.6)';
-    if (p.$active) return 'linear-gradient(135deg, rgba(50, 210, 210, 0.18) 0%, rgba(30, 180, 180, 0.12) 100%)';
-    return 'linear-gradient(135deg, rgba(45, 55, 72, 0.85) 0%, rgba(35, 45, 60, 0.75) 100%)';
+    if (p.$active) return 'rgba(75, 180, 175, 0.15)';
+    return 'rgba(40, 50, 65, 0.8)';
   }};
   border: 1rem solid ${p => {
     if (p.$disabled) return 'rgba(255, 255, 255, 0.04)';
-    if (p.$active) return 'rgba(50, 210, 210, 0.5)';
+    if (p.$active) return 'rgba(110, 200, 195, 0.5)';
     return 'rgba(255, 255, 255, 0.12)';
   }};
   cursor: ${p => p.$disabled ? 'default' : 'pointer'};
@@ -2122,12 +2129,12 @@ const ToolCard = styled.div<{ $disabled?: boolean; $active?: boolean }>`
   &:hover {
     background: ${p => {
       if (p.$disabled) return 'rgba(30, 35, 45, 0.6)';
-      if (p.$active) return 'linear-gradient(135deg, rgba(50, 210, 210, 0.25) 0%, rgba(30, 180, 180, 0.18) 100%)';
-      return 'linear-gradient(135deg, rgba(55, 65, 82, 0.95) 0%, rgba(45, 55, 70, 0.85) 100%)';
+      if (p.$active) return 'rgba(75, 180, 175, 0.2)';
+      return 'rgba(50, 58, 72, 0.9)';
     }};
     border-color: ${p => {
       if (p.$disabled) return 'rgba(255, 255, 255, 0.04)';
-      if (p.$active) return 'rgba(50, 210, 210, 0.7)';
+      if (p.$active) return 'rgba(110, 200, 195, 0.7)';
       return 'rgba(255, 255, 255, 0.25)';
     }};
   }
@@ -2150,7 +2157,7 @@ const ToolCardIcon = styled.span`
   height: 22rem;
   margin-right: 8rem;
   flex-shrink: 0;
-  background: rgba(50, 210, 210, 0.1);
+  background: rgba(75, 180, 175, 0.1);
 `;
 
 // V413.16: Größere, lesbarere Schrift
@@ -2177,11 +2184,11 @@ const ToolToggle = styled.div<{ $on?: boolean; $disabled?: boolean }>`
   margin-right: 10rem;
   background: ${p => {
     if (p.$disabled) return 'rgba(255, 255, 255, 0.06)';
-    return p.$on ? 'rgba(50, 210, 210, 0.6)' : 'rgba(0, 0, 0, 0.3)';
+    return p.$on ? 'rgba(75, 180, 175, 0.6)' : 'rgba(0, 0, 0, 0.3)';
   }};
   border: 1rem solid ${p => {
     if (p.$disabled) return 'rgba(255, 255, 255, 0.06)';
-    return p.$on ? 'rgba(50, 210, 210, 0.8)' : 'rgba(255, 255, 255, 0.15)';
+    return p.$on ? 'rgba(110, 200, 195, 0.8)' : 'rgba(255, 255, 255, 0.15)';
   }};
   cursor: ${p => p.$disabled ? 'default' : 'pointer'};
   flex-shrink: 0;
@@ -2210,19 +2217,20 @@ const ToolStatusBadge = styled.span<{ $type?: 'active' | 'disabled' | 'soon' }>`
   text-transform: uppercase;
   letter-spacing: 0.3rem;
   padding: 4rem 10rem;
+  // V442.68: Teal milchig, Amber gedeckter
   background: ${p => {
-    if (p.$type === 'active') return 'rgba(50, 210, 210, 0.15)';
-    if (p.$type === 'soon') return 'rgba(255, 160, 50, 0.12)';
+    if (p.$type === 'active') return 'rgba(75, 180, 175, 0.15)';
+    if (p.$type === 'soon') return 'rgba(240, 168, 60, 0.12)';
     return 'rgba(0, 0, 0, 0.2)';
   }};
   border: 1rem solid ${p => {
-    if (p.$type === 'active') return 'rgba(50, 210, 210, 0.4)';
-    if (p.$type === 'soon') return 'rgba(255, 160, 50, 0.35)';
+    if (p.$type === 'active') return 'rgba(110, 200, 195, 0.4)';
+    if (p.$type === 'soon') return 'rgba(240, 168, 60, 0.35)';
     return 'rgba(255, 255, 255, 0.08)';
   }};
   color: ${p => {
-    if (p.$type === 'active') return 'rgb(130, 240, 230)';
-    if (p.$type === 'soon') return 'rgb(255, 190, 120)';
+    if (p.$type === 'active') return 'rgba(140, 215, 210, 1)';
+    if (p.$type === 'soon') return 'rgba(245, 195, 120, 1)';
     return 'rgba(255, 255, 255, 0.45)';
   }};
   text-align: center;
@@ -2238,8 +2246,8 @@ const ToolArrowButton = styled.div`
   margin-left: 8rem;
   font-size: 12rem;
   color: rgba(255, 255, 255, 0.7);
-  background: rgba(50, 210, 210, 0.15);
-  border: 1rem solid rgba(50, 210, 210, 0.3);
+  background: rgba(75, 180, 175, 0.15);
+  border: 1rem solid rgba(110, 200, 195, 0.3);
   flex-shrink: 0;
 `;
 
@@ -3258,21 +3266,24 @@ const MiniBarChart = React.memo(function MiniBarChart({
 // Transit Type Config
 // ========================================
 
-// V419.22: Ship & Airplane entfernt — nicht relevant für Straßenverkehr
+// V442.67: Airplane wiederhergestellt (Jens: Gueter-/Passagierfluglinien raus aus Bus)
+// Ship (id: 4) bleibt draussen — CS2 hat keine aktiven Schiffslinien im OEPNV-Sinne.
 const TRANSIT_TYPE_KEYS: { id: number; locKey: string }[] = [
   { id: 0, locKey: 'TRANSIT_Bus' },
   { id: 1, locKey: 'TRANSIT_Tram' },
   { id: 2, locKey: 'TRANSIT_Subway' },
   { id: 3, locKey: 'TRANSIT_Train' },
+  { id: 5, locKey: 'TRANSIT_Airplane' },
 ];
 
-// V419.22: Ship (4) & Airplane (5) cases entfernt
+// V442.67: Airplane (5) wiederhergestellt — pill-Form wie Metro (luftig)
 const getLineShape = (typeId: number): BadgeShape => {
   switch (typeId) {
     case 0: return 'rect';
     case 1: return 'rounded';
     case 2: return 'pill';
     case 3: return 'rect';
+    case 5: return 'pill';
     default: return 'rect';
   }
 };

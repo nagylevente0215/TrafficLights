@@ -15,7 +15,6 @@ using Game.Tools;
 using Unity.Burst;
 // V418.88: Colossal.Serialization.Entities used via fully-qualified names (Purpose conflicts with Game.Citizens.Purpose)
 using Unity.Jobs;
-using Colossal.Logging;
 using System.Threading; // V400.19: Fuer Thread.MemoryBarrier()
 using C2VM.TrafficToolEssentials.Components;
 
@@ -77,28 +76,44 @@ namespace C2VM.TrafficToolEssentials.Systems.Transit
                 return;
             }
 
-            // V400.5: Map Game's TransportType to our TransitType
-            // Game enum:   Bus=0, Train=1, ???=2, Tram=3, Ship=4, Airplane=5, ???=6,7, Subway=8
-            // Our enum:    Bus=0, Tram=1, Subway=2, Train=3, Ship=4, Airplane=5
-            int transitTypeId = 0; // Bus default
+            // V442.70: Map Game's TransportType to our TransitType
+            // Game enum (Decomp TransportType.cs):
+            //   None=-1, Bus=0, Train=1, Taxi=2, Tram=3, Ship=4, Post=5,
+            //   Helicopter=6, Airplane=7, Subway=8, Rocket=9, Work=10, Ferry=11, Bicycle=12
+            // Our enum:  Bus=0, Tram=1, Subway=2, Train=3, (Ship=4 unused), Airplane=5
+            int transitTypeId = -1; // V442.70: -1 = skip (no Bus fallback for unknown types)
             uint lineColor = 0xFFFFFF; // Default white
 
             if (PrefabRefLookup.TryGetComponent(lineEntity, out var prefabRef))
             {
                 if (TransportLineDataLookup.TryGetComponent(prefabRef.m_Prefab, out var lineData))
                 {
+                    // V442.70: Güterrouten aus ÖPNV-Erhebung ausschließen
+                    // (Güterzüge, Güterflugzeuge etc. — m_CargoTransport auf dem Prefab)
+                    if (lineData.m_CargoTransport)
+                    {
+                        Results[index] = result; // IsValid = false
+                        return;
+                    }
+
                     int gameType = (int)lineData.m_TransportType;
                     transitTypeId = gameType switch
                     {
                         0 => 0,  // Bus -> Bus
                         1 => 3,  // Train -> Train (Game=1, Ours=3)
                         3 => 1,  // Tram -> Tram (Game=3, Ours=1)
-                        4 => 4,  // Ship -> Ship
-                        5 => 5,  // Airplane -> Airplane
+                        7 => 5,  // Airplane -> Airplane (Game=7, Ours=5)
                         8 => 2,  // Subway -> Subway (Game=8, Ours=2)
-                        _ => 0   // Unknown -> Bus (fallback)
+                        _ => -1  // Ship/Post/Helicopter/Taxi/etc. -> skip
                     };
                 }
+            }
+
+            // V442.70: Unknown or excluded transport type -> skip
+            if (transitTypeId < 0)
+            {
+                Results[index] = result; // IsValid = false
+                return;
             }
 
             if (ColorLookup.TryGetComponent(lineEntity, out var color))
@@ -409,7 +424,9 @@ namespace C2VM.TrafficToolEssentials.Systems.Transit
     [UpdateInGroup(typeof(SimulationSystemGroup))]
     public partial class TransitOperationsSystem : GameSystemBase
     {
-        private static readonly ILog s_Log = LogManager.GetLogger(nameof(Mod)).SetShowsErrorsInUI(false);
+        // V442.41 (Logging-Clean-up): eigener Logger entfernt — er schrieb unter dem Namen "Mod" in eine
+        // FREMDE Datei (Logs/Mod.log), in der kein Support je sucht. Alles laeuft jetzt ueber Mod.Log*
+        // (TrafficToolEssentials.log, eine Quelle fuer alle TTE-Zeilen).
 
         // Queries
         private EntityQuery m_TransportLineQuery;
@@ -461,8 +478,6 @@ namespace C2VM.TrafficToolEssentials.Systems.Transit
         // V399.17: Reduced update frequency (was 1.0f) — dashboard data doesn't need per-second updates
         private const float UPDATE_INTERVAL = 3.0f;
 
-        private float m_LastDiagnosticTime = 0f; // V400.16: For periodic diagnostic
-
         // V399.26: Self-healing mechanism
         private int m_ErrorCount = 0;
         private const int MAX_ERRORS_BEFORE_DISABLE = 10;
@@ -473,6 +488,11 @@ namespace C2VM.TrafficToolEssentials.Systems.Transit
         private const int MINI_HISTORY_SIZE = 12; // 12 intervals = 60 minutes at 5-min each
         private const float MINI_CAPTURE_INTERVAL = 5f / 1440f; // 5 game-minutes in normalizedTime (0..1 = 24h)
         private const float HISTORY_CAPTURE_INTERVAL = 115.2f / 1440f; // ~115min in normalizedTime (48h / 25 slots)
+
+        // V442.80 (H-2): normalizedTime of the last aggregation that ran while the panel
+        // was CLOSED — gates the hidden-panel cadence to the shortest capture interval
+        // (MINI_CAPTURE_INTERVAL, 5 game-minutes). -1 = no hidden run yet (first passes).
+        private float m_LastHiddenAggNormTime = -1f;
 
         // V399.8: TimeSystem for capture timing
         private TimeSystem m_TimeSystem;
@@ -502,7 +522,7 @@ namespace C2VM.TrafficToolEssentials.Systems.Transit
                 Mod.m_Settings.m_DepotZonesEnabled = enabled;
                 Mod.m_Settings.ApplyAndSave();
             }
-            s_Log.Info($"V400.55: Depot zones {(enabled ? "enabled" : "disabled")} (persisted)");
+            Mod.LogInfo($"[TransitOps] V400.55: Depot zones {(enabled ? "enabled" : "disabled")} (persisted)"); // V442.41: Options-Aenderung mit Persistenz = INFO
         }
 
         // V399.18: Only update when UI is visible (set by UISystem)
@@ -582,7 +602,7 @@ namespace C2VM.TrafficToolEssentials.Systems.Transit
             catch (Exception ex)
             {
                 m_NameSystemValid = false;
-                s_Log.Warn($"V397: NameSystem not available: {ex.Message}");
+                Mod.LogWarn($"[TransitOps] V397: NameSystem not available: {ex.Message}");
             }
 
             // V399.26: Initialize ComponentLookups (much faster than EntityManager in loops)
@@ -611,7 +631,7 @@ namespace C2VM.TrafficToolEssentials.Systems.Transit
             // V400.8: ConnectedRoute for stop-based WaitingPassengers
             m_ConnectedRouteLookup = GetBufferLookup<Game.Routes.ConnectedRoute>(true);
 
-            s_Log.Info("V397: TransitOperationsSystem created");
+            Mod.LogDebug("[TransitOps] V397: TransitOperationsSystem created"); // V442.41: Boot-Spur = DEBUG
         }
 
         /// <summary>
@@ -653,6 +673,7 @@ namespace C2VM.TrafficToolEssentials.Systems.Transit
             // Entity-keyed caches — ALL keys invalid after savegame switch!
             m_LineDataCache.Clear();
             m_CachedMiniArrays.Clear();
+            m_LastHiddenAggNormTime = -1f; // V442.80 (H-2): anderer Save = andere Uhr; fail-open
             m_CachedWaitingMiniArrays.Clear();
             m_CachedHistoryArrays.Clear();
             m_KeysToRemoveCache.Clear();
@@ -676,11 +697,10 @@ namespace C2VM.TrafficToolEssentials.Systems.Transit
 
             // Timers and counters — prevent timing drift from old session
             m_LastUpdateTime = 0f;
-            m_LastDiagnosticTime = 0f;
             m_ErrorCount = 0;
             m_DisabledUntilTime = 0f;
 
-            Mod.LogInfo($"[TransitOps] V418.88: State reset for savegame load (Purpose={purpose}, Mode={mode})");
+            Mod.LogDebug($"[TransitOps] V418.88: State reset for savegame load (Purpose={purpose}, Mode={mode})"); // V442.41: DEBUG (Load-Spur)
         }
 
         /// <summary>
@@ -718,6 +738,33 @@ namespace C2VM.TrafficToolEssentials.Systems.Transit
                 return;
 
             m_LastUpdateTime = currentTime;
+
+            // V442.80 (H-2, Sprint-6-Befund endlich umgesetzt): Bei GESCHLOSSENEM Panel die
+            // Voll-Aggregation (ToEntityArray ueber alle Linien + synchroner Burst-Job, der
+            // auch die per-Line-Histories sampelt) auf den KUERZESTEN Capture-Takt drosseln
+            // (MINI_CAPTURE_INTERVAL = 5 Spielminuten) statt alle 3s. Die Histories bleiben
+            // lueckenlos: Samples werden ohnehin nur genommen, wenn ihr Intervall abgelaufen
+            // ist — seltenere Laeufe verschieben den Takt hoechstens minimal. FAIL-OPEN:
+            // ohne verwertbare Spielzeit (TimeSystem not ready) wird aggregiert.
+            // Panel offen: volle 3s-Kadenz fuer Live-Stats.
+            if (!m_PanelVisible)
+            {
+                float gateTime = 0f;
+                if (m_TimeSystem != null)
+                {
+                    try { gateTime = m_TimeSystem.normalizedTime; }
+                    catch { }
+                }
+                if (gateTime > 0f && gateTime <= 1f && m_LastHiddenAggNormTime >= 0f)
+                {
+                    float delta = gateTime - m_LastHiddenAggNormTime;
+                    if (delta < 0f) delta += 1f; // day wrap
+                    if (delta < MINI_CAPTURE_INTERVAL)
+                        return;
+                }
+                if (gateTime > 0f && gateTime <= 1f)
+                    m_LastHiddenAggNormTime = gateTime;
+            }
 
             // V418.37: Local arrays instead of fields - disposed in finally
             NativeArray<Entity> entities = default;
@@ -847,31 +894,9 @@ namespace C2VM.TrafficToolEssentials.Systems.Transit
                 // V418.95: Update aggregierte ÖPNV-History
                 UpdateTransitHistory();
 
-#if DEBUG
-                // V400.5: Debug — log transport type distribution to identify unknown types
-                var typeCounts = new int[16];
-                foreach (var kvp in m_LineDataCache)
-                    typeCounts[(int)kvp.Value.Type]++;
-                // Uncomment to debug:
-                // s_Log.Info($"V400.5 Type distribution: Bus={typeCounts[0]}, Tram={typeCounts[1]}, Subway={typeCounts[2]}, Train={typeCounts[3]}, Ship={typeCounts[4]}, Air={typeCounts[5]}");
-#endif
-
-#if DEBUG
-                // V400.16: Diagnostic - nur im Debug-Build
-                if (m_LastUpdateTime - m_LastDiagnosticTime >= 30f)
-                {
-                    m_LastDiagnosticTime = m_LastUpdateTime;
-                    foreach (var kvp in m_LineDataCache)
-                    {
-                        var line = kvp.Value;
-                        int paxLen = line.MiniHistory?.Length ?? 0;
-                        int waitLen = line.WaitingMiniHistory?.Length ?? 0;
-                        int histLen = line.PassengerHistory?.Length ?? 0;
-                        s_Log.Info($"[V418.37] '{line.Name}' paxMini={paxLen} waitMini={waitLen} hist48h={histLen} pax={line.CurrentPassengers} wait={line.WaitingPassengers}");
-                        break;
-                    }
-                }
-#endif
+                // V442.41 (Logging-Clean-up): zwei #if-DEBUG-Diagnoseblöcke entfernt (V400.5 Typ-Verteilung
+                // "Uncomment to debug" + V400.16 30-s-Zeile je Linie in Logs/Mod.log) — Entwicklungsrelikte,
+                // im Release-Build ohnehin tot, im Debug-Build Spam in eine fremde Datei.
 
                 // V400.14: IMMER rebuilden
                 RebuildLinesByTypeCache();
@@ -885,7 +910,7 @@ namespace C2VM.TrafficToolEssentials.Systems.Transit
             catch (Exception ex)
             {
                 m_ErrorCount++;
-                s_Log.Error($"V418.37: Job error ({m_ErrorCount}/{MAX_ERRORS_BEFORE_DISABLE}): {ex.Message}");
+                Mod.LogError($"[TransitOps] V418.37: Job error ({m_ErrorCount}/{MAX_ERRORS_BEFORE_DISABLE}): {ex.Message}");
 
                 m_LineDataCache.Clear();
                 m_LinesByTypeCache.Clear();
@@ -893,7 +918,7 @@ namespace C2VM.TrafficToolEssentials.Systems.Transit
                 if (m_ErrorCount >= MAX_ERRORS_BEFORE_DISABLE)
                 {
                     m_DisabledUntilTime = currentTime + 30f;
-                    s_Log.Error($"V418.37: TransitOperations temporarily disabled for 30 seconds");
+                    Mod.LogError($"[TransitOps] V418.37: TransitOperations temporarily disabled for 30 seconds");
                     m_ErrorCount = 0;
                 }
             }
@@ -942,14 +967,24 @@ namespace C2VM.TrafficToolEssentials.Systems.Transit
                 var transitType = (TransitType)raw.TransitTypeId;
 
                 // Get line name (must be on main thread — uses managed NameSystem)
+                // V443.12: GetRenderedLabelName is the WRONG method for TransportLines —
+                // it calls GetId() which returns the PREFAB loca key (e.g. "Passenger Train
+                // Route Tool") instead of the route name. GetName() returns a Name struct
+                // with the correct GetRouteName() path, but there is no public string render.
+                // Fix: try CustomName first (user-defined), fall back to line number.
+                // The CustomName check matches GetRenderedLabelName's first path (Decomp
+                // NameSystem.cs:245-248) without hitting the GetId() fallback.
                 string lineName = raw.LineNumber.ToString();
                 if (m_NameSystemValid)
                 {
                     try
                     {
-                        string rendered = m_NameSystem.GetRenderedLabelName(lineEntity);
-                        if (!string.IsNullOrEmpty(rendered))
-                            lineName = rendered;
+                        if (m_NameSystem.TryGetCustomName(lineEntity, out string customName)
+                            && !string.IsNullOrEmpty(customName))
+                        {
+                            lineName = customName;
+                        }
+                        // else: keep line number (e.g. "42") — better than the prefab tool name
                     }
                     catch { }
                 }
@@ -1164,7 +1199,7 @@ namespace C2VM.TrafficToolEssentials.Systems.Transit
             catch (Exception ex)
             {
                 // Entity könnte zwischen Exists-Check und GetComponentData gelöscht worden sein
-                s_Log.Error($"[TransitOps] V418.95: Transit history update failed: {ex.Message}");
+                Mod.LogError($"[TransitOps] V418.95: Transit history update failed: {ex.Message}");
             }
         }
 
@@ -1308,7 +1343,7 @@ namespace C2VM.TrafficToolEssentials.Systems.Transit
             }
             catch (Exception ex)
             {
-                s_Log.Warn($"V399.11: Failed to set line name: {ex.Message}");
+                Mod.LogWarn($"[TransitOps] V399.11: Failed to set line name: {ex.Message}");
                 return false;
             }
         }

@@ -141,8 +141,14 @@ public partial class SyncGroupSystem : GameSystemBase
     // V266: Safety timeout tracking - prevents intersections from being stuck forever
     private Dictionary<Entity, uint> m_BlockedSinceTimer = new Dictionary<Entity, uint>(); // Entity -> Timer when blocking started
     private Dictionary<Entity, uint> m_ForceReleaseGraceUntil = new Dictionary<Entity, uint>(); // V420.96: Grace period after FORCE RELEASE
+    // V442.46: Verhindert doppelten TriggerGroupResync im selben Frame. Wenn mehrere Entities
+    // derselben Gruppe gleichzeitig timeouten, wuerde jede TriggerGroupResync aufrufen und die
+    // Grace der vorherigen Entity loeschen (TriggerGroupResync leert ForceReleaseGraceUntil).
+    // Mit diesem Guard: erster Timeout triggert den Resync, weitere setzen nur ihre eigene Grace.
+    private HashSet<uint> m_GroupsResyncedThisFrame = new HashSet<uint>();
     private const uint SAFETY_TIMEOUT_MULTIPLIER = 3; // V426.85 (B-1): 5→3, Basis jetzt maxCycleDuration (Gruppen-Maximum) statt ownCycleDuration
     private const uint SAFETY_TIMEOUT_MIN_TICKS = 90;  // V426.85 (B-1): Mindest-Timeout (~96s real bei 1×) gegen False-Positives bei sehr kurzen Zyklen
+    private const uint SAFETY_TIMEOUT_MAX_TICKS = 300; // V442.45: ~5min Obergrenze (bei Default max=300 waere der Timeout sonst ~24min)
 
     // V422.21: GroupTimer läuft jetzt in TL-Ticks (Simulation/64), nicht mehr in Display-Frames
     // Keine Konvertierung mehr nötig — alle Einheiten sind TL-Ticks
@@ -271,18 +277,40 @@ public partial class SyncGroupSystem : GameSystemBase
     /// <summary>
     /// Initialize the system - creates manager entity and sets up RequireForUpdate.
     /// Called from EnsureGroupsLoaded or first OnUpdate.
+    /// V442.44: Ruft nach CreateOrFindManagerEntity IMMER MergeGroupsFromIntersections
+    /// auf — rekonstruiert Gruppen aus Kreuzungsdaten, falls der Buffer leer ist (Entity
+    /// nicht serialisiert oder Buffer verloren). Bei gefuelltem Buffer ist der Merge ein
+    /// No-Op. KERN-FIX fuer die GW-Persistierung (User-Report dg8882_: Gruppen gehen
+    /// beim Save/Load verloren).
     /// </summary>
     private void Initialize()
     {
         if (m_Initialized) return;
-        
+
         CreateOrFindManagerEntity();
-        
+
         if (m_ManagerEntity != Entity.Null)
         {
-            // Now that manager exists, system should run
+            // V442.44: Lookups refreshen — CreateOrFindManagerEntity kann eine neue Entity
+            // erstellt haben (Strukturaenderung invalidiert Member-Lookups, V426.87 C-4 Muster).
+            // Bei gefundener Entity ist der Refresh ein guenstiger No-Op.
+            m_SyncGroupLookup = GetBufferLookup<SyncGroup>(false);
+            m_CustomTrafficLightsLookup = GetComponentLookup<CustomTrafficLights>(false);
+            m_SyncGroupManagerLookup = GetComponentLookup<SyncGroupManager>(false);
+
+            // V442.44: IMMER nach CreateOrFindManagerEntity mergen — Gruppen aus den
+            // Kreuzungsdaten rekonstruieren, falls der Buffer leer/teilweise ist.
+            // MergeGroupsFromIntersections ist nicht-destruktiv: vorhandene Gruppen
+            // werden NIE ueberschrieben/geloescht; nur fehlende, auf Kreuzungen
+            // referenzierte Gruppen werden ergaenzt. Bei korrekt deserialisiertem
+            // Buffer ist der Merge ein No-Op (alle Ids in 'existing').
+            MergeGroupsFromIntersections();
+
+            var buffer = m_SyncGroupLookup[m_ManagerEntity];
+            // V442.44: INFO statt DEBUG — im User-Log sichtbar, Diagnose fuer Persistierungsfragen
+            Mod.LogInfo($"[SyncGroupSystem] Initialized: Entity.Index={m_ManagerEntity.Index}, {buffer.Length} group(s) after merge");
+
             m_Initialized = true;
-            Mod.LogInfo("[SyncGroupSystem] Initialized successfully");
         }
     }
     
@@ -339,6 +367,9 @@ public partial class SyncGroupSystem : GameSystemBase
         m_CycleDiffWarningsIssued.Clear(); // V420.92: Reset cycle diff warnings
         m_GroupWarnings.Clear(); // V420.92: Reset group warnings
         m_CycleWarnings.Clear(); // V426.91 (C-9): Reset live cycle-mismatch warnings
+        m_GroupStateCache.Clear(); // V442.44 GW-A1: Defensiv — werden pro Frame in PreComputeGroupStates geleert,
+        m_GroupDataCache.Clear();  // aber zwischen Load und erstem UpdateSync koennten stale Referenzen stehen
+        m_GroupsResyncedThisFrame.Clear(); // V442.46: Defensiv — wird pro Frame in ApplySyncToIntersections geleert
 
         // V396 M2: Clear cached cleanup collections
         m_ValidEntitiesCache.Clear();
@@ -362,7 +393,7 @@ public partial class SyncGroupSystem : GameSystemBase
         if (groupId > 0)
         {
             m_PendingResyncGroups.Add(groupId);
-            Mod.LogInfo($"[SyncGroupSystem] V422.23: Re-sync queued for Group[{groupId}]");
+            Mod.LogDebug($"[SyncGroupSystem] V422.23: Re-sync queued for Group[{groupId}]"); // V442.41: DEBUG (Mechanik-Spur je User-Aenderung)
         }
     }
 
@@ -601,8 +632,11 @@ public partial class SyncGroupSystem : GameSystemBase
     }
     
     /// <summary>
-    /// Ensures groups are loaded. On first call after game load, reconstructs groups from intersection data.
-    /// This is the key method for savegame persistence - groups are stored in intersections, not separately.
+    /// Safety-Net: Stellt sicher, dass die Manager-Entity existiert und der Merge gelaufen ist.
+    /// V442.44: Der primaere Rekonstruktionspfad ist jetzt Initialize() (laeuft beim ersten
+    /// UpdateSync-Frame). EnsureGroupsLoaded greift nur noch als Fallback, wenn Initialize
+    /// noch nicht lief (Spiel auf PAUSE geladen, kein UpdateSync vor Panel-Open).
+    /// Aufrufer: UISystem.UIBindings (Panel-Open).
     /// </summary>
     public void EnsureGroupsLoaded()
     {
@@ -621,12 +655,9 @@ public partial class SyncGroupSystem : GameSystemBase
                 m_SyncGroupManagerLookup = GetComponentLookup<SyncGroupManager>(false);
 
                 // V426.103 (A2): NICHT-destruktive Merge statt der destruktiven ReconstructGroupsFromIntersections.
-                // Reconstruct macht buffer.Clear()+Rebuild → setzt laufende m_GroupTimer/m_GoTimestamp zurück
-                // (Green-Wave-Flicker beim Panel-Open) UND verwirft vom User angelegte Null-Mitglieder-Gruppen.
-                // Merge ergänzt nur fehlende, referenzierte Gruppen und löscht nie. (Unter Option Y deserialisiert
-                // der Buffer ohnehin gefüllt → Merge ist dann ein No-Op; greift nur, wenn der Buffer leer/teilweise
-                // ist.) ReconstructGroupsFromIntersections bleibt als künftige explizite User-Reparatur erhalten,
-                // nur vom Panel-/Load-Pfad entkoppelt.
+                // V442.44: Dieser Pfad ist jetzt ein FALLBACK — der primaere Merge laeuft in Initialize().
+                // Greift nur, wenn Initialize noch nicht lief (Panel-Open VOR erstem UpdateSync-Frame,
+                // z.B. bei Pause-Laden oder Spiel ohne Ampeln).
                 MergeGroupsFromIntersections();
                 
                 var buffer = m_SyncGroupLookup[m_ManagerEntity];
@@ -751,6 +782,7 @@ public partial class SyncGroupSystem : GameSystemBase
         var divergent = new HashSet<uint>();
 
         // V229: gecachte Query gegen Memory-Leak.
+        int syncedIntersections = 0; // V442.44: Kreuzungen mit m_SyncGroupId > 0 (Diagnose)
         var query = GetOrCreateReadOnlyTrafficLightsQuery();
         NativeArray<Entity> entities = default;
         try
@@ -761,6 +793,7 @@ public partial class SyncGroupSystem : GameSystemBase
                 var ctl = m_CustomTrafficLightsLookup[entity];
                 uint id = ctl.m_SyncGroupId;
                 if (id == 0) continue;                       // nicht in einer Gruppe (inkl. gelöschte → id 0)
+                syncedIntersections++;                        // V442.44: zaehlen
                 if (id > maxGroupId) maxGroupId = id;
                 if (existing.Contains(id)) continue;          // vorhandene Buffer-Gruppe NICHT anfassen
 
@@ -835,7 +868,9 @@ public partial class SyncGroupSystem : GameSystemBase
             m_SyncGroupManagerLookup[m_ManagerEntity] = manager;
         }
 
-        if (Mod.IsDebugLoggingEnabled) Mod.LogDebug($"[SyncGroupSystem] MergeGroups complete: {buffer.Length} Gruppen, NextGroupId={manager.m_NextGroupId}");
+        // V442.44: INFO statt DEBUG — Kreuzungs-Inventar sagt ob Kreuzungs-Seite korrekt persistiert wurde.
+        // reconstructed = Gruppen die fehlten und aus Kreuzungsdaten ergaenzt wurden.
+        Mod.LogInfo($"[SyncGroupSystem] MergeGroups complete: {syncedIntersections} synced intersection(s), {winnerEntity.Count} group(s) reconstructed, {buffer.Length} total, NextGroupId={manager.m_NextGroupId}");
     }
 
     /// <summary>
@@ -928,8 +963,9 @@ public partial class SyncGroupSystem : GameSystemBase
         
         if (shouldLogSummary)
         {
-            Mod.LogDebug($"[GW-DEBUG] ========== SYNC CYCLE START ==========");
-            Mod.LogDebug($"[GW-DEBUG] GameHour={currentGameHour}, Groups={groups.Length}, Entities={entities.Length}");
+            // V442.41: Marker + Kennzahlen in EINER Zeile (ein reiner Marker ohne Zahlen waere fuer den
+            // Wiederholungs-Filter in Mod.LogDebug gleichlautend und wuerde zusammengefasst).
+            Mod.LogDebug($"[GW-DEBUG] ========== SYNC CYCLE START ========== GameHour={currentGameHour}, Groups={groups.Length}, Entities={entities.Length}");
             for (int g = 0; g < groups.Length; g++)
             {
                 var grp = groups[g];
@@ -964,7 +1000,7 @@ public partial class SyncGroupSystem : GameSystemBase
                     m_ForceReleaseGraceUntil.Remove(entity);
                 }
                 SetGroupGoTimestamp(resyncGroupId, 0);
-                Mod.LogInfo($"[SyncGroupSystem] V422.23: Group[{resyncGroupId}] forced to BARRIER (user changed settings)");
+                Mod.LogDebug($"[SyncGroupSystem] V422.23: Group[{resyncGroupId}] forced to BARRIER (user changed settings)"); // V442.41: DEBUG (Mechanik-Spur je User-Aenderung)
             }
             m_PendingResyncGroups.Clear();
         }
@@ -975,7 +1011,8 @@ public partial class SyncGroupSystem : GameSystemBase
         UpdateGroupReferencesBasedOnOffset(groups, entities);
 
         // V420.94: Pre-compute group states for O(1) lookups
-        PreComputeGroupStates(entities, groups);
+        // V442.45: currentGameHour fuer Zeitfenster-Filter (inaktive Gruppen ausschliessen)
+        PreComputeGroupStates(entities, groups, currentGameHour);
 
         // V426.91 (C-9): LIVE Cycle-Warnungen am Anfang JEDES Sync-Zyklus leeren, damit
         // behobene Mismatches (User gleicht Phasen-Durations an) sofort verschwinden statt
@@ -992,6 +1029,10 @@ public partial class SyncGroupSystem : GameSystemBase
         // Banner fälschlich versteckt, obwohl der Mismatch eine statische, dauerhafte
         // Fehlkonfiguration ist. Dieser separate NUR-LESENDE Pass entkoppelt Warnung von Sync.
         ComputeCycleWarnings(groups, entities);
+
+        // V442.46: Doppel-Resync-Guard leeren — pro Frame wird jede Gruppe hoechstens einmal
+        // via TriggerGroupResync zurueckgesetzt (verhindert Grace-Loeschung bei Multi-Timeout).
+        m_GroupsResyncedThisFrame.Clear();
 
         for (int i = 0; i < entities.Length; i++)
         {
@@ -1058,7 +1099,9 @@ public partial class SyncGroupSystem : GameSystemBase
                     ctl.m_AvoidSignalGroup = 0;
                     ctl.SetManualSignalGroup(0);
                     m_CustomTrafficLightsLookup[entity] = ctl;
-                    if (Mod.IsDebugLoggingEnabled) Mod.LogDebug($"[GW-DEBUG] V118: Cleared overrides for ORPHAN Entity[{entity.Index}] (group {ctl.m_SyncGroupId} not found)");
+                    // V442.44: INFO statt DEBUG — nach dem Merge-in-Initialize-Fix sollten
+                    // Orphans nicht mehr auftreten. Wenn doch, ist das ein Warnsignal.
+                    Mod.LogInfo($"[SyncGroupSystem] V118: Cleared overrides for ORPHAN Entity[{entity.Index}] (group {ctl.m_SyncGroupId} not found in buffer)");
                 }
                 skippedNoGroup++;
                 continue;
@@ -1665,7 +1708,7 @@ public partial class SyncGroupSystem : GameSystemBase
                                     bool offsetReached = (timeSinceRefP1 >= offsetTicks);
                                     bool smallerOffsetsInP1 = AreAllSmallerOffsetsInSyncPhase(group.m_GroupId, myOffsetSeconds, entity, entities);
                                     
-                                    if (Mod.IsDebugLoggingEnabled) Mod.LogDebug($"[GW-V272] Entity[{entity.Index}] offset={myOffsetSeconds}, elapsed={timeSinceRefP1}, offsetReached={offsetReached}, smallerInP1={smallerOffsetsInP1}"); // V426.87 (D-3): String-Interpolation im Hot-Path nur wenn Debug an
+                                    if (shouldLogDetailed) Mod.LogDebug($"[GW-V272] Entity[{entity.Index}] offset={myOffsetSeconds}, elapsed={timeSinceRefP1}, offsetReached={offsetReached}, smallerInP1={smallerOffsetsInP1}"); // V426.87 (D-3): String-Interpolation im Hot-Path nur wenn Debug an
                                     
                                     if (offsetReached && smallerOffsetsInP1)
                                     {
@@ -2050,10 +2093,13 @@ public partial class SyncGroupSystem : GameSystemBase
                                     uint offsetTicks = myOffsetSeconds;
                                     
                                     // V272: Anti-Bunching (same as SYNCED state)
+                                    // V442.41 (Logging-Clean-up): die Zwischenrechnungs-Zeile unten haengt jetzt an derselben 300-Tick-Drossel
+                                    // wie der Decision-Trace (shouldLogDetailed, V422.23) — sie war dort uebersehen worden und feuerte JEDEN Tick
+                                    // je wartender Entity (T18-Log: 2600 Zeilen in 12 min; die Entscheidung selbst steht im Decision-Trace).
                                     bool offsetReached = (timeSinceRefP1 >= offsetTicks);
                                     bool smallerOffsetsInP1 = AreAllSmallerOffsetsInSyncPhase(group.m_GroupId, myOffsetSeconds, entity, entities);
                                     
-                                    if (Mod.IsDebugLoggingEnabled) Mod.LogDebug($"[GW-V272-INIT] Entity[{entity.Index}] offset={myOffsetSeconds}, elapsed={timeSinceRefP1}, offsetReached={offsetReached}, smallerInP1={smallerOffsetsInP1}"); // V426.87 (D-3): Hot-Path-Gate
+                                    if (shouldLogDetailed) Mod.LogDebug($"[GW-V272-INIT] Entity[{entity.Index}] offset={myOffsetSeconds}, elapsed={timeSinceRefP1}, offsetReached={offsetReached}, smallerInP1={smallerOffsetsInP1}"); // V426.87 (D-3): Hot-Path-Gate
                                     
                                     if (offsetReached && smallerOffsetsInP1)
                                     {
@@ -2263,6 +2309,11 @@ public partial class SyncGroupSystem : GameSystemBase
                 uint safetyTimeout = maxCycleDuration * SAFETY_TIMEOUT_MULTIPLIER;
                 if (safetyTimeout < SAFETY_TIMEOUT_MIN_TICKS)
                     safetyTimeout = SAFETY_TIMEOUT_MIN_TICKS;
+                // V442.45: Absoluter Deckel — bei Default-Durations (min=2, max=300) waere
+                // maxCycleDuration ~453 → safetyTimeout ~1359 TL-Ticks ≈ 24 Minuten.
+                // User gibt nach 5 Minuten auf und deaktiviert den Sync.
+                if (safetyTimeout > SAFETY_TIMEOUT_MAX_TICKS)
+                    safetyTimeout = SAFETY_TIMEOUT_MAX_TICKS;
 
                 if (ctl.m_Timer > safetyTimeout)
                 {
@@ -2273,9 +2324,25 @@ public partial class SyncGroupSystem : GameSystemBase
                     avoidPhase = 0; // sofort freigeben — Verkehr fließt JETZT
                     decisionReason = "SAFETY_TIMEOUT_RELEASE";
 
-                    // Grace = 1 längster Zyklus: in dieser Zeit blockiert der BARRIER-State nicht
+                    // V442.45: Gruppen-weiter Resync — ALLE Entities der Gruppe auf BARRIER.
+                    // Ohne dies wartet jede andere Entity bis zu ihrem EIGENEN Safety Timeout
+                    // (bis zu SAFETY_TIMEOUT_MAX_TICKS je Entity → kaskadierende Einzel-Timeouts).
+                    // V442.46: NUR einmal pro Gruppe pro Frame — TriggerGroupResync loescht
+                    // ForceReleaseGraceUntil fuer ALLE Entities. Ohne diesen Guard wuerde die
+                    // zweite getimeouttete Entity den Resync nochmal triggern und dabei die Grace
+                    // der ersten Entity loeschen (Trace: A setzt Grace, B resynced nochmal → A's
+                    // Grace weg → A konvergiert ~1 Zyklus langsamer).
+                    if (!m_GroupsResyncedThisFrame.Contains(group.m_GroupId))
+                    {
+                        TriggerGroupResync(group.m_GroupId, entities);
+                        m_GroupsResyncedThisFrame.Add(group.m_GroupId);
+                    }
+
+                    // Grace = 1 laengster Zyklus: NACH dem (ggf. schon erfolgten) Resync.
+                    // JEDE getimeouttete Entity bekommt ihre eigene Grace, damit sie frei laeuft.
+                    // State ist bereits BARRIER (vom Resync oder vom erneuten Durchlauf).
                     m_ForceReleaseGraceUntil[entity] = group.m_GroupTimer + maxCycleDuration;
-                    m_SyncStates[entity] = SyncState.BARRIER;
+                    // m_SyncStates[entity] bereits durch TriggerGroupResync auf BARRIER gesetzt
                 }
             }
             
@@ -2366,8 +2433,7 @@ public partial class SyncGroupSystem : GameSystemBase
         // === SUMMARY LOG ===
         if (shouldLogSummary)
         {
-            Mod.LogDebug($"[GW-DEBUG] ========== SYNC CYCLE END ==========");
-            Mod.LogDebug($"[GW-DEBUG] STATS: synced={syncedCount}, standalone={standaloneCount}, orphaned={skippedNoGroup}, noPhases={skippedNoPhases}, timeWindowSkip={skippedTimeWindow}");
+            Mod.LogDebug($"[GW-DEBUG] ========== SYNC CYCLE END ========== STATS: synced={syncedCount}, standalone={standaloneCount}, orphaned={skippedNoGroup}, noPhases={skippedNoPhases}, timeWindowSkip={skippedTimeWindow}"); // V442.41: Marker+STATS eine Zeile (s. START)
             Mod.LogDebug($"[GW-DEBUG] DECISIONS: forced={phasesForced}, held={phasesHeld}, released={phasesReleased}");
         }
         
@@ -2479,7 +2545,7 @@ public partial class SyncGroupSystem : GameSystemBase
     /// - NO modulo clamping here - the CALLER applies modulo before calling, both sides then
     ///   only need V268 clamping for consistent comparison.
     /// </summary>
-    private void PreComputeGroupStates(NativeArray<Entity> allEntities, DynamicBuffer<SyncGroup> groups)
+    private void PreComputeGroupStates(NativeArray<Entity> allEntities, DynamicBuffer<SyncGroup> groups, int currentGameHour)
     {
         // Clear caches (reuse dictionaries, no new allocations)
         m_GroupStateCache.Clear();
@@ -2489,6 +2555,15 @@ public partial class SyncGroupSystem : GameSystemBase
         for (int g = 0; g < groups.Length; g++)
         {
             uint groupId = groups[g].m_GroupId;
+
+            // V442.45: Zeitfenster-inaktive Gruppen NICHT cachen. Ihre Entities werden in der
+            // Hauptschleife uebersprungen (Z. 1101-1114 continue), aber ohne diesen Guard
+            // zaehlt PASS 2 sie bei AllNonRefReady mit — eine inaktive Entity in Phase P2
+            // blockiert AllNonRefReady DAUERHAFT fuer alle aktiven Entities der Gruppe.
+            // Indem die Gruppe nicht im Cache steht, ueberspringt PASS 2 ihre Entities
+            // automatisch (m_GroupStateCache.TryGetValue → false → continue).
+            if (!groups[g].IsActiveAtHour(currentGameHour))
+                continue;
 
             uint refP1Duration = GetReferenceP1Duration(groupId);
             uint maxCycleDuration = GetMaxCycleDurationInGroup(groups, groupId, allEntities);
@@ -3604,6 +3679,8 @@ public partial class SyncGroupSystem : GameSystemBase
 
     /// <summary>
     /// Creates or finds the singleton manager entity.
+    /// V442.44: Logging auf INFO angehoben — ob die Entity deserialisiert wurde oder neu
+    /// erstellt werden musste, ist diagnostisch entscheidend fuer GW-Persistierung.
     /// </summary>
     private void CreateOrFindManagerEntity()
     {
@@ -3619,6 +3696,62 @@ public partial class SyncGroupSystem : GameSystemBase
                 if (entities.Length > 0)
                 {
                     m_ManagerEntity = entities[0];
+                    // V442.96 (Testrunden-Befund "8 manager entities found"): Alt-Saves aus
+                    // der Zeit VOR dem V422.15-OnGamePreload-Destroy tragen akkumulierte
+                    // Manager-Zombies fuer immer mit — das Preload raeumt nur die EIGENE
+                    // Runtime-Referenz ab, nie deserialisierte Alt-Bestaende. Riskant, weil
+                    // entities[0] Query-Reihenfolge-abhaengig ist: kippt die Reihenfolge,
+                    // wechseln Gruppen-Buffer und NextGroupId still. Self-Healing nach dem
+                    // STALE-ZONE-1-Muster: die Entity mit dem GROESSTEN SyncGroup-Buffer
+                    // ueberlebt (die Kreuzungs-Wahrheit merged MergeGroupsFromIntersections
+                    // gleich danach hinein), NextGroupId = Maximum ueber ALLE Manager
+                    // (verhindert ID-Kollisionen mit Gruppen, die nur der Verlierer kannte),
+                    // die restlichen Zombies werden ZERSTOERT — einmalig, danach ist der
+                    // Save dauerhaft sauber.
+                    if (entities.Length > 1)
+                    {
+                        var zombieBufferLookup = GetBufferLookup<SyncGroup>(true);
+                        int bestLen = -1;
+                        uint maxNextGroupId = 0;
+                        foreach (var candidate in entities)
+                        {
+                            int len = zombieBufferLookup.HasBuffer(candidate) ? zombieBufferLookup[candidate].Length : -1;
+                            if (len > bestLen)
+                            {
+                                bestLen = len;
+                                m_ManagerEntity = candidate;
+                            }
+                            if (EntityManager.HasComponent<SyncGroupManager>(candidate))
+                            {
+                                uint next = EntityManager.GetComponentData<SyncGroupManager>(candidate).m_NextGroupId;
+                                if (next > maxNextGroupId) maxNextGroupId = next;
+                            }
+                        }
+                        int destroyed = 0;
+                        foreach (var candidate in entities)
+                        {
+                            if (candidate != m_ManagerEntity)
+                            {
+                                EntityManager.DestroyEntity(candidate);
+                                destroyed++;
+                            }
+                        }
+                        if (EntityManager.HasComponent<SyncGroupManager>(m_ManagerEntity))
+                        {
+                            var survivorManager = EntityManager.GetComponentData<SyncGroupManager>(m_ManagerEntity);
+                            if (maxNextGroupId > survivorManager.m_NextGroupId)
+                            {
+                                survivorManager.m_NextGroupId = maxNextGroupId;
+                                EntityManager.SetComponentData(m_ManagerEntity, survivorManager);
+                            }
+                        }
+                        Mod.LogWarn($"[SyncGroupSystem] {entities.Length} manager entities found (legacy accumulation) — kept Index={m_ManagerEntity.Index} (largest buffer, {bestLen} group(s)), destroyed {destroyed} zombie(s), NextGroupId>={maxNextGroupId}");
+                    }
+                    // V442.44: INFO — Entity existiert (deserialisiert oder aus vorherigem Runtime).
+                    // Buffer-Laenge sagt, ob die Gruppen mitgekommen sind.
+                    var bufferLookup = GetBufferLookup<SyncGroup>(true);
+                    int bufLen = bufferLookup.HasBuffer(m_ManagerEntity) ? bufferLookup[m_ManagerEntity].Length : -1;
+                    Mod.LogInfo($"[SyncGroupSystem] Found existing manager entity Index={m_ManagerEntity.Index}, buffer={bufLen} group(s)");
                 }
             }
             finally
@@ -3629,12 +3762,15 @@ public partial class SyncGroupSystem : GameSystemBase
             return;
         }
 
-        // Create new manager entity
+        // Create new manager entity — kein Save-Daten vorhanden oder Entity nicht serialisiert
         m_ManagerEntity = EntityManager.CreateEntity();
         EntityManager.AddComponentData(m_ManagerEntity, new SyncGroupManager());
         EntityManager.AddBuffer<SyncGroup>(m_ManagerEntity);
-        
-        Mod.LogInfo("[SyncGroupSystem] Created manager entity");
+
+        // V442.44: INFO (nicht DEBUG) — das ist ein WARNSIGNAL: wenn dies nach einem Load
+        // erscheint, wurde die Manager-Entity nicht serialisiert und die Gruppen muessen
+        // aus den Kreuzungsdaten rekonstruiert werden (MergeGroupsFromIntersections).
+        Mod.LogInfo("[SyncGroupSystem] Created NEW manager entity (no existing found) — groups will be reconstructed from intersections");
     }
 
     /// <summary>
@@ -3755,6 +3891,8 @@ public partial class SyncGroupSystem : GameSystemBase
         
         if (clearedCount > 0)
         {
+            // V427.5 (F2): Flow-Rivers-Green-Wave-Overlay invalidieren (Node-Schreiber ohne Updated-Tag)
+            World.GetOrCreateSystemManaged<C2VM.TrafficToolEssentials.Systems.FlowRivers.FlowRiversSystem>().Invalidate();
             if (Mod.IsDebugLoggingEnabled) Mod.LogDebug($"[SyncGroupSystem] Cleared {clearedCount} intersection references to deleted group {groupId}"); // V426.115: Guards gegen String-Interpolation GC-Druck
         }
     }
@@ -4463,6 +4601,9 @@ public partial class SyncGroupSystem : GameSystemBase
         ctl.SetManualSignalGroup(0);
 
         m_CustomTrafficLightsLookup[entity] = ctl;
+
+        // V427.5 (F2): Flow-Rivers-Green-Wave-Overlay invalidieren (Node-Schreiber ohne Updated-Tag)
+        World.GetOrCreateSystemManaged<C2VM.TrafficToolEssentials.Systems.FlowRivers.FlowRiversSystem>().Invalidate();
 
         if (Mod.IsDebugLoggingEnabled) Mod.LogDebug($"[SyncGroupSystem] Removed intersection {entity.Index} from group {oldGroupId}"); // V426.115: Guards gegen String-Interpolation GC-Druck
         return true;

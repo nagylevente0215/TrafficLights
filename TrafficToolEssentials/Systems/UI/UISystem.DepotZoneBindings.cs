@@ -388,7 +388,7 @@ public partial class UISystem
             // V401.27: Cleanup is now handled inside DeleteZone() - no double cleanup needed!
             // DepotZoneSystem.DeleteZone() calls ClearLineAssignmentsForZone() internally
             zoneSystem.DeleteZone(zoneEntity);
-            Mod.LogInfo($"[UISystem] V401.27: Depot zone {zoneId} deleted");
+            Mod.LogDebug($"[UISystem] V401.27: Depot zone {zoneId} deleted"); // V442.41: DEBUG (Doppel zu DepotZoneSystem "Deleting zone")
         }
         RefreshAvailableDepotZones();
     }

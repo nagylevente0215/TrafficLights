@@ -209,7 +209,7 @@ public partial class DepotZoneToolSystem : ToolBaseSystem
 
         Enabled = false;
 
-        Mod.LogInfo($"[DepotZoneTool] V418.88: State reset for savegame load (Purpose={purpose}, Mode={mode})");
+        Mod.LogDebug($"[DepotZoneTool] V418.88: State reset for savegame load (Purpose={purpose}, Mode={mode})"); // V442.41: DEBUG (Load-Spur)
     }
 
     protected override void OnDestroy()
@@ -502,7 +502,7 @@ public partial class DepotZoneToolSystem : ToolBaseSystem
         if (zoneEntity != Entity.Null)
         {
             m_LastZoneCreationFailed = false;  // V401.45: Clear failure flag
-            Mod.LogInfo($"[DepotZoneToolSystem] V400.70: Zone created ({zoneEntity.Index})");
+            Mod.LogDebug($"[DepotZoneToolSystem] V400.70: Zone created ({zoneEntity.Index})"); // V442.41: DEBUG (Doppel zu DepotZoneSystem "Created zone")
         }
         else
         {

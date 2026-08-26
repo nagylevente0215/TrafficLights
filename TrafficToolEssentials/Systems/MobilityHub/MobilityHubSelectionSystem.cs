@@ -143,7 +143,7 @@ public partial class MobilityHubSelectionSystem : GameSystemBase
         // V369 A: System startet DEAKTIVIERT (kein 60 FPS Overhead wenn MH Panel nicht offen!)
         Enabled = false;
 
-        Mod.LogInfo("[MHSelectionSystem] V369: Created (Observer Pattern, starts disabled)");
+        Mod.LogDebug("[MHSelectionSystem] V369: Created (Observer Pattern, starts disabled)"); // V442.41: DEBUG (Boot-Spur)
     }
 
     /// <summary>
@@ -161,7 +161,7 @@ public partial class MobilityHubSelectionSystem : GameSystemBase
                 m_UseDirectAccess = true;
                 m_ReflectionInitialized = true;
                 m_ReflectionWorking = true;
-                Mod.LogInfo("[MHSelectionSystem] Direct ToolRaycastSystem access available!");
+                Mod.LogDebug("[MHSelectionSystem] Direct ToolRaycastSystem access available!"); // V442.41: DEBUG (Boot-Spur)
                 return;
             }
         }
@@ -218,7 +218,7 @@ public partial class MobilityHubSelectionSystem : GameSystemBase
             m_CachedAsArrayMethod = resultFieldType.GetMethod("AsArray");
 
             m_ReflectionWorking = true;
-            Mod.LogInfo("[MHSelectionSystem] Reflection initialized for raycast access");
+            Mod.LogDebug("[MHSelectionSystem] Reflection initialized for raycast access"); // V442.41: DEBUG (Boot-Spur)
         }
         catch (Exception ex)
         {
@@ -269,7 +269,7 @@ public partial class MobilityHubSelectionSystem : GameSystemBase
         Cleanup();
         Enabled = false;
 
-        Mod.LogInfo($"[MobilityHubSelection] V418.88: State reset for savegame load (Purpose={purpose}, Mode={mode})");
+        Mod.LogDebug($"[MobilityHubSelection] V418.88: State reset for savegame load (Purpose={purpose}, Mode={mode})"); // V442.41: DEBUG (Load-Spur)
     }
 
     protected override void OnDestroy()
@@ -277,7 +277,7 @@ public partial class MobilityHubSelectionSystem : GameSystemBase
         base.OnDestroy();
         Cleanup();
         m_ZonePoints = null;  // GC kann Liste freigeben
-        Mod.LogInfo("[MHSelectionSystem] Destroyed");
+        Mod.LogDebug("[MHSelectionSystem] Destroyed"); // V442.41: DEBUG (Lifecycle-Spur)
     }
 
     protected override void OnUpdate()
@@ -934,7 +934,7 @@ public partial class MobilityHubSelectionSystem : GameSystemBase
 
         if (zoneEntity != Entity.Null)
         {
-            Mod.LogInfo($"[MHSelectionSystem] Zone created ({zoneEntity.Index}) - auto-detecting parking and stops");
+            Mod.LogDebug($"[MHSelectionSystem] Zone created ({zoneEntity.Index}) - auto-detecting parking and stops"); // V442.41: DEBUG (Doppel zu TrafficControlZoneSystem "Created zone")
         }
         else
         {

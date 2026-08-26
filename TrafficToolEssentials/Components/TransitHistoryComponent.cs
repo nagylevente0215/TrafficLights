@@ -109,9 +109,13 @@ namespace C2VM.TrafficToolEssentials.Components
                 }
 
                 // Sanity checks
-                if (LastMiniCaptureTime < 0f || LastMiniCaptureTime > 1f)
+                // V442.95: float.IsNaN ergänzt — ein NaN läuft durch beide Range-Vergleiche
+                // (NaN-Vergleiche sind immer false) und würde die Capture-Timing-Logik still
+                // einfrieren (gleiche Bugklasse wie PTH V426.111 "history frozen silently");
+                // VSHC/TSHC tragen den Guard bereits, hier fehlte er als einziger der Familie.
+                if (LastMiniCaptureTime < 0f || LastMiniCaptureTime > 1f || float.IsNaN(LastMiniCaptureTime))
                     LastMiniCaptureTime = 0f;
-                if (Last48hCaptureTime < 0f || Last48hCaptureTime > 1f)
+                if (Last48hCaptureTime < 0f || Last48hCaptureTime > 1f || float.IsNaN(Last48hCaptureTime))
                     Last48hCaptureTime = 0f;
                 if (CachedMax48h < 0)
                     CachedMax48h = 0;
@@ -122,7 +126,10 @@ namespace C2VM.TrafficToolEssentials.Components
             {
                 // V426.108 (THC-1): Drain all bytes for Read/Write symmetry before resetting.
                 // Schema 1 layout after schema int: float+float+int+byte + 3 variable-length lists.
-                // Without drain: ComponentSerializerException on any future schema bump (downgrade).
+                // V442.95-Präzisierung: Der Drain deckt nur LAYOUT-GLEICHE fremde Schemas (er liest
+                // das Schema-1-Layout). Ein künftiges Schema 2 mit anderen Feldern braucht das
+                // Längen-Präfix-Muster von PersistentTrafficHistory (V426.110), sonst wirft der
+                // Downgrade-Load trotzdem. Vor jedem THC-Schema-Bump: Präfix nachrüsten!
                 reader.Read(out float _);   // LastMiniCaptureTime
                 reader.Read(out float _);   // Last48hCaptureTime
                 reader.Read(out int _);     // CachedMax48h

@@ -189,7 +189,7 @@ public partial class UISystem
             }
         ));
 
-        Mod.LogInfo("[UISystem] V373: Traffic Control Zone bindings registered (incl. TCZ rule setters)");
+        Mod.LogDebug("[UISystem] V373: Traffic Control Zone bindings registered (incl. TCZ rule setters)"); // V442.41: DEBUG (Boot-Spur)
     }
 
     // === BINDING HANDLERS ===
@@ -274,19 +274,19 @@ public partial class UISystem
     private void HandleStartSelection()
     {
         m_MobilityHubSelectionSystem?.StartSelection();
-        Mod.LogInfo("[UISystem] V372: Selection started via UI");
+        Mod.LogDebug("[UISystem] V372: Selection started via UI"); // V442.41: DEBUG (UI-Navigation)
     }
 
     private void HandleCancelSelection()
     {
         m_MobilityHubSelectionSystem?.CancelSelection();
-        Mod.LogInfo("[UISystem] V372: Selection cancelled via UI");
+        Mod.LogDebug("[UISystem] V372: Selection cancelled via UI"); // V442.41: DEBUG (UI-Navigation)
     }
 
     private void HandleClearSelection()
     {
         m_MobilityHubSelectionSystem?.ClearSelection();
-        Mod.LogInfo("[UISystem] V372: Selection cleared via UI");
+        Mod.LogDebug("[UISystem] V372: Selection cleared via UI"); // V442.41: DEBUG (UI-Navigation)
     }
 
     // V350: Zone Drawing Handlers
@@ -297,20 +297,20 @@ public partial class UISystem
         {
             // V372: Simplified - always Zone-First mode, no hub lookup
             m_MobilityHubSelectionSystem?.StartZoneDrawing();
-            Mod.LogInfo("[UISystem] V372: Zone drawing started (Zone-First mode)");
+            Mod.LogDebug("[UISystem] V372: Zone drawing started (Zone-First mode)"); // V442.41: DEBUG (UI-Navigation)
         }
         catch (System.Exception ex)
         {
             // V372: Even on error, try to start
             m_MobilityHubSelectionSystem?.StartZoneDrawing();
-            Mod.LogInfo($"[UISystem] V372: Zone drawing started (fallback): {ex.Message}");
+            Mod.LogDebug($"[UISystem] V372: Zone drawing started (fallback): {ex.Message}"); // V442.41: DEBUG (UI-Navigation)
         }
     }
 
     private void HandleCancelZoneDrawing()
     {
         m_MobilityHubSelectionSystem?.CancelZoneDrawing();
-        Mod.LogInfo("[UISystem] V372: Zone drawing cancelled via UI");
+        Mod.LogDebug("[UISystem] V372: Zone drawing cancelled via UI"); // V442.41: DEBUG (UI-Navigation)
     }
 
     // V352: Zone Management Handlers
@@ -331,7 +331,7 @@ public partial class UISystem
                         bool success = zoneSystem.DeleteZone(zoneEntity);
                         if (success)
                         {
-                            Mod.LogInfo($"[UISystem] Zone {zoneId} deleted via UI");
+                            Mod.LogDebug($"[UISystem] Zone {zoneId} deleted via UI"); // V442.41: DEBUG (Doppel zu TrafficControlZoneSystem "Deleting zone")
                             m_MobilityHubPanelBinding?.Update();
                         }
                     }
@@ -405,7 +405,7 @@ public partial class UISystem
                         bool success = zoneSystem.SetZoneColor(zoneEntity, color);
                         if (success)
                         {
-                            Mod.LogInfo($"[UISystem] Zone {zoneId} color changed to preset {colorIndex} via UI");
+                            Mod.LogDebug($"[UISystem] Zone {zoneId} color changed to preset {colorIndex} via UI"); // V442.41: DEBUG (Kosmetik-Klick)
                             m_MobilityHubPanelBinding?.Update();
                         }
                     }
@@ -432,7 +432,7 @@ public partial class UISystem
                     bool success = zoneSystem.RefreshZone(zoneId);
                     if (success)
                     {
-                        Mod.LogInfo($"[UISystem] V372: Zone {zoneId} refreshed via UI");
+                        Mod.LogDebug($"[UISystem] V372: Zone {zoneId} refreshed via UI"); // V442.41: DEBUG (UI-Navigation)
                         m_MobilityHubPanelBinding?.Update();
                     }
                 }

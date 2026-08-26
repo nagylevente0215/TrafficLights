@@ -185,6 +185,16 @@ public static class UITypes
 
         public float targetDuration;
 
+        // V442.76: Delta of the last DynPhase calculation round (seconds, signed) —
+        // drives the trend arrows / "Letzte Anpassung" activity display in the frontend.
+        public float targetDelta;
+
+        // V442.77: Load components of the last DynPhase window (calibration diagnostics —
+        // shown as "Fluss"/"Andrang" stats in the expanded phase editor when DynPhase is on).
+        public float dynFlowRate;
+
+        public float dynAvgDemand;
+
         public int priority;
 
         public ushort minimumDuration;

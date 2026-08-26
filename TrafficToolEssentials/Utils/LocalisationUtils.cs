@@ -142,6 +142,7 @@ public class LocalisationUtils
         dictionary.Add(Mod.m_Settings.GetOptionGroupLocaleID(Settings.kGroupAdvanced), this.GetString("Advanced"));
         dictionary.Add(Mod.m_Settings.GetOptionGroupLocaleID(Settings.kGroupAbout), this.GetString("About"));
         dictionary.Add(Mod.m_Settings.GetOptionGroupLocaleID(Settings.kGroupMainPanel), this.GetString("MainPanel"));
+        dictionary.Add(Mod.m_Settings.GetOptionGroupLocaleID(Settings.kGroupSimulation), this.GetString("Simulation")); // V442.53
         dictionary.Add(Mod.m_Settings.GetOptionGroupLocaleID(Settings.kGroupKeyBindingReset), this.GetString("Reset"));
         dictionary.Add(Mod.m_Settings.GetOptionLabelLocaleID("m_LocaleOption"), this.GetString("LocaleLabel"));
         dictionary.Add(Mod.m_Settings.GetOptionLabelLocaleID("m_CompatibilityModeOption"), this.GetString("CompatibilityModeLabel"));
@@ -151,6 +152,13 @@ public class LocalisationUtils
         dictionary.Add(Mod.m_Settings.GetOptionLabelLocaleID("m_ChartSmoothedDefault"), this.GetString("ChartSmoothedDefaultLabel"));
         dictionary.Add(Mod.m_Settings.GetOptionLabelLocaleID("m_DebugLogging"), this.GetString("DebugLoggingLabel"));
         dictionary.Add(Mod.m_Settings.GetOptionLabelLocaleID("m_DepotZonesEnabled"), this.GetString("DepotZonesEnabledLabel"));
+        dictionary.Add(Mod.m_Settings.GetOptionLabelLocaleID("m_FlowRiversEnabledOption"), this.GetString("FlowRiversEnabledLabel")); // V427.0
+        dictionary.Add(Mod.m_Settings.GetOptionLabelLocaleID("PathfindingConflictWarning"), this.GetString("PathfindingConflictLabel")); // V443.5
+        dictionary.Add(Mod.m_Settings.GetOptionDescLocaleID("PathfindingConflictWarning"), this.GetString("PathfindingConflictDesc")); // V443.5
+        dictionary.Add(Mod.m_Settings.GetOptionLabelLocaleID("m_UnsafeCrosswalkCostScaleOption"), this.GetString("UnsafeCrosswalkCostLabel")); // V442.53
+        dictionary.Add(Mod.m_Settings.GetOptionLabelLocaleID("m_UnsafeUTurnCostScaleOption"), this.GetString("UnsafeUTurnCostLabel")); // V442.53
+        dictionary.Add(Mod.m_Settings.GetOptionLabelLocaleID("m_TurningCostScaleOption"), this.GetString("TurningCostLabel")); // V442.54
+        dictionary.Add(Mod.m_Settings.GetOptionLabelLocaleID("m_LaneCrossCostScaleOption"), this.GetString("LaneCrossCostLabel")); // V442.54
         dictionary.Add(Mod.m_Settings.GetOptionLabelLocaleID("m_ForceNodeUpdate"), this.GetString("ForceAllNodesUpdateLabel"));
         dictionary.Add(Mod.m_Settings.GetOptionLabelLocaleID("m_ReleaseChannel"), this.GetString("ReleaseChannel"));
         dictionary.Add(Mod.m_Settings.GetOptionLabelLocaleID("m_TleVersion"), "Traffic Tool Essentials");
@@ -167,6 +175,26 @@ public class LocalisationUtils
         dictionary.Add(Mod.m_Settings.GetOptionDescLocaleID("m_ChartSmoothedDefault"), this.GetString("ChartSmoothedDefaultDesc"));
         dictionary.Add(Mod.m_Settings.GetOptionDescLocaleID("m_DebugLogging"), this.GetString("DebugLoggingDesc"));
         dictionary.Add(Mod.m_Settings.GetOptionDescLocaleID("m_DepotZonesEnabled"), this.GetString("DepotZonesEnabledDesc"));
+        dictionary.Add(Mod.m_Settings.GetOptionDescLocaleID("m_FlowRiversEnabledOption"), this.GetString("FlowRiversEnabledDesc")); // V427.0
+        dictionary.Add(Mod.m_Settings.GetOptionDescLocaleID("m_UnsafeCrosswalkCostScaleOption"), this.GetString("UnsafeCrosswalkCostDesc")); // V442.53
+        dictionary.Add(Mod.m_Settings.GetOptionDescLocaleID("m_UnsafeUTurnCostScaleOption"), this.GetString("UnsafeUTurnCostDesc")); // V442.53
+        dictionary.Add(Mod.m_Settings.GetOptionDescLocaleID("m_TurningCostScaleOption"), this.GetString("TurningCostDesc")); // V442.54
+        dictionary.Add(Mod.m_Settings.GetOptionDescLocaleID("m_LaneCrossCostScaleOption"), this.GetString("LaneCrossCostDesc")); // V442.54
+        // V442.10 (Zessons [5]): Titel des TTE-Infoviews im Basegame-Infoview-Panel — der
+        // Grau-State-Prefab (FlowRiversSystem.EnsureFlowInfoview) erscheint dort als regulaerer
+        // Eintrag; Vanilla-Key-Schema Infoviews.INFOVIEW[<PrefabName>] (Decomp-belegt,
+        // LandValueTooltipSystem.cs:146).
+        dictionary.Add("Infoviews.INFOVIEW[TTEFlowRivers]", this.GetString("FlowRiversInfoviewTitle"));
+        // V442.17 (Zessons Testrunde 6, [2]): Titel des neutralen Infomodes im AUFGEKLAPPTEN
+        // Infoview-Panel. Key-Schema in V442.18 am game-ui-Bundle BELEGT (kein [ANNAHME] mehr):
+        // das infomode-item-Modul rendert Infoviews.INFOMODE[id] als Zeilen-Titel und
+        // Infoviews.INFOMODE_TOOLTIP[id] als Tooltip, id = Prefab-Name.
+        dictionary.Add("Infoviews.INFOMODE[TTEFlowRiversNeutralMode]", this.GetString("FlowRiversInfomodeTitle"));
+        // V442.18 (Polish-Run): Tooltip des Infomode-Eintrags — erklaert dem User, was der
+        // Grau-Modus tut, was Abschalten bewirkt (Baender bleiben!) und wie er wiederkommt.
+        // Key-Schema am game-ui-Bundle BELEGT (infomode-item rendert Infoviews.INFOMODE_TOOLTIP[hash]
+        // als Tooltip jedes Eintrags) — damit ist auch das INFOMODE-Schema oben kein [ANNAHME] mehr.
+        dictionary.Add("Infoviews.INFOMODE_TOOLTIP[TTEFlowRiversNeutralMode]", this.GetString("FlowRiversInfomodeTooltip"));
         dictionary.Add(Mod.m_Settings.GetOptionDescLocaleID("m_ForceNodeUpdate"), this.GetString("ForceAllNodesUpdateDesc"));
         dictionary.Add(Mod.m_Settings.GetOptionDescLocaleID("m_ReleaseChannel"), Mod.m_Settings.m_ReleaseChannel);
         dictionary.Add(Mod.m_Settings.GetOptionDescLocaleID("m_TleVersion"), Mod.m_InformationalVersion);

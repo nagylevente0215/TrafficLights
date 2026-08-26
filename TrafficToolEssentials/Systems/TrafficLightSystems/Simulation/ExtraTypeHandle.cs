@@ -19,9 +19,21 @@ public struct ExtraTypeHandle
     [ReadOnly]
     public ComponentLookup<LaneFlow> m_LaneFlow;
 
+    // V443.2 (RC-Audit): READ-ONLY — full-grep proven: every access is TryGetComponent
+    // (CustomStateMachine.cs:1120, :1552); all writes go through the ECB
+    // (AddComponent/SetComponent in CalculateFlow). The old isReadOnly:false was a
+    // write handle without a write and forced an unnecessary exclusive scheduler
+    // dependency on LaneFlowHistory.
+    [ReadOnly]
     public ComponentLookup<LaneFlowHistory> m_LaneFlowHistory;
-    
+
     /// <summary>V151: Intersection-level flow history for sparkline visualization (persistent)</summary>
+    // V443.2 (RC-Audit): attribute added — the job is ScheduleParallel and
+    // UpdateFlowHistory writes this lookup directly (self-writes only: every
+    // intersection writes its OWN node entity, race-free by construction). Vanilla
+    // declares all its parallel write lookups exactly like this (Decomp
+    // TrafficLightSystem.cs:84-91 — LaneSignal/TrafficLight/PointOfInterest).
+    [NativeDisableParallelForRestriction]
     public ComponentLookup<PersistentTrafficHistory> m_PersistentTrafficHistory;
 
     [ReadOnly]
@@ -50,7 +62,7 @@ public struct ExtraTypeHandle
         m_ExtraLaneSignal = state.GetComponentLookup<ExtraLaneSignal>(isReadOnly: true);
         m_CustomPhaseData = state.GetBufferTypeHandle<CustomPhaseData>(isReadOnly: false);
         m_LaneFlow = state.GetComponentLookup<LaneFlow>(isReadOnly: true);
-        m_LaneFlowHistory = state.GetComponentLookup<LaneFlowHistory>(isReadOnly: false);
+        m_LaneFlowHistory = state.GetComponentLookup<LaneFlowHistory>(isReadOnly: true); // V443.2: reads only (writes via ECB)
         m_PersistentTrafficHistory = state.GetComponentLookup<PersistentTrafficHistory>(isReadOnly: false); // V151
         m_MasterLane = state.GetComponentLookup<MasterLane>(isReadOnly: true);
         m_CarLane = state.GetComponentLookup<CarLane>(isReadOnly: true);

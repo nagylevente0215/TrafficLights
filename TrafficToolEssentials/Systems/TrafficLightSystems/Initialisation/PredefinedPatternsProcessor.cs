@@ -485,6 +485,16 @@ public class PredefinedPatternsProcessor
             {
                 continue;
             }
+            // V442.52 GC-2: Entfernte Crosswalks (Unsafe) — alle Gruppen gruen, Overlap-Logik skippen.
+            // Konsistent mit ProcessPedestrianLaneGroups (m_IsUnsafe-Filter im Vanilla-Pfad).
+            // Ohne diesen Filter wuerde die Overlap-Logik eine nutzlose GroupMask berechnen, die im
+            // SplitPhasing-Pfad sogar GroupMask==0 ergeben kann (nie gruen → Fussgaenger warten ewig).
+            if ((pedestrianLane.m_Flags & PedestrianLaneFlags.Unsafe) != 0)
+            {
+                laneSignal.m_GroupMask |= (ushort)((1 << groupCount) - 1);
+                job.m_LaneSignalData[subLane] = laneSignal;
+                continue;
+            }
             if (!job.m_Overlaps.TryGetBuffer(subLane, out var laneOverlapBuffer) || laneOverlapBuffer.Length == 0)
             {
                 // Set all groups to green since there is no overlap
@@ -497,15 +507,24 @@ public class PredefinedPatternsProcessor
                 foreach (var laneOverlap in laneOverlapBuffer)
                 {
                     Entity overlapSubLane = laneOverlap.m_Other;
-                    bool isCarLane = !job.m_CarLaneData.TryGetComponent(overlapSubLane, out var overlapCarLane);
-                    bool isTrackLane = !job.m_ExtraTypeHandle.m_TrackLane.TryGetComponent(overlapSubLane, out var overlapTrackLane);
+                    // V443.5 (CTL-Audit C-1): variable names CORRECTED — the original
+                    // `isCarLane = !TryGetComponent(...)` was inverted, making the filter
+                    // below skip dual Car+Track lanes (harmless, probably never exists)
+                    // while letting pedestrian-only overlaps THROUGH. Ped-ped overlaps
+                    // polluted overlapGroupMask (adding ped masks as vehicle conflicts),
+                    // which could zero the target ped lane's GroupMask. CheckPedestrianLanes
+                    // caught this with a coarse fallback group, but the differentiated
+                    // overlap-based assignment was lost — peds waited in the fallback phase
+                    // instead of getting green when no conflicting vehicle traffic flows.
+                    bool hasCarLane = job.m_CarLaneData.TryGetComponent(overlapSubLane, out var overlapCarLane);
+                    bool hasTrackLane = job.m_ExtraTypeHandle.m_TrackLane.TryGetComponent(overlapSubLane, out var overlapTrackLane);
                     if (!job.m_LaneSignalData.TryGetComponent(overlapSubLane, out var overlapLaneSignal))
                     {
                         continue;
                     }
-                    if (!isCarLane && !isTrackLane)
+                    if (!hasCarLane && !hasTrackLane)
                     {
-                        continue;
+                        continue; // skip non-vehicle overlaps (ped-ped, secondary, etc.)
                     }
                     if ((overlapCarLane.m_Flags & (CarLaneFlags.UTurnLeft | CarLaneFlags.UTurnRight)) != 0)
                     {
@@ -598,8 +617,23 @@ public class PredefinedPatternsProcessor
             {
                 continue;
             }
-            if (job.m_PedestrianLaneData.HasComponent(subLane))
+            if (job.m_PedestrianLaneData.TryGetComponent(subLane, out var exPedLane))
             {
+                // V443.2 GC-7 (RC-Audit): Entfernte Crosswalks (Crosswalk+Unsafe) tragen
+                // weder zur Exklusiv-Masken-Suche bei noch werden sie unten gebunden —
+                // sie sind aus jeder Zaehl-/Signal-Logik ausgenommen (GC-1/2/3/6) und
+                // behalten ihre Alle-Gruppen-gruen-Maske (freies Queren, Vanilla-
+                // Semantik fuer entfernte Uebergaenge). Ohne den Skip haette Zeile
+                // "m_GroupMask = pedestrianGroupMask" unten den Geist an die
+                // Exklusiv-Ped-Phase gebunden: Fussgaenger warten an einem Uebergang,
+                // den der User entfernt hat. Kriterium bewusst Crosswalk+Unsafe (die
+                // Ghost-Signatur) — Gehweg-Ecken ohne Crosswalk-Flag behalten ihr
+                // bisheriges Verhalten.
+                if ((exPedLane.m_Flags & PedestrianLaneFlags.Crosswalk) != 0
+                    && (exPedLane.m_Flags & PedestrianLaneFlags.Unsafe) != 0)
+                {
+                    continue;
+                }
                 pedestrianGroupMask &= laneSignal.m_GroupMask;
             }
             else
@@ -625,7 +659,14 @@ public class PredefinedPatternsProcessor
             {
                 continue;
             }
-            if (!job.m_PedestrianLaneData.HasComponent(subLane))
+            if (!job.m_PedestrianLaneData.TryGetComponent(subLane, out var exPedLane))
+            {
+                continue;
+            }
+            // V443.2 GC-7: Ghost-Crosswalks (Crosswalk+Unsafe) NICHT an die
+            // Exklusiv-Ped-Phase binden — Begruendung am Masken-Aufbau oben.
+            if ((exPedLane.m_Flags & PedestrianLaneFlags.Crosswalk) != 0
+                && (exPedLane.m_Flags & PedestrianLaneFlags.Unsafe) != 0)
             {
                 continue;
             }
