@@ -29,8 +29,8 @@ const Container = styled.div<{translateY: string}>`
 
 // V421.11: Content mit Werder-Grün Rahmen und Inner Glow
 const Content = styled.div`
-  background-color: var(--panelColorNormal);
-  backdrop-filter: var(--panelBlur);
+  background-color: var(--ttePanelBg);
+  backdrop-filter: var(--ttePanelBlur);
   color: var(--textColor);
   flex: 1;
   position: relative;

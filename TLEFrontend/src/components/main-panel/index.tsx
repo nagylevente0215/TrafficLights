@@ -1,4 +1,4 @@
-﻿import { useCallback, useEffect, useMemo, useState } from 'react';
+﻿import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import styled from 'styled-components';
 
 import engine from 'cohtml/cohtml';
@@ -17,7 +17,8 @@ import FunctionSelection from '@/components/function-selection';
 import JunctionSelection from '@/components/junction-selection';
 import GreenWavePanel from '@/components/custom-phase-tool/main-panel/GreenWavePanel';
 import MobilityHubPanel from '@/components/mobility-hub';
-import TransitOperationsPanel from '@/components/transit-operations';
+import TransitOperationsPanel, { isTransitTab } from '@/components/transit-operations';
+import type { TransitTab } from '@/components/transit-operations'; // V443.31: Reiter-Typ fuer den Hotkey-Kommandokanal
 import DepotZonesPanel from '@/components/depot-zones';
 import FlowRiversPanel from '@/components/flow-rivers'; // V427.1: Flow Rivers
 import SimSettingsPanel from '@/components/sim-settings'; // V442.55: Simulationseinstellungen
@@ -93,7 +94,8 @@ const ToolWrapper = styled.div`
   left: 0rem;
   display: flex;
   flex-direction: row;
-  gap: 8rem;
+  /* V443.34 (N2): gap entfernt — Cohtml ignoriert gap, Ist-Zustand war 0 Abstand.
+     Falls Abstand gewuenscht: margin-left: 8rem auf GreenWaveContainer */
   margin: -10rem 0 0 -10rem;
   padding: 10rem 10rem 6rem 10rem;
 `;
@@ -114,6 +116,14 @@ const GreenWaveContainer = styled.div`
 // V401.76: Game Load Counter — reagiert auf Save/Load Events
 const gameLoadedCounter$ = bindValue<number>('C2VM.TLE', 'tle.gameLoadedCounter', 0);
 
+// V443.31: Hotkey-Kommandokanal Backend -> Frontend. Formel-Quelle der kind/arg-Strings ist
+// UISystem.KeyBindings.cs (kPanelCommand*). Wert = {seq, kind, arg, state}: seq = laufende Nummer
+// (0 = noch kein Kommando, ein leeres kind = Reset beim Game-Load), state = der Hauptfenster-State,
+// den das Backend beim Push gesetzt hatte — der Effekt in MainPanel wartet darauf (s. dort).
+const panelCommand$ = bindValue<string>('C2VM.TLE', 'tle.panelCommand', '{}');
+
+type TransitTabRequest = { tab: TransitTab; seq: number } | null;
+
 export default function MainPanel() {
   const [showFloatingButton, setShowFloatingButton] = useState(false);
   const [showPanel, setShowPanel] = useState(false);
@@ -124,6 +134,9 @@ export default function MainPanel() {
   const [showFlowRiversPanel, setShowFlowRiversPanel] = useState(false);
   // V442.55: Simulationseinstellungen Panel state
   const [showSimSettingsPanel, setShowSimSettingsPanel] = useState(false);
+  // V443.31: Reiter-Anforderung per Hotkey fuer die Verkehrsleitzentrale (neues Objekt je Kommando,
+  // null sobald das Fenster schliesst — ein spaeteres manuelles Oeffnen startet wieder auf "Übersicht")
+  const [transitTabRequest, setTransitTabRequest] = useState<TransitTabRequest>(null);
 
   // V400.35: Depot Zones Panel state
   const [showDepotZonesPanel, setShowDepotZonesPanel] = useState(false);
@@ -153,6 +166,7 @@ export default function MainPanel() {
     // Reset Transit Panel
     setShowTransitPanel(false);
     setTransitExpandedLines(new Set());
+    setTransitTabRequest(null); // V443.31
 
     // Reset andere Panels
     setShowGreenWavePanel(false);
@@ -199,6 +213,7 @@ export default function MainPanel() {
         panel.state === MainPanelState.CustomPhase ||
         panel.state === MainPanelState.Hidden) {
       setShowTransitPanel(false);
+      setTransitTabRequest(null); // V443.31
       setShowDepotZonesPanel(false);
       setDepotZonesLineId(null);
       setDepotZonesLineName('');
@@ -302,13 +317,56 @@ export default function MainPanel() {
   const handleCloseMobilityHub = useCallback(() => setShowMobilityHubPanel(false), []);
   // V383: Transit Operations Dashboard
   const handleOpenTransitOps = useCallback(() => setShowTransitPanel(true), []);
-  const handleCloseTransitOps = useCallback(() => setShowTransitPanel(false), []);
+  const handleCloseTransitOps = useCallback(() => { setShowTransitPanel(false); setTransitTabRequest(null); }, []); // V443.31: Reiter-Anforderung mit verwerfen
   // V427.1: Flow Rivers handlers
   const handleOpenFlowRivers = useCallback(() => setShowFlowRiversPanel(true), []);
   const handleCloseFlowRivers = useCallback(() => setShowFlowRiversPanel(false), []);
   // V442.55: Sim Settings handlers
   const handleOpenSimSettings = useCallback(() => setShowSimSettingsPanel(true), []);
   const handleCloseSimSettings = useCallback(() => setShowSimSettingsPanel(false), []);
+
+  // V443.31: Hotkey-Kommandos ausfuehren (Backend: UISystem.KeyBindings.cs, PushPanelCommand).
+  // Regeln, in dieser Reihenfolge:
+  //  - Ohne `seq` ist es der Binding-Default '{}' (noch kein Backend-Wert) -> ignorieren.
+  //  - Der ERSTE echte Backend-Wert ist nur die Baseline (nie ausfuehren): so wiederholt ein UI-Neu-Mount
+  //    nie das letzte Kommando der laufenden Sitzung.
+  //  - Dieselbe seq wie zuletzt -> bereits erledigt (der Effekt laeuft auch bei jedem panel.state-Wechsel).
+  //  - Leeres kind = Reset-Push beim Game-Load -> nur die Sequenz uebernehmen.
+  //  - Das Kommando wartet, bis panel.state den vom Backend mitgesendeten Ziel-State zeigt: das Backend
+  //    stellt das Hauptfenster VOR dem Push (z.B. FunctionSelection), und die beiden Pushes (GetMainPanel,
+  //    panelCommand) duerfen in beliebiger Reihenfolge ankommen. Der V419.28-Effekt oben schliesst bei
+  //    Empty/CustomPhase/Hidden alle Sub-Fenster — weil wir erst im Ziel-State handeln, kann er ein per
+  //    Hotkey geoeffnetes Fenster nicht mehr "hinterher" schliessen.
+  const panelCommandJson = useValue(panelCommand$);
+  const lastPanelCommandSeqRef = useRef<number | null>(null);
+  useEffect(() => {
+    let cmd: { seq?: number; kind?: string; arg?: string; state?: number };
+    try { cmd = JSON.parse(panelCommandJson || '{}'); } catch { return; }
+    if (typeof cmd.seq !== 'number') return;
+    if (lastPanelCommandSeqRef.current === null) { lastPanelCommandSeqRef.current = cmd.seq; return; }
+    if (cmd.seq === lastPanelCommandSeqRef.current) return;
+    if (!cmd.kind) { lastPanelCommandSeqRef.current = cmd.seq; return; }
+    if (panel.state !== cmd.state) return;
+    lastPanelCommandSeqRef.current = cmd.seq;
+    switch (cmd.kind) {
+      case 'trafficCenter': {
+        // Fenster auf (falls zu) + Reiter setzen (immer). Bei aktivem Depot-Zonen-Zeichenmodus bleibt das
+        // Fenster ausgeblendet (hideTransitPanel) und uebernimmt den Reiter beim Wieder-Einblenden.
+        const tab: TransitTab = isTransitTab(cmd.arg) ? cmd.arg : 'overview';
+        setShowTransitPanel(true);
+        setTransitTabRequest({ tab, seq: cmd.seq });
+        break;
+      }
+      case 'flowRivers':
+        setShowFlowRiversPanel(cmd.arg === 'open');
+        break;
+      case 'simSettings':
+        setShowSimSettingsPanel(prev => !prev);
+        break;
+      default:
+        console.warn(`[TTE] Unbekanntes panelCommand: ${cmd.kind}`);
+    }
+  }, [panelCommandJson, panel.state]);
 
   // V400.35: Depot Zones handlers
   const handleOpenDepotZones = useCallback((lineId?: number, lineName?: string) => {
@@ -460,6 +518,7 @@ export default function MainPanel() {
               onOpenDepotZones={handleOpenDepotZones}
               expandedLines={transitExpandedLines}
               onExpandedLinesChange={setTransitExpandedLines}
+              tabRequest={transitTabRequest}
             />
           </GreenWaveContainer>
         )}

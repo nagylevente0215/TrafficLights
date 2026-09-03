@@ -9,12 +9,21 @@ using Unity.Entities;
 
 namespace C2VM.TrafficToolEssentials;
 
-[FileLocation("ModsSettings/C2VM.TrafficToolEssentials/Settings")]
+// V443.29 (Plan C Phase 1): Datei+Block+Klasse umbenannt (F-2/F-3/F-4).
+// KRITISCH: kLegacyBlockName MUSS als Literal "Settings" bleiben — bestimmt das
+// NamedAsset der ~232k Bestands-.coc-Dateien. NIE nameof verwenden!
+[FileLocation("ModsSettings/C2VM.TrafficToolEssentials/TrafficToolEssentials")]
 [SettingsUITabOrder(kTabGeneral, kTabKeyBindings)]
-[SettingsUIGroupOrder(kGroupGeneral, kGroupIntersectionDefaults, kGroupFeatures, kGroupSimulation, kGroupAdvanced, kGroupAbout, kGroupMainPanel, kGroupKeyBindingReset)]
+[SettingsUIGroupOrder(kGroupGeneral, kGroupIntersectionDefaults, kGroupFeatures, kGroupSimulation, kGroupAdvanced, kGroupAbout, kGroupKeyBindingGeneral, kGroupKeyBindingTrafficCenter, kGroupKeyBindingFeatures, kGroupKeyBindingReset)] // V443.31: Tastenbelegung in 3 Gruppen
 [SettingsUIShowGroupName]
-public class Settings : ModSetting
+public class TrafficToolEssentialsSettings : ModSetting
 {
+    // V443.29: Settings-Migration Konstanten
+    public const string kSettingsBlockName = "TrafficToolEssentials Settings";
+    public const string kLegacyBlockName = "Settings"; // LITERAL — NIE nameof (232k Bestandsdateien!)
+    public const string kLegacyRelativePath = "ModsSettings/C2VM.TrafficToolEssentials/Settings.coc";
+    public const string kNewRelativePath = "ModsSettings/C2VM.TrafficToolEssentials/TrafficToolEssentials.coc";
+
     public const string kTabGeneral = "TabGeneral";
 
     public const string kTabKeyBindings = "TabKeyBindings";
@@ -32,13 +41,36 @@ public class Settings : ModSetting
 
     public const string kGroupAbout = "GroupAbout";
 
-    public const string kGroupMainPanel = "GroupMainPanel";
+    // V443.31: Tastenbelegungs-Tab in drei Gruppen (Allgemein / Verkehrsleitzentrale / Funktionen).
+    // Gruppen-Namen sind reine Bausteine der Loca-ID (Options.GROUP[...]) und werden NICHT in der
+    // .coc-Datei persistiert — die Umbenennung von "GroupMainPanel" ist fuer Bestandsdateien folgenlos.
+    public const string kGroupKeyBindingGeneral = "GroupKeyBindingGeneral";
+
+    public const string kGroupKeyBindingTrafficCenter = "GroupKeyBindingTrafficCenter";
+
+    public const string kGroupKeyBindingFeatures = "GroupKeyBindingFeatures";
 
     public const string kGroupKeyBindingReset = "GroupKeyBindingReset";
 
+    // Action-Namen der Hotkeys. ACHTUNG: Der Name wird als Teil des ProxyBinding-Werts in der .coc-Datei
+    // persistiert (ModSetting.CreateBinding -> ProxyBinding.actionName) — nach einem Release NIE umbenennen,
+    // sonst verlieren User ihre Belegung.
     public const string kKeyboardBindingMainPanelToggle = "KeyboardBindingMainPanelToggle";
 
     public const string kKeyboardBindingIntersectionTool = "KeyboardBindingIntersectionTool";
+
+    // V443.31: Verkehrsleitzentrale (ein Hotkey je Reiter) + Funktions-Fenster
+    public const string kKeyboardBindingOverviewTab = "KeyboardBindingOverviewTab";
+
+    public const string kKeyboardBindingTransitTab = "KeyboardBindingTransitTab";
+
+    public const string kKeyboardBindingIndividualTab = "KeyboardBindingIndividualTab";
+
+    public const string kKeyboardBindingIntersectionsTab = "KeyboardBindingIntersectionsTab";
+
+    public const string kKeyboardBindingFlowRiversToggle = "KeyboardBindingFlowRiversToggle";
+
+    public const string kKeyboardBindingSimSettingsToggle = "KeyboardBindingSimSettingsToggle";
 
     public struct Values
     {
@@ -50,7 +82,7 @@ public class Settings : ModSetting
 
         public bool m_ChartSmoothedDefault;
 
-        public Values(Settings settings)
+        public Values(TrafficToolEssentialsSettings settings)
         {
             m_DefaultSplitPhasing = settings.m_DefaultSplitPhasing;
             m_DefaultAlwaysGreenKerbsideTurn = settings.m_DefaultAlwaysGreenKerbsideTurn;
@@ -60,7 +92,7 @@ public class Settings : ModSetting
     }
 
     [SettingsUISection(kTabGeneral, kGroupGeneral)]
-    [SettingsUIDropdown(typeof(Settings), "GetLanguageValues")]
+    [SettingsUIDropdown(typeof(TrafficToolEssentialsSettings), "GetLanguageValues")]
     public string m_LocaleOption
     {
         get
@@ -88,6 +120,22 @@ public class Settings : ModSetting
     [SettingsUISection(kTabGeneral, kGroupGeneral)]
     public bool m_ChartSmoothedDefault { get; set; }
 
+    // V443.18: TTE Panel-Transparenz (entkoppelt von Vanilla-UI-Transparenz)
+    // 0 = voll opak (Default ab 3.2.1), 100 = komplett durchsichtig.
+    // Persistiert im .coc (wie alle Settings — kein Extra-Code).
+    [SettingsUISection(kTabGeneral, kGroupGeneral)]
+    [SettingsUISlider(min = 0f, max = 100f, step = 5f, unit = "percentage", updateOnDragEnd = true)] // V443.25 (F-5)
+    public int m_PanelTransparencyOption
+    {
+        get => m_PanelTransparency;
+        set
+        {
+            m_PanelTransparency = System.Math.Clamp(value, 0, 100);
+            Systems.UI.UISystem.m_PanelTransparencyBinding?.Update();
+        }
+    }
+    private int m_PanelTransparency = 0;
+
     [SettingsUISection(kTabGeneral, kGroupGeneral)]
     public bool m_CompatibilityModeOption
     {
@@ -106,7 +154,7 @@ public class Settings : ModSetting
         }
     }
 
-    [SettingsUIHideByCondition(typeof(Settings), "IsTrue")]
+    [SettingsUIHideByCondition(typeof(TrafficToolEssentialsSettings), "IsTrue")]
     public bool m_CompatibilityMode { get; private set; }
 
     [SettingsUISection(kTabGeneral, kGroupAbout)]
@@ -119,15 +167,15 @@ public class Settings : ModSetting
     public string m_LaneSystemVersion => C2VM.CommonLibraries.LaneSystem.Mod.m_InformationalVersion.Substring(0, System.Math.Min(20, C2VM.CommonLibraries.LaneSystem.Mod.m_InformationalVersion.Length));
 
     [SettingsUISection(kTabGeneral, kGroupIntersectionDefaults)]
-    [SettingsUIHideByCondition(typeof(Settings), "IsCompatibilityMode")]
+    [SettingsUIHideByCondition(typeof(TrafficToolEssentialsSettings), "IsCompatibilityMode")]
     public bool m_DefaultSplitPhasing { get; set; }
 
     [SettingsUISection(kTabGeneral, kGroupIntersectionDefaults)]
-    [SettingsUIHideByCondition(typeof(Settings), "IsCompatibilityMode")]
+    [SettingsUIHideByCondition(typeof(TrafficToolEssentialsSettings), "IsCompatibilityMode")]
     public bool m_DefaultAlwaysGreenKerbsideTurn { get; set; }
 
     [SettingsUISection(kTabGeneral, kGroupIntersectionDefaults)]
-    [SettingsUIHideByCondition(typeof(Settings), "IsCompatibilityMode")]
+    [SettingsUIHideByCondition(typeof(TrafficToolEssentialsSettings), "IsCompatibilityMode")]
     public bool m_DefaultExclusivePedestrian { get; set; }
 
     // V130: Debug logging option - controls verbose logging for Green Wave and other debug messages
@@ -136,13 +184,13 @@ public class Settings : ModSetting
 
     // V400.55: Depot Zones Global Toggle — eigene Gruppe in Settings UI
     [SettingsUISection(kTabGeneral, kGroupFeatures)]
-    [SettingsUIHideByCondition(typeof(Settings), "IsCompatibilityMode")]
+    [SettingsUIHideByCondition(typeof(TrafficToolEssentialsSettings), "IsCompatibilityMode")]
     public bool m_DepotZonesEnabled { get; set; }
 
     // V427.0: Flow Rivers Toggle (PROTOTYP) — schaltet das Overlay-System live.
     // Startet NIE automatisch: force-off im Konstruktor nach V426.114-Muster (Flow-Rivers-Guide 7f).
     [SettingsUISection(kTabGeneral, kGroupFeatures)]
-    [SettingsUIHideByCondition(typeof(Settings), "IsCompatibilityMode")]
+    [SettingsUIHideByCondition(typeof(TrafficToolEssentialsSettings), "IsCompatibilityMode")]
     public bool m_FlowRiversEnabledOption
     {
         get
@@ -153,19 +201,35 @@ public class Settings : ModSetting
         {
             m_FlowRivers = value;
             // Live schalten — World-Zugriff im Settings-Setter ist etabliertes Muster (vgl. m_ForceNodeUpdate).
-            // Voll null-gesichert: Setter kann waehrend LoadSettings im Konstruktor laufen (V423-Recovery-Pfad!).
+            // Voll null-gesichert: Setter laeuft waehrend LoadSettings im Konstruktor — im NORMALEN Load-Pfad,
+            // nicht nur im Recovery-Fall (V443.26-Korrektur, stale seit V427.0): der Colossal-JSON-Decoder
+            // schreibt jeden Datei-Key per Reflection ueber den Setter (JSON.cs DecodeObject ->
+            // SetMemberValue -> GetSetMethod(nonPublic:true)). Wirft ein Setter, faengt LoadSettings die
+            // Exception (nur WARN) — aber alle NACHFOLGENDEN Keys desselben Blocks bleiben ungeladen.
+            // Deshalb sind die Null-Guards hier keine Kuer, sondern Pflicht.
             var gameManager = Game.SceneFlow.GameManager.instance;
             if (Mod.m_World != null && gameManager != null && gameManager.gameMode == Game.GameMode.Game)
             {
                 Mod.m_World.GetOrCreateSystemManaged<Systems.FlowRivers.FlowRiversSystem>().Enabled = value;
             }
-            // V427.2 (F2): Offenes Ingame-Panel sofort synchronisieren (Muster m_MainPanelBinding, s.o. m_SuppressCanaryWarning)
+            // V427.2 (F2): Offenes Ingame-Panel sofort synchronisieren (Muster m_MainPanelBinding, s.u. m_SuppressCanaryWarning)
             Systems.UI.UISystem.m_FlowRiversStateBinding?.Update();
         }
     }
 
-    [SettingsUIHideByCondition(typeof(Settings), "IsTrue")]
-    public bool m_FlowRivers { get; set; }
+    // V443.26 (F-7): Setter NICHT public — der Colossal-JSON-Encoder schreibt nur Properties mit
+    // public Getter UND public Setter (Decomp Colossal.Json/Extensions.cs:429), d.h. das Backing-
+    // Property landete bisher als DUPLIKAT neben m_FlowRiversEnabledOption in der .coc-Datei
+    // (Zessons' Datei: "m_FlowRivers": false direkt unter "m_FlowRiversEnabledOption"). Hier
+    // `internal` statt `private`, weil FlowRiversSystem.OnGamePreload das Feld bewusst direkt
+    // zuruecksetzt (Compiler-Beweis beim Umbau). Load-Seite unveraendert: der Decoder findet auch
+    // nicht-public Setter (SetMemberValue -> GetSetMethod(nonPublic:true)), Bestands-Dateien mit
+    // dem alten Duplikat-Key laden also weiter — Wert ist ohnehin identisch.
+    // Bekannte Grenze (DiffUtility.DiffWithPersistent :220-236): beim Save uebernimmt die Engine
+    // jeden ALTEN Datei-Key, dessen Property noch public LESBAR ist — der Duplikat-Key verschwindet
+    // damit nur bei Neuinstallationen, bei Bestandsusern bleibt er (harmlos, konsistent).
+    [SettingsUIHideByCondition(typeof(TrafficToolEssentialsSettings), "IsTrue")]
+    public bool m_FlowRivers { get; internal set; }
 
     // V441.6 (PERSISTENZ-AUDIT) / V442.26 [T10-2] (Zessons: "Anzeige-Toggles bei jedem Load
     // aus") / V442.40: Von den Flow-Rivers-Panel-Optionen ueberlebt nur noch EINE PRAEFERENZ
@@ -178,30 +242,35 @@ public class Settings : ModSetting
     // V442.40 (Zessons-Entscheid): der FARBMODUS ist SESSION-STATE geworden (jede Session startet
     // mit "Verkehrslage") — nicht mehr geschrieben, nicht mehr gelesen. Das Property bleibt aus
     // demselben Grund wie die vier Toggle-Properties unten deklariert (Loader-Verhalten bei
-    // unbekannten Keys nicht belegt); persistent ist damit nur noch m_FlowRiversColorblind.
-    [SettingsUIHideByCondition(typeof(Settings), "IsTrue")]
+    // unbekannten Keys — seit V443.26 BELEGT, s. dort); persistent ist damit nur noch m_FlowRiversColorblind.
+    [SettingsUIHideByCondition(typeof(TrafficToolEssentialsSettings), "IsTrue")]
     public int m_FlowRiversColorMode { get; set; }
 
-    [SettingsUIHideByCondition(typeof(Settings), "IsTrue")]
+    [SettingsUIHideByCondition(typeof(TrafficToolEssentialsSettings), "IsTrue")]
     public bool m_FlowRiversColorblind { get; set; }
 
     // V442.26 [T10-2]: Die vier ANZEIGE-Toggles (Nur-Probleme, Leere-ausblenden, Gruene Welle,
     // Ziel-Hotspots) sind SESSION-STATE — beim Load hart aus, nicht mehr geschrieben, nicht mehr
     // gelesen (Wurzel der Testrunde-10-Beobachtung "Hotspots beim naechsten Start einfach an").
     // Die Properties BLEIBEN bewusst deklariert: ~200k bestehende .coc-Dateien tragen die
-    // Keys, und das Verhalten des Colossal-Settings-Loaders bei unbekannten Keys ist hier
-    // nicht belegt — ein totes Feld ist billiger als ein Load-Risiko. Ihr Wert ist ohne Leser
-    // bedeutungslos (SetDefaults haelt sie false).
-    [SettingsUIHideByCondition(typeof(Settings), "IsTrue")]
+    // Keys. V443.26-Nachtrag — das Loader-Verhalten ist jetzt am Decomp BELEGT: unbekannte
+    // Keys werden vom Decoder STILL uebersprungen (Colossal.Json/JSON.cs DecodeObject:624-643,
+    // TryGetDecodableMember liefert false -> kein Throw, kein Log) und beim naechsten Save aus
+    // der Datei ENTFERNT (DiffUtility.DiffWithPersistent:220-223: kein public-lesbares Property
+    // -> Key faellt weg). Die Felder koennten also gefahrlos entfallen — das ist eine
+    // Zessons-Entscheidung, hier nur der Beleg. Ihr Wert ist ohne Leser bedeutungslos
+    // (V443.25-Korrektur: SetDefaults laeuft VOR LoadSettings, die Datei ueberschreibt den
+    // Default — der Wert kann also true sein, ist aber ohne Leser wirkungslos).
+    [SettingsUIHideByCondition(typeof(TrafficToolEssentialsSettings), "IsTrue")]
     public bool m_FlowRiversProblemsOnly { get; set; }
 
-    [SettingsUIHideByCondition(typeof(Settings), "IsTrue")]
+    [SettingsUIHideByCondition(typeof(TrafficToolEssentialsSettings), "IsTrue")]
     public bool m_FlowRiversHideEmpty { get; set; }
 
-    [SettingsUIHideByCondition(typeof(Settings), "IsTrue")]
+    [SettingsUIHideByCondition(typeof(TrafficToolEssentialsSettings), "IsTrue")]
     public bool m_FlowRiversShowGreenWave { get; set; }
 
-    [SettingsUIHideByCondition(typeof(Settings), "IsTrue")]
+    [SettingsUIHideByCondition(typeof(TrafficToolEssentialsSettings), "IsTrue")]
     public bool m_FlowRiversShowHotspots { get; set; }
 
     // V443.5: Conflict-Hinweis in den Mod-Options (Zessons [3]) — sichtbar NUR wenn
@@ -211,15 +280,16 @@ public class Settings : ModSetting
     // AutomaticSettings.cs:1109-1113: canRead && !canWrite => WidgetType.MultilineText).
     [SettingsUISection(kTabGeneral, kGroupSimulation)]
     [SettingsUIMultilineText("Media/Misc/Warning.svg")]
-    [SettingsUIHideByCondition(typeof(Settings), nameof(IsNoPathfindingConflict))]
+    [SettingsUIHideByCondition(typeof(TrafficToolEssentialsSettings), nameof(IsNoPathfindingConflict))]
     public string PathfindingConflictWarning => ""; // V443.5: Loca via Options-Pipeline (Label+Desc Keys)
 
     // V442.53: Simulation parameters — Pathfinding cost scaling.
     // Slider 0-500 (Prozent): 100 = Vanilla, 0 = deaktiviert, 500 = 5x staerker.
-    // Backed by hidden fields; setter appliziert live via PathfindCostModifierSystem.
+    // Backed by versteckten Backing-Properties (HideByCondition IsTrue, seit V443.26 private set);
+    // setter appliziert live via PathfindCostModifierSystem.
     [SettingsUISection(kTabGeneral, kGroupSimulation)]
-    [SettingsUISlider(min = 0f, max = 500f, step = 10f)]
-    [SettingsUIDisableByCondition(typeof(Settings), nameof(IsPathfindingConflict))] // V442.83 (Zessons [2]): konsistent zum Ingame-Panel
+    [SettingsUISlider(min = 0f, max = 500f, step = 10f, unit = "percentage", updateOnDragEnd = true)] // V443.25 (F-5)
+    [SettingsUIDisableByCondition(typeof(TrafficToolEssentialsSettings), nameof(IsPathfindingConflict))] // V442.83 (Zessons [2]): konsistent zum Ingame-Panel
     public int m_UnsafeCrosswalkCostScaleOption
     {
         get => m_UnsafeCrosswalkCostScale;
@@ -235,12 +305,15 @@ public class Settings : ModSetting
         }
     }
 
-    [SettingsUIHideByCondition(typeof(Settings), "IsTrue")]
-    public int m_UnsafeCrosswalkCostScale { get; set; }
+    // V443.26 (F-7): private set — kein Encoder-Dump als Duplikat neben ...Option (Begruendung und
+    // Grenzen s. m_FlowRivers). Alle Schreiber liegen in dieser Klasse (Option-Setter + SetDefaults);
+    // externe Leser (PathfindCostModifierSystem.AreValuesAsExpected) brauchen nur den Getter.
+    [SettingsUIHideByCondition(typeof(TrafficToolEssentialsSettings), "IsTrue")]
+    public int m_UnsafeCrosswalkCostScale { get; private set; }
 
     [SettingsUISection(kTabGeneral, kGroupSimulation)]
-    [SettingsUISlider(min = 0f, max = 500f, step = 10f)]
-    [SettingsUIDisableByCondition(typeof(Settings), nameof(IsPathfindingConflict))] // V442.83
+    [SettingsUISlider(min = 0f, max = 500f, step = 10f, unit = "percentage", updateOnDragEnd = true)] // V443.25 (F-5)
+    [SettingsUIDisableByCondition(typeof(TrafficToolEssentialsSettings), nameof(IsPathfindingConflict))] // V442.83
     public int m_UnsafeUTurnCostScaleOption
     {
         get => m_UnsafeUTurnCostScale;
@@ -252,14 +325,14 @@ public class Settings : ModSetting
         }
     }
 
-    [SettingsUIHideByCondition(typeof(Settings), "IsTrue")]
-    public int m_UnsafeUTurnCostScale { get; set; }
+    [SettingsUIHideByCondition(typeof(TrafficToolEssentialsSettings), "IsTrue")]
+    public int m_UnsafeUTurnCostScale { get; private set; } // V443.26 (F-7), s. m_UnsafeCrosswalkCostScale
 
     // V442.54: TurningCost — Comfort-Kosten fuer Abbiegen an Kreuzungen.
     // Vanilla-Default Comfort=1. Slider 0-500%, Default 100% = Vanilla.
     [SettingsUISection(kTabGeneral, kGroupSimulation)]
-    [SettingsUISlider(min = 0f, max = 500f, step = 10f)]
-    [SettingsUIDisableByCondition(typeof(Settings), nameof(IsPathfindingConflict))] // V442.83
+    [SettingsUISlider(min = 0f, max = 500f, step = 10f, unit = "percentage", updateOnDragEnd = true)] // V443.25 (F-5)
+    [SettingsUIDisableByCondition(typeof(TrafficToolEssentialsSettings), nameof(IsPathfindingConflict))] // V442.83
     public int m_TurningCostScaleOption
     {
         get => m_TurningCostScale;
@@ -271,14 +344,14 @@ public class Settings : ModSetting
         }
     }
 
-    [SettingsUIHideByCondition(typeof(Settings), "IsTrue")]
-    public int m_TurningCostScale { get; set; }
+    [SettingsUIHideByCondition(typeof(TrafficToolEssentialsSettings), "IsTrue")]
+    public int m_TurningCostScale { get; private set; } // V443.26 (F-7), s. m_UnsafeCrosswalkCostScale
 
     // V442.54: LaneCrossCost — Comfort-Kosten fuer Spurwechsel.
     // Vanilla-Default Comfort=2. Slider 0-500%, Default 100% = Vanilla.
     [SettingsUISection(kTabGeneral, kGroupSimulation)]
-    [SettingsUISlider(min = 0f, max = 500f, step = 10f)]
-    [SettingsUIDisableByCondition(typeof(Settings), nameof(IsPathfindingConflict))] // V442.83
+    [SettingsUISlider(min = 0f, max = 500f, step = 10f, unit = "percentage", updateOnDragEnd = true)] // V443.25 (F-5)
+    [SettingsUIDisableByCondition(typeof(TrafficToolEssentialsSettings), nameof(IsPathfindingConflict))] // V442.83
     public int m_LaneCrossCostScaleOption
     {
         get => m_LaneCrossCostScale;
@@ -290,8 +363,8 @@ public class Settings : ModSetting
         }
     }
 
-    [SettingsUIHideByCondition(typeof(Settings), "IsTrue")]
-    public int m_LaneCrossCostScale { get; set; }
+    [SettingsUIHideByCondition(typeof(TrafficToolEssentialsSettings), "IsTrue")]
+    public int m_LaneCrossCostScale { get; private set; } // V443.26 (F-7), s. m_UnsafeCrosswalkCostScale
 
     /// <summary>
     /// V442.53: Live-Anwendung der Pathfinding-Kosten bei Slider-Aenderung.
@@ -310,34 +383,60 @@ public class Settings : ModSetting
         }
     }
 
+    // V443.26 (F-6): BUTTON = set-only (Vorbild m_ResetBindings unten und Vanilla resetSettings/
+    // resetTutorials). Mit Getter wurde das Property als "m_ForceNodeUpdate": false in die .coc-Datei
+    // serialisiert (Encoder verlangt nur get+set public) und beim naechsten Load rief der Decoder den
+    // SETTER auf — d.h. jeder Spielstart feuerte den Button (im Hauptmenue harmlos, weil die Query leer
+    // ist, aber ein Mechanismus, der nur zufaellig nichts tat). Ohne Getter: Encoder ueberspringt
+    // (Extensions.cs:424 !CanRead), Persist-Merge wirft den Alt-Key beim naechsten Save raus
+    // (DiffWithPersistent:221 !CanRead). Der Options-Widget-Pfad prueft canRead fuer
+    // BoolButtonWithConfirmation NICHT (AutomaticSettings.cs:1053-1058 + :1169-1191).
+    // Der `if (!value) return;`-Guard deckt den Button-Klick ab (uebergibt immer true, AutomaticSettings.cs:1180).
+    // V443.30-KORREKTUR (stale seit V443.26 — hier stand: "der Guard deckt die UEBERGANGSPHASE, Bestands-Dateien
+    // tragen den Alt-Key bis zum ersten Save"): Beim Load des Alt-Keys wird der Setter NIE erreicht. Der Decoder
+    // liest VOR jedem Setter-Aufruf den aktuellen Wert ueber den GETTER (Colossal.Json/JSON.cs DecodeObject:629
+    // -> Odin TypeExtensions.GetMemberValue:1289 = GetGetMethod(true).Invoke, OHNE Null-Pruefung — SetMemberValue
+    // :1304 prueft den Setter, GetMemberValue den Getter nicht), und TryGetDecodableMember:676 laesst set-only
+    // Properties durch (prueft nur CanWrite). Ergebnis bei JEDER Bestandsdatei mit "m_ForceNodeUpdate": false:
+    // NACKTE NullReferenceException mitten im Block (kein TargetInvocationException-Wrapper, der Fehler faellt vor
+    // dem Invoke), alle NACHFOLGENDEN Keys — hier die Keybindings (damals zwei, seit V443.31 acht) — bleiben ungeladen, [AfterDecode]
+    // ApplyKeyBindings laeuft nicht. Im Engine-Pfad (LoadSettings) still verschluckt (WARN nur in
+    // Logs/FileSystem.log), im V443.29-Import ungekapselt sichtbar geworden (Zessons-Log 2026-09-03: alle Werte bis
+    // m_LaneCrossCostScaleOption gesetzt, danach NullRef; Mess-Beweis mit den echten Spiel-DLLs identisch).
+    // FIX: [Colossal.Json.Exclude] — der Decoder ueberspringt den Key still (JSON.cs:676), der Encoder schrieb ihn
+    // ohnehin nicht (Extensions.cs:424 !CanRead), DiffWithPersistent:221 entfernt den Alt-Key beim naechsten Save
+    // wie bisher, und die Options-UI kennt das Attribut nicht (AutomaticSettings.GetWidgetType:1053 prueft nur
+    // SettingsUIButton + canRead/canWrite). Vorbild: Setting.builtIn (Setting.cs:21), ProxyBinding.path.
+    [Colossal.Json.Exclude] // V443.30
     [SettingsUISection(kTabGeneral, kGroupIntersectionDefaults)]
     [SettingsUIButton]
     [SettingsUIConfirmation(null, null)]
-    [SettingsUIDisableByCondition(typeof(Settings), "IsNotInGame")]
-    [SettingsUIHideByCondition(typeof(Settings), "IsCompatibilityMode")]
+    [SettingsUIDisableByCondition(typeof(TrafficToolEssentialsSettings), "IsNotInGame")]
+    [SettingsUIHideByCondition(typeof(TrafficToolEssentialsSettings), "IsCompatibilityMode")]
     public bool m_ForceNodeUpdate
     {
-        get
-        {
-            return false;
-        }
         set
         {
+            if (!value)
+            {
+                return;
+            }
             EntityQuery entityQuery = Mod.m_World.EntityManager.CreateEntityQuery(ComponentType.ReadOnly<Game.Net.TrafficLights>());
             Mod.m_World.EntityManager.AddComponent<Game.Common.Updated>(entityQuery);
         }
     }
 
+    [Colossal.Json.Exclude] // V443.30: Alt-Key-Immunitaet, Begruendung s. m_ForceNodeUpdate
     [SettingsUISection(kTabGeneral, kGroupAbout)]
     [SettingsUIButton]
     [SettingsUIConfirmation(null, null)]
-    [SettingsUIHideByCondition(typeof(Settings), "IsNotCanary")]
+    [SettingsUIHideByCondition(typeof(TrafficToolEssentialsSettings), "IsNotCanary")]
     public bool m_SuppressCanaryWarning
     {
-        get
-        {
-            return false;
-        }
+        // V443.26 (F-6): Getter entfernt — set-only Button, Begruendung s. m_ForceNodeUpdate.
+        // Der `value == true`-Guard schuetzt gegen einen Klick mit false. V443.30-Korrektur (hier stand: "war schon
+        // immer der Schutz gegen das Load-Feuern"): gegen den Alt-Key schuetzte er NIE — der Decoder crasht am
+        // Getter-Zugriff, bevor ein Setter laeuft (s. m_ForceNodeUpdate); das leistet erst [Exclude].
         set
         {
             if (value == true)
@@ -350,14 +449,44 @@ public class Settings : ModSetting
 
     public string m_SuppressCanaryWarningVersion;
 
+    // Hotkeys: alle Default = None (der User belegt selbst). Die Handler leben in UISystem.KeyBindings.cs.
+    // Property-Name = JSON-Key in der .coc-Datei; get+set public ist Pflicht (Encoder/Decoder, s. V443.26/V443.30).
     [SettingsUIKeyboardBinding(BindingKeyboard.None, kKeyboardBindingMainPanelToggle)]
-    [SettingsUISection(kTabKeyBindings, kGroupMainPanel)]
+    [SettingsUISection(kTabKeyBindings, kGroupKeyBindingGeneral)]
     public ProxyBinding m_MainPanelToggleKeyboardBinding { get; set; }
 
     [SettingsUIKeyboardBinding(BindingKeyboard.None, kKeyboardBindingIntersectionTool)]
-    [SettingsUISection(kTabKeyBindings, kGroupMainPanel)]
+    [SettingsUISection(kTabKeyBindings, kGroupKeyBindingGeneral)]
     public ProxyBinding m_IntersectionToolKeyboardBinding { get; set; }
 
+    // V443.31: Verkehrsleitzentrale — Fenster oeffnen (falls zu) + Reiter wechseln (immer).
+    [SettingsUIKeyboardBinding(BindingKeyboard.None, kKeyboardBindingOverviewTab)]
+    [SettingsUISection(kTabKeyBindings, kGroupKeyBindingTrafficCenter)]
+    public ProxyBinding m_OverviewTabKeyboardBinding { get; set; }
+
+    [SettingsUIKeyboardBinding(BindingKeyboard.None, kKeyboardBindingTransitTab)]
+    [SettingsUISection(kTabKeyBindings, kGroupKeyBindingTrafficCenter)]
+    public ProxyBinding m_TransitTabKeyboardBinding { get; set; }
+
+    [SettingsUIKeyboardBinding(BindingKeyboard.None, kKeyboardBindingIndividualTab)]
+    [SettingsUISection(kTabKeyBindings, kGroupKeyBindingTrafficCenter)]
+    public ProxyBinding m_IndividualTabKeyboardBinding { get; set; }
+
+    [SettingsUIKeyboardBinding(BindingKeyboard.None, kKeyboardBindingIntersectionsTab)]
+    [SettingsUISection(kTabKeyBindings, kGroupKeyBindingTrafficCenter)]
+    public ProxyBinding m_IntersectionsTabKeyboardBinding { get; set; }
+
+    // V443.31: Funktions-Fenster — Verkehrsfluss (Feature AN + Fenster auf / AUS + Fenster zu),
+    // Simulationseinstellungen (Ingame-Fenster auf/zu; NICHT die Mod-Options).
+    [SettingsUIKeyboardBinding(BindingKeyboard.None, kKeyboardBindingFlowRiversToggle)]
+    [SettingsUISection(kTabKeyBindings, kGroupKeyBindingFeatures)]
+    public ProxyBinding m_FlowRiversToggleKeyboardBinding { get; set; }
+
+    [SettingsUIKeyboardBinding(BindingKeyboard.None, kKeyboardBindingSimSettingsToggle)]
+    [SettingsUISection(kTabKeyBindings, kGroupKeyBindingFeatures)]
+    public ProxyBinding m_SimSettingsToggleKeyboardBinding { get; set; }
+
+    [Colossal.Json.Exclude] // V443.30: hatte nie einen Getter, war also nie in einer Datei — Immunitaet vorsorglich, s. m_ForceNodeUpdate
     [SettingsUISection(kTabKeyBindings, kGroupKeyBindingReset)]
     [SettingsUIButton]
     [SettingsUIConfirmation(null, null)]
@@ -369,26 +498,40 @@ public class Settings : ModSetting
         }
     }
 
-    public Settings(IMod mod) : base(mod)
+    public TrafficToolEssentialsSettings(IMod mod) : base(mod)
     {
         SetDefaults();
         RegisterInOptionsUI();
         RegisterKeyBindings();
         
+        // V443.26 (F-8) — EHRLICHE EINORDNUNG dieses try/catch (der V423-Kommentar unten versprach
+        // "Recovery bei korrupter Datei"; das leistet er NICHT, die Engine deckt das selbst):
+        //  - Korrupte/unparsebare .coc: scheitert schon beim Asset-Populate (DefaultAssetFactory.
+        //    CreateSettingAssets, eigener try/catch) — der Block "Settings" existiert dann nicht, und
+        //    LoadSettings legt still ein neues Asset ueber das FileLocation-Attribut an (Decomp
+        //    Colossal.IO.AssetDatabase/AssetDatabase.cs:641-665). Kein Throw nach aussen.
+        //  - Typ-/Wertfehler im JSON und werfende Property-Setter: LoadSettings faengt jede Exception
+        //    pro Fragment selbst und loggt nur WARN (:629-638) — ebenfalls kein Throw nach aussen.
+        //    V443.30-Hinweis: dieses WARN landet in Logs/FileSystem.log (AssetDatabase.log = LogManager.FileSystem,
+        //    AssetDatabase.cs:92), NICHT in Player.log — dort suchen, wenn Werte "still" fehlen.
+        //  - Der einzige nicht abgefangene Pfad ist der Fallback-Anlage-Pfad (AddEntryFromDatabase,
+        //    I/O) — dafuer bleibt dieser Block als DEFENSE-IN-DEPTH stehen. Der Block-Name muss als
+        //    Literal "Settings" bestehen bleiben (bestimmt das NamedAsset der ~232k Bestandsdateien);
+        //    V443.29: kSettingsBlockName (NEUER Block) statt nameof — der Legacy-Block wird per Migration gelesen.
         try
         {
-            AssetDatabase.global.LoadSettings(nameof(Settings), this);
+            AssetDatabase.global.LoadSettings(kSettingsBlockName, this); // V443.29: NEUER Block (nicht nameof! s. kLegacyBlockName)
         }
         catch (System.Exception ex)
         {
-            // V423: Settings-Datei konnte nicht geladen werden (korrupt oder inkompatibel).
-            // SetDefaults() wurde bereits aufgerufen — Default-Werte sind aktiv.
-            // ApplyAndSave() lässt die Engine eine korrekte neue .coc-Datei schreiben.
+            // V423 (Einordnung s. V443.26 oben): Defaults sind aktiv (SetDefaults lief zuerst);
+            // ApplyAndSave() laesst die Engine eine neue .coc-Datei schreiben (V443.35: koalesziert,
+            // der Write folgt ~250 ms spaeter — die "saved"-Zeile im Log ist der Beleg).
             Mod.LogWarn($"[Settings Recovery] Failed to load settings, using defaults: {ex.Message}");
             try
             {
                 ApplyAndSave();
-                Mod.LogInfo("[Settings Recovery] Created new settings file with defaults");
+                Mod.LogInfo("[Settings Recovery] Scheduled new settings file with defaults");
             }
             catch (System.Exception saveEx)
             {
@@ -396,12 +539,135 @@ public class Settings : ModSetting
             }
         }
 
+        // V443.29 (Plan C Phase 1): Import aus alter Datei WENN die neue leer ist (Erststart nach Update).
+        // Muss VOR den Session-State-Resets laufen (liest m_DebugLogging/m_FlowRivers aus alt).
+        SettingsMigration.ImportLegacyIfNeeded(this);
+
         // V426.114: Debug-Logging IMMER deaktiviert beim Start — User muessen es explizit in den Settings aktivieren.
         // Verhindert, dass gespeicherte debug=true-Settings Prod-Logs vollmuellen.
         m_DebugLogging = false;
 
         // V427.0: Flow Rivers startet NIE automatisch (Guide 7f: Overlay-Sichtbarkeit ist Session-State).
         m_FlowRivers = false;
+
+        // V443.29 (Plan C Phase 1): Spiegel + Geister + Boot-Log + Erst-Save
+        SettingsMigration.FinishBoot(this);
+    }
+
+    // V443.29: Spiegel vor jedem Save nachfuehren (Downgrade-Sicherheit)
+    // V443.35 (M-1, Persistierungs-Audit): DISK-WRITE KOALESZIERT. Reihenfolge = Setting.ApplyAndSave
+    // (Decomp Game.Settings/Setting.cs:151-155: Apply(); await AssetDatabase.global.SaveSpecificSetting(
+    // GetType().Name)) — nur laeuft der zweite Schritt ueber RequestCoalescedSave (s. dort). Apply bleibt
+    // SOFORT (Live-Wirkung), und auch der Spiegel wird weiterhin SOFORT nachgefuehrt, nicht erst beim
+    // Flush: der Quit-Save (SaveAllSettings) schreibt ihn aus Fragment.variant, und der darf nie hinter
+    // dem Objektzustand liegen — sonst truege die Downgrade-Datei nach "Klick + sofort Beenden" den alten Wert.
+    public override void ApplyAndSave()
+    {
+        SettingsMigration.OnBeforeApplyAndSave(this);
+        Apply();
+        RequestCoalescedSave();
+    }
+
+    // V443.35 (M-1): SAVE-KOALESZIERUNG — warum:
+    // Die Engine haelt fuer ALLE Settings-Saves (Spiel, jeder Mod, der Quit-SaveAllSettings) EINE
+    // TaskQueue "SaveSettings" mit cap=2 (Decomp Colossal.IO.AssetDatabase/AssetDatabase.cs:694/706/794;
+    // Colossal.Core TaskQueue.Enqueue: num = laufende + wartende Tasks dieses Namens, enqueued wird NUR bei
+    // num < cap — sonst passiert NICHTS: kein else, kein Log, kein Fehler, der Aufrufer bekommt ein
+    // fertiges Task zurueck). Bisher rief jeder Slider-Release/Toggle-Klick sofort einen Save; bei drei
+    // schnellen Klicks konnte der dritte (= der letzte Wert) still verworfen werden.
+    // Loesung: Der Disk-Write wird um kSaveCoalesceMs nach dem LETZTEN Aufruf verzoegert und dann GENAU
+    // EINMAL ausgefuehrt; kamen waehrend des Schreibens neue Aufrufe, folgt EINE weitere Runde. TTE hat
+    // damit zu jeder Zeit hoechstens EINEN eigenen Save in der Queue. Der Quit-Pfad ist unberuehrt:
+    // GameManager.TerminateGame → SaveAllSettings (Decomp GameManager.cs:788) schreibt jedes Fragment aus
+    // seinem Objektzustand (source) bzw. variant — ein noch offenes Fenster verliert nichts, weil Apply
+    // und Spiegel bereits gelaufen sind.
+    // Frame-Takt: Colossal.Core.MainThreadDispatcher.WaitXFrames (Engine-Muster, TerminateGame :782) —
+    // abgeschlossen aus GameManager.Update :713 AUSSERHALB des shouldUpdateManager-Blocks, also jeden
+    // Frame auch im Hauptmenue, beim Laden und in der Pause; kein ECS-System, kein Timer-Thread.
+    // Threading: alle Aufrufer laufen auf dem Main-Thread (UI-Trigger, Options-UI, System.OnUpdate,
+    // Konstruktor/Boot), und await-Continuations kehren dorthin zurueck (Unity-SynchronizationContext;
+    // die Engine baut selbst darauf: GameManager.cs:788-793 ruft nach `await ...SaveAllSettings()`
+    // DestroyWorld()). WaitXFrames ist NICHT thread-safe (List ohne Lock, MainThreadDispatcher.cs:18/47) —
+    // deshalb der isMainThread-Guard mit Fallback auf das alte Sofort-Verhalten; Flags volatile als
+    // Defense-in-Depth. Beweiszahl im Log: "[TTE-Settings] saved (n request(s) -> 1 write, x ms)" —
+    // bei schnellen Klicks MUSS n > 1 erscheinen; die WARN "continuation off main thread" darf NIE erscheinen.
+    private const int kSaveCoalesceMs = 250;
+    private long m_SaveDueTimestamp;          // Stopwatch-Ticks; Faelligkeit = letzter Aufruf + Fenster (nur Main-Thread)
+    private volatile int m_SaveRequestSeq;    // Aufruf-Zaehler; Vergleich vor/nach dem Save erkennt neue Aenderungen
+    private volatile bool m_SaveCycleRunning; // genau EIN Zyklus je Instanz
+    private int m_SaveRequestsSinceFlush;     // Kennzahl fuers Log: "n request(s) -> 1 write" (nur Main-Thread)
+
+    private void RequestCoalescedSave()
+    {
+        if (!Colossal.Core.MainThreadDispatcher.isMainThread)
+        {
+            // Kein bekannter Aufrufer (s.o.) — altes Verhalten: sofort speichern (Setting.cs:154).
+            _ = AssetDatabase.global.SaveSpecificSetting(GetType().Name);
+            return;
+        }
+        m_SaveRequestSeq++;
+        m_SaveRequestsSinceFlush++;
+        m_SaveDueTimestamp = System.Diagnostics.Stopwatch.GetTimestamp()
+                           + kSaveCoalesceMs * System.Diagnostics.Stopwatch.Frequency / 1000;
+        if (m_SaveCycleRunning) return; // der laufende Zyklus nimmt die neue Faelligkeit mit
+        m_SaveCycleRunning = true;
+        _ = SaveCycleAsync(); // V443.36: fire-and-forget — Task bewusst verworfen (Begruendung an der Methode)
+    }
+
+    // V443.35 (M-1): EIN Zyklus = Fenster abwarten -> ein Save -> bei Aufrufen waehrend des Schreibens
+    // eine weitere Runde. Faellt der Save mit Exception aus, endet der Zyklus (WARN); eine dann noch
+    // offene Aenderung wird beim naechsten ApplyAndSave mitgeschrieben, spaetestens vom Quit-Save.
+    // V443.36 (async-void-Audit): `async Task` statt `async void`. Niemand awaitet den Task (beide
+    // Aufrufer verwerfen ihn per Discard), die Signatur folgt aber der C#-Konvention (async void nur
+    // fuer Event-Handler). Fehlersemantik: der try/catch unten deckt den ganzen Zyklus; entkaeme doch
+    // eine Exception, traegt sie der Task, und die Engine loggt sie ueber ihren
+    // TaskScheduler.UnobservedTaskException-Handler (Decomp GameManager.cs:2047-2051, log.Critical;
+    // registriert in Awake :539) — bei async void ginge sie an den Unity-SynchronizationContext.
+    // Die Engine selbst schreibt dieses Muster als async void (Setting.ApplyAndSave :151,
+    // QualitySetting :39, AutoSaveSystem.CheckAutoSave :97) — bewusste Abweichung, funktional gleich.
+    private async System.Threading.Tasks.Task SaveCycleAsync()
+    {
+        try
+        {
+            while (true)
+            {
+                while (System.Diagnostics.Stopwatch.GetTimestamp() < m_SaveDueTimestamp)
+                    await Colossal.Core.MainThreadDispatcher.WaitXFrames(1);
+
+                int seqAtSave = m_SaveRequestSeq;
+                int coalesced = m_SaveRequestsSinceFlush;
+                m_SaveRequestsSinceFlush = 0;
+                long t0 = System.Diagnostics.Stopwatch.GetTimestamp();
+                await AssetDatabase.global.SaveSpecificSetting(GetType().Name); // = Setting.ApplyAndSave :154
+                long ms = (System.Diagnostics.Stopwatch.GetTimestamp() - t0) * 1000 / System.Diagnostics.Stopwatch.Frequency;
+                Mod.LogInfo($"[TTE-Settings] saved ({coalesced} request(s) -> 1 write, {ms} ms)");
+                LogSettingsDiffIfChanged(); // V442.48-Zeile "Changed: ..." — nur wenn sich etwas aenderte
+
+                if (m_SaveRequestSeq == seqAtSave) break; // nichts Neues waehrend des Schreibens
+
+                if (!Colossal.Core.MainThreadDispatcher.isMainThread)
+                {
+                    // Defense-in-Depth (in Unity nicht erreichbar, s.o.): WaitXFrames nicht von hier —
+                    // Zyklus beenden und auf dem Main-Thread neu anstossen.
+                    Mod.LogWarn("[TTE-Settings] save continuation off main thread — rescheduling");
+                    m_SaveCycleRunning = false;
+                    Colossal.Core.MainThreadDispatcher.RunOnMainThread(RestartSaveCycle);
+                    return;
+                }
+            }
+        }
+        catch (System.Exception ex)
+        {
+            Mod.LogWarn($"[TTE-Settings] coalesced save failed: {ex.Message}");
+        }
+        m_SaveCycleRunning = false;
+    }
+
+    private void RestartSaveCycle()
+    {
+        if (m_SaveCycleRunning) return;
+        m_SaveCycleRunning = true;
+        _ = SaveCycleAsync(); // V443.36: s. RequestCoalescedSave
     }
 
     public override void SetDefaults()
@@ -427,6 +693,7 @@ public class Settings : ModSetting
         m_LaneCrossCostScale = 100;       // V442.54: 100% = Vanilla (Comfort 2)
         m_SuppressCanaryWarningVersion = "";
         m_CompatibilityMode = false; // V426.108 (SET-1): Ensure default is off
+        m_PanelTransparency = 0;    // V443.18: Default opak (User kann in Mod-Options justieren)
     }
 
     public override void Apply()
@@ -440,6 +707,7 @@ public class Settings : ModSetting
         // TryApplyPathfindCosts hat eigene Guards (World/GameMode) — sicher bei jedem Aufruf.
         TryApplyPathfindCosts();
         Systems.UI.UISystem.m_SimSettingsStateBinding?.Update();
+        Systems.UI.UISystem.m_PanelTransparencyBinding?.Update(); // V443.18: Reset-Pfad
     }
 
     // V442.48 (N2): Settings-Zusammenfassung fuer Diagnose (Boot-Zeile + Aenderungserkennung).
@@ -456,7 +724,8 @@ public class Settings : ModSetting
                $"ExclPed={m_DefaultExclusivePedestrian}, ChartSmooth={m_ChartSmoothedDefault}, " +
                $"DepotZones={m_DepotZonesEnabled}, Colorblind={m_FlowRiversColorblind}, " +
                $"CWCost={m_UnsafeCrosswalkCostScale}%, UTCost={m_UnsafeUTurnCostScale}%, " +
-               $"TurnCost={m_TurningCostScale}%, LCCost={m_LaneCrossCostScale}%";
+               $"TurnCost={m_TurningCostScale}%, LCCost={m_LaneCrossCostScale}%, " +
+               $"PanelTransp={m_PanelTransparency}%"; // V443.18
     }
 
     /// <summary>
@@ -570,7 +839,10 @@ public class Settings : ModSetting
 
     public bool IsNotInGame()
     {
-        return GameManager.instance.gameMode != Game.GameMode.Game;
+        // V443.34: Null-Guard (Konsistenz mit m_LocaleOption-Setter V423; defensiv gegen
+        // fruehen Decoder-Aufruf bevor GameManager bereit ist — return true = "nicht im Spiel").
+        var gm = GameManager.instance;
+        return gm == null || gm.gameMode != Game.GameMode.Game;
     }
 
     public bool IsNotCanary()

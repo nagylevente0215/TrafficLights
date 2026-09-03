@@ -133,17 +133,21 @@ public class LocalisationUtils
             return;
         }
         dictionary.Add(Mod.m_Settings.GetSettingsLocaleID(), "Traffic Tool Essentials");
-        dictionary.Add(Mod.m_Settings.GetOptionTabLocaleID(Settings.kTabGeneral), this.GetString("General"));
-        dictionary.Add(Mod.m_Settings.GetOptionTabLocaleID(Settings.kTabKeyBindings), this.GetString("KeyBindings"));
+        dictionary.Add(Mod.m_Settings.GetOptionTabLocaleID(TrafficToolEssentialsSettings.kTabGeneral), this.GetString("General"));
+        dictionary.Add(Mod.m_Settings.GetOptionTabLocaleID(TrafficToolEssentialsSettings.kTabKeyBindings), this.GetString("KeyBindings"));
         // V424: Neue Gruppenstruktur
-        dictionary.Add(Mod.m_Settings.GetOptionGroupLocaleID(Settings.kGroupGeneral), this.GetString("General"));
-        dictionary.Add(Mod.m_Settings.GetOptionGroupLocaleID(Settings.kGroupIntersectionDefaults), this.GetString("IntersectionDefaults"));
-        dictionary.Add(Mod.m_Settings.GetOptionGroupLocaleID(Settings.kGroupFeatures), this.GetString("Features"));
-        dictionary.Add(Mod.m_Settings.GetOptionGroupLocaleID(Settings.kGroupAdvanced), this.GetString("Advanced"));
-        dictionary.Add(Mod.m_Settings.GetOptionGroupLocaleID(Settings.kGroupAbout), this.GetString("About"));
-        dictionary.Add(Mod.m_Settings.GetOptionGroupLocaleID(Settings.kGroupMainPanel), this.GetString("MainPanel"));
-        dictionary.Add(Mod.m_Settings.GetOptionGroupLocaleID(Settings.kGroupSimulation), this.GetString("Simulation")); // V442.53
-        dictionary.Add(Mod.m_Settings.GetOptionGroupLocaleID(Settings.kGroupKeyBindingReset), this.GetString("Reset"));
+        dictionary.Add(Mod.m_Settings.GetOptionGroupLocaleID(TrafficToolEssentialsSettings.kGroupGeneral), this.GetString("General"));
+        dictionary.Add(Mod.m_Settings.GetOptionGroupLocaleID(TrafficToolEssentialsSettings.kGroupIntersectionDefaults), this.GetString("IntersectionDefaults"));
+        dictionary.Add(Mod.m_Settings.GetOptionGroupLocaleID(TrafficToolEssentialsSettings.kGroupFeatures), this.GetString("Features"));
+        dictionary.Add(Mod.m_Settings.GetOptionGroupLocaleID(TrafficToolEssentialsSettings.kGroupAdvanced), this.GetString("Advanced"));
+        dictionary.Add(Mod.m_Settings.GetOptionGroupLocaleID(TrafficToolEssentialsSettings.kGroupAbout), this.GetString("About"));
+        // V443.31: Tastenbelegungs-Gruppen. "General"/"Features" teilen sich den String mit dem Allgemein-Tab
+        // (gleiche Bedeutung, ein Pflegeort); "TrafficCenter" ist der Fenstername der Verkehrsleitzentrale.
+        dictionary.Add(Mod.m_Settings.GetOptionGroupLocaleID(TrafficToolEssentialsSettings.kGroupKeyBindingGeneral), this.GetString("General"));
+        dictionary.Add(Mod.m_Settings.GetOptionGroupLocaleID(TrafficToolEssentialsSettings.kGroupKeyBindingTrafficCenter), this.GetString("TrafficCenter"));
+        dictionary.Add(Mod.m_Settings.GetOptionGroupLocaleID(TrafficToolEssentialsSettings.kGroupKeyBindingFeatures), this.GetString("Features"));
+        dictionary.Add(Mod.m_Settings.GetOptionGroupLocaleID(TrafficToolEssentialsSettings.kGroupSimulation), this.GetString("Simulation")); // V442.53
+        dictionary.Add(Mod.m_Settings.GetOptionGroupLocaleID(TrafficToolEssentialsSettings.kGroupKeyBindingReset), this.GetString("Reset"));
         dictionary.Add(Mod.m_Settings.GetOptionLabelLocaleID("m_LocaleOption"), this.GetString("LocaleLabel"));
         dictionary.Add(Mod.m_Settings.GetOptionLabelLocaleID("m_CompatibilityModeOption"), this.GetString("CompatibilityModeLabel"));
         dictionary.Add(Mod.m_Settings.GetOptionLabelLocaleID("m_DefaultSplitPhasing"), this.GetString("DefaultSplitPhasingLabel"));
@@ -159,6 +163,7 @@ public class LocalisationUtils
         dictionary.Add(Mod.m_Settings.GetOptionLabelLocaleID("m_UnsafeUTurnCostScaleOption"), this.GetString("UnsafeUTurnCostLabel")); // V442.53
         dictionary.Add(Mod.m_Settings.GetOptionLabelLocaleID("m_TurningCostScaleOption"), this.GetString("TurningCostLabel")); // V442.54
         dictionary.Add(Mod.m_Settings.GetOptionLabelLocaleID("m_LaneCrossCostScaleOption"), this.GetString("LaneCrossCostLabel")); // V442.54
+        dictionary.Add(Mod.m_Settings.GetOptionLabelLocaleID("m_PanelTransparencyOption"), this.GetString("PanelTransparencyLabel")); // V443.18
         dictionary.Add(Mod.m_Settings.GetOptionLabelLocaleID("m_ForceNodeUpdate"), this.GetString("ForceAllNodesUpdateLabel"));
         dictionary.Add(Mod.m_Settings.GetOptionLabelLocaleID("m_ReleaseChannel"), this.GetString("ReleaseChannel"));
         dictionary.Add(Mod.m_Settings.GetOptionLabelLocaleID("m_TleVersion"), "Traffic Tool Essentials");
@@ -166,6 +171,13 @@ public class LocalisationUtils
         dictionary.Add(Mod.m_Settings.GetOptionLabelLocaleID("m_SuppressCanaryWarning"), this.GetString("SuppressCanaryWarningLabel"));
         dictionary.Add(Mod.m_Settings.GetOptionLabelLocaleID("m_MainPanelToggleKeyboardBinding"), this.GetString("MainPanelToggleKeyboardBindingLabel"));
         dictionary.Add(Mod.m_Settings.GetOptionLabelLocaleID("m_IntersectionToolKeyboardBinding"), this.GetString("IntersectionToolKeyboardBindingLabel"));
+        // V443.31: Hotkeys Verkehrsleitzentrale + Funktions-Fenster
+        dictionary.Add(Mod.m_Settings.GetOptionLabelLocaleID("m_OverviewTabKeyboardBinding"), this.GetString("OverviewTabKeyboardBindingLabel"));
+        dictionary.Add(Mod.m_Settings.GetOptionLabelLocaleID("m_TransitTabKeyboardBinding"), this.GetString("TransitTabKeyboardBindingLabel"));
+        dictionary.Add(Mod.m_Settings.GetOptionLabelLocaleID("m_IndividualTabKeyboardBinding"), this.GetString("IndividualTabKeyboardBindingLabel"));
+        dictionary.Add(Mod.m_Settings.GetOptionLabelLocaleID("m_IntersectionsTabKeyboardBinding"), this.GetString("IntersectionsTabKeyboardBindingLabel"));
+        dictionary.Add(Mod.m_Settings.GetOptionLabelLocaleID("m_FlowRiversToggleKeyboardBinding"), this.GetString("FlowRiversToggleKeyboardBindingLabel"));
+        dictionary.Add(Mod.m_Settings.GetOptionLabelLocaleID("m_SimSettingsToggleKeyboardBinding"), this.GetString("SimSettingsToggleKeyboardBindingLabel"));
         dictionary.Add(Mod.m_Settings.GetOptionLabelLocaleID("m_ResetBindings"), this.GetString("ResetBindingsLabel"));
         dictionary.Add(Mod.m_Settings.GetOptionDescLocaleID("m_LocaleOption"), this.GetString("LocaleDesc"));
         dictionary.Add(Mod.m_Settings.GetOptionDescLocaleID("m_CompatibilityModeOption"), this.GetString("CompatibilityModeDesc"));
@@ -180,6 +192,7 @@ public class LocalisationUtils
         dictionary.Add(Mod.m_Settings.GetOptionDescLocaleID("m_UnsafeUTurnCostScaleOption"), this.GetString("UnsafeUTurnCostDesc")); // V442.53
         dictionary.Add(Mod.m_Settings.GetOptionDescLocaleID("m_TurningCostScaleOption"), this.GetString("TurningCostDesc")); // V442.54
         dictionary.Add(Mod.m_Settings.GetOptionDescLocaleID("m_LaneCrossCostScaleOption"), this.GetString("LaneCrossCostDesc")); // V442.54
+        dictionary.Add(Mod.m_Settings.GetOptionDescLocaleID("m_PanelTransparencyOption"), this.GetString("PanelTransparencyDesc")); // V443.18
         // V442.10 (Zessons [5]): Titel des TTE-Infoviews im Basegame-Infoview-Panel — der
         // Grau-State-Prefab (FlowRiversSystem.EnsureFlowInfoview) erscheint dort als regulaerer
         // Eintrag; Vanilla-Key-Schema Infoviews.INFOVIEW[<PrefabName>] (Decomp-belegt,
@@ -202,6 +215,13 @@ public class LocalisationUtils
         dictionary.Add(Mod.m_Settings.GetOptionDescLocaleID("m_SuppressCanaryWarning"), this.GetString("SuppressCanaryWarningDesc"));
         dictionary.Add(Mod.m_Settings.GetOptionDescLocaleID("m_MainPanelToggleKeyboardBinding"), this.GetString("MainPanelToggleKeyboardBindingDesc"));
         dictionary.Add(Mod.m_Settings.GetOptionDescLocaleID("m_IntersectionToolKeyboardBinding"), this.GetString("IntersectionToolKeyboardBindingDesc"));
+        // V443.31: Hotkeys Verkehrsleitzentrale + Funktions-Fenster
+        dictionary.Add(Mod.m_Settings.GetOptionDescLocaleID("m_OverviewTabKeyboardBinding"), this.GetString("OverviewTabKeyboardBindingDesc"));
+        dictionary.Add(Mod.m_Settings.GetOptionDescLocaleID("m_TransitTabKeyboardBinding"), this.GetString("TransitTabKeyboardBindingDesc"));
+        dictionary.Add(Mod.m_Settings.GetOptionDescLocaleID("m_IndividualTabKeyboardBinding"), this.GetString("IndividualTabKeyboardBindingDesc"));
+        dictionary.Add(Mod.m_Settings.GetOptionDescLocaleID("m_IntersectionsTabKeyboardBinding"), this.GetString("IntersectionsTabKeyboardBindingDesc"));
+        dictionary.Add(Mod.m_Settings.GetOptionDescLocaleID("m_FlowRiversToggleKeyboardBinding"), this.GetString("FlowRiversToggleKeyboardBindingDesc"));
+        dictionary.Add(Mod.m_Settings.GetOptionDescLocaleID("m_SimSettingsToggleKeyboardBinding"), this.GetString("SimSettingsToggleKeyboardBindingDesc"));
         dictionary.Add(Mod.m_Settings.GetOptionDescLocaleID("m_ResetBindings"), this.GetString("ResetBindingsDesc"));
         dictionary.Add(Mod.m_Settings.GetOptionWarningLocaleID("m_ForceNodeUpdate"), this.GetString("ForceAllNodesUpdateWarning"));
         dictionary.Add(Mod.m_Settings.GetOptionWarningLocaleID("m_SuppressCanaryWarning"), this.GetString("SuppressCanaryWarningDesc"));

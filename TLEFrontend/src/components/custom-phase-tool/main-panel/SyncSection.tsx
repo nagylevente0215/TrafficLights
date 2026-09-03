@@ -259,7 +259,7 @@ export default function SyncSection({ onOpenPanel, isPanelOpen = false }: SyncSe
       syncGroupId: syncSettings.syncGroupId,
       useSyncedCycle: syncSettings.useSyncedCycle,
       cycleOffsetSeconds: syncSettings.cycleOffsetSeconds,
-      syncPhaseIndex: syncSettings.syncPhaseIndex || 0,
+      syncPhaseIndex: 0, // V443.13: ALWAYS P1
       useSequentialPhases: useSequential
     }));
   }, [syncSettings]);

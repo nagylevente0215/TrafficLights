@@ -104,6 +104,9 @@ public partial class UISystem : UISystemBase
     private const int TIMER_UPDATE_INTERVAL = 60; // 60 Sim-Frames ~ 1s bei 1x Speed
     public bool m_GreenWaveDashboardActive { get; set; } = false;
 
+    // V443.18: Panel-Transparenz Binding (static fuer Settings-Setter-Zugriff)
+    internal static GetterValueBinding<int> m_PanelTransparencyBinding;
+
     // V401.76: Counter der bei jedem Game Load inkrementiert wird
     // Frontend reagiert auf Aenderungen und resettet UI-State
     private int m_GameLoadedCounter = 0;
@@ -213,6 +216,12 @@ public partial class UISystem : UISystemBase
         AddFlowRiversBindings();
         // V442.55: Simulationseinstellungen bindings
         AddSimSettingsBindings();
+
+        // V443.18: Panel-Transparenz Binding (Settings → Frontend)
+        m_PanelTransparencyBinding = new GetterValueBinding<int>("C2VM.TLE", "tle.panelTransparency",
+            () => Mod.m_Settings?.m_PanelTransparencyOption ?? 0);
+        AddBinding(m_PanelTransparencyBinding);
+
         SetupKeyBindings();
         UpdateLocale();
 
@@ -319,15 +328,8 @@ public partial class UISystem : UISystemBase
             GameManager.instance.localizationManager.onActiveDictionaryChanged -= UpdateLocale;
         }
 
-        // Unsubscribe keybindings
-        if (m_MainPanelToggleKeyboardBinding != null)
-        {
-            m_MainPanelToggleKeyboardBinding.onInteraction -= MainPanelToggle;
-        }
-        if (m_IntersectionToolKeyboardBinding != null)
-        {
-            m_IntersectionToolKeyboardBinding.onInteraction -= IntersectionToolToggle;
-        }
+        // Unsubscribe keybindings — V443.31: alle 8 Hotkeys, Formel-Quelle UISystem.KeyBindings.cs
+        TeardownKeyBindings();
 
         ClearEdgeInfo();
     }
@@ -434,6 +436,7 @@ public partial class UISystem : UISystemBase
         m_GameLoadedCounter++;
         m_GameLoadedCounterBinding?.Update();
         if (Mod.IsDebugLoggingEnabled) Mod.LogDebug($"[UISystem] V401.76: Game loaded, counter={m_GameLoadedCounter}"); // V426.115
+        ResetPanelCommand(); // V443.31: wartendes Hotkey-Kommando verwerfen (s. UISystem.KeyBindings.cs)
 
         // Start counter to refresh bindings after SyncGroupSystem has loaded
         m_PostLoadRefreshCounter = POST_LOAD_REFRESH_FRAMES;
@@ -554,6 +557,20 @@ public partial class UISystem : UISystemBase
         }
     }
 
+    // V443.27 (E3-Fix): Managed Track-Overlap-Check fuer Overlay und UIBindings.
+    // Prueft ob eine Ped-Lane eine LaneOverlap mit einer TrackLane hat.
+    // Formelquelle = NodeUtils.HasTrackOverlapInline (gleiche Semantik, managed Kontext).
+    private bool HasTrackOverlapManaged(Entity subLaneEntity)
+    {
+        if (!EntityManager.HasBuffer<Game.Net.LaneOverlap>(subLaneEntity)) return false;
+        var overlaps = EntityManager.GetBuffer<Game.Net.LaneOverlap>(subLaneEntity, true);
+        for (int i = 0; i < overlaps.Length; i++)
+        {
+            if (EntityManager.HasComponent<Game.Net.TrackLane>(overlaps[i].m_Other)) return true;
+        }
+        return false;
+    }
+
     public void UpdateEdgeInfo(Entity node)
     {
         if (node == Entity.Null)
@@ -575,6 +592,8 @@ public partial class UISystem : UISystemBase
         // NativeList.Dispose(), NICHT NodeUtils.Dispose(list): die inneren m_SubLaneInfoList-Handles teilt sich
         // die Kopie; sie werden erst beim Dispose des Dict-Eintrags (oben/ClearEdgeInfo) freigegeben.
         var edgeInfoList = NodeUtils.GetEdgeInfoList(Allocator.Persistent, node, this);
+        // V443.23 DIAG ENTFERNT (V443.24): E2 bestaetigt und gefixt (Middle-Anker-Stufe).
+        // Bei Bedarf reaktivierbar — managed Kontext, kein Burst-Kontakt.
         m_EdgeInfoDictionary[node] = new NativeArray<NodeUtils.EdgeInfo>(edgeInfoList.AsArray(), Allocator.Persistent);
         edgeInfoList.Dispose();
         m_EdgeInfoBinding.Update();
@@ -625,7 +644,7 @@ public partial class UISystem : UISystemBase
                 // Felder setzen ausschließlich die Sync-Bindings (CallUpdateSyncSettings/
                 // CallSetPhaseMode) — die schreiben direkt aufs Entity UND refreshen den Cache,
                 // verlassen sich also NIE auf UpdateEntity. BEWUSST aus dem Cache bleiben:
-                // m_SyncPhaseIndex (Sprint-2-Remap besitzt ihn dort) sowie Pattern/Pedestrian-Felder
+                // m_SyncPhaseIndex (V443.13: immer 0/P1, Remaps entfernt) sowie Pattern/Pedestrian-Felder
                 // (werden im Panel editiert); m_Timer wie bisher via keepTimer.
                 var liveCtl = EntityManager.GetComponentData<CustomTrafficLights>(m_SelectedEntity);
                 if (keepTimer)
@@ -642,7 +661,7 @@ public partial class UISystem : UISystemBase
                 // damit der stale Selektionszeit-Cache-Wert den aktuellen Sync-Stand nicht für ~1 Frame
                 // überschreibt. m_ManualSignalGroup bleibt BEWUSST aus dem Cache: UpdateManualSignalGroup
                 // setzt es via Cache + UpdateEntity(addUpdated:false) — fresh-read würde die manuelle
-                // User-Phasenwahl zerstören (analog m_SyncPhaseIndex/Sprint-2).
+                // User-Phasenwahl zerstören.
                 m_CustomTrafficLights.m_AvoidSignalGroup = liveCtl.m_AvoidSignalGroup;
                 // V442.79: DynPhase-Runtime-Felder IMMER frisch vom Entity (B1-1/B-4-Muster).
                 // Die Simulation besitzt Fensterzaehler/Round (schreibt jeden Tick);

@@ -48,8 +48,8 @@ const PanelContainer = styled.div`
   width: 400rem;
   display: flex;
   flex-direction: column;
-  background-color: var(--panelColorNormal);
-  backdrop-filter: var(--panelBlur);
+  background-color: var(--ttePanelBg);
+  backdrop-filter: var(--ttePanelBlur);
   border-radius: 0;
   box-shadow: 0 8rem 32rem rgba(0, 0, 0, 0.6), 0 0 1rem rgba(255, 255, 255, 0.05);
   border: 1rem solid ${BORDER};
@@ -238,19 +238,18 @@ const SliderTrack = styled.div`
   cursor: pointer;
 `;
 
-const SliderFill = styled.div<{ $percent: number }>`
+// V443.34 (M2): $percent aus styled-props entfernt (CSS-Leak-Bugklasse V443.19 P1/P2).
+const SliderFill = styled.div`
   position: absolute;
   top: 0;
   left: 0;
   height: 100%;
-  width: ${p => p.$percent}%;
   background: ${WERDER_GREEN};
 `;
 
-const SliderThumb = styled.div<{ $percent: number }>`
+const SliderThumb = styled.div`
   position: absolute;
   top: -5rem;
-  left: ${p => p.$percent}%;
   width: 16rem;
   height: 16rem;
   margin-left: -8rem;
@@ -490,7 +489,7 @@ export default function SimSettingsPanel({ onClose }: SimSettingsPanelProps) {
     lastDragValueRef.current = v;           // V442.60 L4
     setActiveDrag(cfg.key);
     setDragState(prev => ({ ...prev, [cfg.key]: v }));
-  }, [calculateValue]);
+  }, [calculateValue, isDisabled]); // V443.22: isDisabled in deps (Fable M5 — stale Closure)
 
   const handleMouseMove = useCallback((e: MouseEvent) => {
     if (!activeDrag) return;
@@ -609,8 +608,8 @@ export default function SimSettingsPanel({ onClose }: SimSettingsPanelProps) {
                   onMouseDown={(e) => handleMouseDown(e, cfg)}
                   style={isDisabled ? { cursor: 'not-allowed' } : undefined}
                 >
-                  <SliderFill $percent={percent} />
-                  <SliderThumb $percent={percent} />
+                  <SliderFill style={{ width: `${percent}%` }} />
+                  <SliderThumb style={{ left: `${percent}%` }} />
                 </SliderTrack>
               </SliderRow>
             </SliderCard>

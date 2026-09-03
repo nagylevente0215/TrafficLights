@@ -52,15 +52,16 @@ export default {
   LdtRetirementNotice: "Lane Direction Tool ha sido reemplazado por el mod Traffic de krzychu124. Gracias por usar LDT.",
   
   // Custom Phase Options
+  PriorityFor: "Priority for",
   PrioritiseTrack: "Priorizar vehículos",
   PrioritisePublicCar: "Priorizar transporte público",
   PrioritisePedestrian: "Priorizar peatones",
   PrioritiseBicycle: "Priorizar ciclistas",
   
   // Custom Phase Options - Tooltips
-  PrioritiseTrackTooltip: "Da prioridad a los carriles de vehículos normales (coches, camiones) durante esta fase",
-  PrioritisePublicCarTooltip: "Da prioridad a los carriles de transporte público (autobuses, tranvías) durante esta fase",
-  PrioritisePedestrianTooltip: "Da prioridad a los pasos de peatones durante esta fase",
+  PrioritiseTrackTooltip: "Estándar: tráfico rodado normal. Los tranvías mantienen su prioridad predeterminada. Sin efecto en modo secuencial.",
+  PrioritisePublicCarTooltip: "Los carriles bus reciben prioridad en la selección de fases. Sin efecto en modo secuencial.",
+  PrioritisePedestrianTooltip: "Los pasos de peatones reciben prioridad en la selección de fases. Sin efecto en modo secuencial.",
   PrioritiseBicycleTooltip: "Da prioridad a los carriles bici durante esta fase",
   
   // Custom Phase Adjustments
@@ -513,7 +514,7 @@ export default {
   Cancel: "Cancelar",
   CancelButton: "Cancelar",
   ClipboardCount: "{0} en portapapeles",
-  CustomPhaseDesc: "Control manual completo",
+  CustomPhaseDesc: "Diseña fases semafóricas libremente — la base para Ola Verde y fases autoadaptativas.",
   Delete: "Eliminar",
   DeletePhaseConfirmButton: "Eliminar",
   DeletePhaseConfirmMessage: "{0} fase(s) se eliminarán permanentemente.",
@@ -718,9 +719,15 @@ export default {
   DynPhase_ActiveDetail: "Ajusta las duraciones de las fases tras cada ventana de observación completada.",
   DynPhase_WindowHover: "La ventana de observación: cada segmento es un inicio de fase. Cuando cada fase ha completado sus ciclos, se ajustan las duraciones.",
   DynPhase_ResetHover: "Iniciar una nueva medición: descarta las duraciones aprendidas y la calibración de esta intersección y observa desde cero.",
+  DynPhase_Tuning: "Fine-tuning active",
   DynPhase_ResetShort: "Reiniciar",
   DynPhase_ActivityHover: "Últimos ajustes, los más recientes a la izquierda. Verde = fase alargada, ámbar = acortada, gris = sin cambio.",
-  DynPhase_CalibrationHover: "Calibración: las 3 primeras rondas observan un ciclo cada una y ajustan rápido; después el modo elegido marca el ritmo.",
+  DynPhase_CalibrationHover: "Calibración: las primeras rondas observan un ciclo cada una y ajustan rápido; después el modo elegido marca el ritmo.",
+  DynPhase_LockHover: "Exclude this phase: your min/max/target stay active, automation skips it.",
+  DynPhase_UnlockHover: "Hand this phase back to the automation.",
+  DynPhase_AllOnFloorHint: "All phases at minimum duration — the automation distributes evenly at low traffic.",
+  DynPhase_AllLockedHint: "All phases excluded — the automation has nothing left to adjust.",
+  DynPhase_PhaseLockedHint: "Excluded from automation — your min/max/target values apply.",
   DynPhaseForcesSequential: "Las fases autoajustables funcionan en orden secuencial mientras están activas",
   DynPhase_StandardLockedHover: "No seleccionable: la automatización necesita un orden fijo para mediciones fiables. Tu elección guardada se aplica de nuevo tras la desactivación.",
   DynPhase_FlowShort: "Caudal",
@@ -935,4 +942,7 @@ export default {
   TCZ_Instruction2: "Coloca puntos en el mapa (mín. 3)",
   TCZ_Instruction3: "Haz clic en el punto de inicio para cerrar la zona",
   TCZ_Instruction4: "Configura las reglas en el editor de zona",
+  // V443.18: Fehlende Keys
+  AddPhaseHover: "Añadir nueva fase (máx. 16 por intersección).",
+  SelectAllHover: "Seleccionar o deseleccionar todas las fases para copiar/eliminar.",
 };

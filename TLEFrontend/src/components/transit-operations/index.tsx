@@ -12,32 +12,48 @@ import {
   OPS_AMBER, OPS_AMBER_LIGHT,
   OPS_TEAL, OPS_TEAL_LIGHT
 } from './colors';
+// V443.18: Zentrale TTE-Farbpalette (warm, frisch, dezent)
+import {
+  CAR_BLUE, TRUCK_ORANGE, TAXI_SAFFRON, SERVICE_LAVENDER,
+  PAX_SAGE, CARGO_TERRA, BIKE_GREEN, PARKED_GRAY,
+  IMPORT_BLUE, EXPORT_PLUM, INTERN_ORANGE,
+  SVC_AMBULANCE, SVC_POLICE, SVC_FIRE, SVC_GARBAGE,
+  SVC_MAINTENANCE, SVC_POST, SVC_HEARSE,
+  TREND_UP, TREND_DOWN, GRID_LINE,
+} from '@/palette';
+
+// V443.31: Reiter-Ids der Verkehrsleitzentrale — auch vom Hotkey-Kommandokanal genutzt
+// (main-panel/index.tsx panelCommand-Effekt; Backend-Spiegel UISystem.KeyBindings.cs kTrafficCenterTab*).
+export const TRANSIT_TABS = ['overview', 'transit', 'individual', 'intersections'] as const;
+export type TransitTab = typeof TRANSIT_TABS[number];
+export const isTransitTab = (value: unknown): value is TransitTab =>
+  typeof value === 'string' && (TRANSIT_TABS as readonly string[]).includes(value);
 
 // V400.29: EXAKT wie Traffic Light Tool Sparkline
 const CHART_GREEN = 'rgba(100, 210, 160, 0.9)';  // Mint-Gruen wie Traffic Light Tool
 // V426.41: CHART_GREEN_GLOW entfernt (Glow-Linie eliminiert, IV-Convention)
 
 // V416.1: Individualverkehr Farben
+// V443.18: IV_COLORS auf zentrale TTE-Palette umgestellt (warm, frisch, dezent)
 const IV_COLORS = {
-  pkw: '#4a9eff',      // Blau
-  lkw: '#ff9f43',      // Orange
-  taxi: '#ffd93d',     // Gelb
-  service: '#6c5ce7',  // Lila
-  // V418.15: Info Card Icons
-  passengers: '#4ade80',  // Grün (Personen in Autos)
-  cargo: '#f472b6',       // Pink (Cargo-Last)
+  pkw: CAR_BLUE,              // Stahlblau (Auto-Metallic)
+  lkw: TRUCK_ORANGE,          // Logistik-Orange
+  taxi: TAXI_SAFFRON,         // Safrangelb
+  service: SERVICE_LAVENDER,  // Warmes Lavendel (statt kaltes Lila)
+  passengers: PAX_SAGE,       // Warmes Salbei-Grün (statt #4ade80)
+  cargo: CARGO_TERRA,         // Terrakotta (statt Pink!)
   // LKW Split
-  import: '#3498db',   // Blau
-  export: '#9b59b6',   // Lila
-  intern: '#ff9f43',   // Orange
+  import: IMPORT_BLUE,        // Warmes Ozeanblau
+  export: EXPORT_PLUM,        // Warmes Pflaume
+  intern: INTERN_ORANGE,      // = Logistik-Orange
   // Status
-  active: '#4a9eff',
-  parked: '#5a5a6a',
-  bicycle: '#22c55e',  // V418.93: Gruen (Fahrraeder + E-Scooter)
-  positive: '#2ecc71',
-  negative: '#e74c3c',
+  active: CAR_BLUE,
+  parked: PARKED_GRAY,
+  bicycle: BIKE_GREEN,        // Frisches Grasgrün
+  positive: TREND_UP,
+  negative: TREND_DOWN,
   // Chart
-  gridLine: 'rgba(255,255,255,0.1)',
+  gridLine: GRID_LINE,
 };
 
 // ========================================
@@ -200,8 +216,8 @@ const PanelContainer = styled.div`
   max-height: 85vh;
   overflow-x: hidden;
   overflow-y: auto;
-  background-color: var(--panelColorNormal);
-  backdrop-filter: var(--panelBlur);
+  background-color: var(--ttePanelBg);
+  backdrop-filter: var(--ttePanelBlur);
   border-radius: 0;
   box-shadow: 0 8rem 32rem rgba(0, 0, 0, 0.6), 0 0 1rem rgba(255, 255, 255, 0.05);
   border: 1rem solid rgba(255, 255, 255, 0.1);
@@ -343,56 +359,103 @@ const Tab = styled.div<{ $active?: boolean; $isLast?: boolean; $length?: number 
 // Copied from depot-zones/index.tsx
 // ============================================
 
-// MDI bus (filled) - Apache 2.0
-const BusIcon = () => (
-  <svg width="16" height="16" viewBox="0 0 24 24" fill="#ffffff">
-    <path d="M18,11H6V6H18M16.5,17A1.5,1.5 0 0,1 15,15.5A1.5,1.5 0 0,1 16.5,14A1.5,1.5 0 0,1 18,15.5A1.5,1.5 0 0,1 16.5,17M7.5,17A1.5,1.5 0 0,1 6,15.5A1.5,1.5 0 0,1 7.5,14A1.5,1.5 0 0,1 9,15.5A1.5,1.5 0 0,1 7.5,17M4,16C4,16.88 4.39,17.67 5,18.22V20A1,1 0 0,0 6,21H7A1,1 0 0,0 8,20V19H16V20A1,1 0 0,0 17,21H18A1,1 0 0,0 19,20V18.22C19.61,17.67 20,16.88 20,16V6C20,2.5 16.42,2 12,2C7.58,2 4,2.5 4,6V16Z" />
+// V443.18: TTE-eigene OEPNV Icons (ersetzen MDI/Iconoir/Lucide/Tabler-Fremdicons)
+// V443.23: Bus+Tram von Fable 5.1 (Jens-Entscheid). Alle rects mit rx durch path+Q ersetzt
+// (Cohtml ignoriert rx auf rect). viewBox 64x64 (Original-Raum), skaliert via width/height.
+// Metro: Fable R2; Train: Fable R2 ICE; Plane: Fable R2; Ship: Fable R2 (NEU).
+
+// V443.23: Bus FRONTAL — Fable-5.1-Design (gerundete Karosserie, Spiegel-Halbkreise,
+// Rad-Halbkreise, Zielschild, grosse Frontscheibe, Scheinwerfer-Dots).
+const BusIcon = ({ color = '#ffffff', size = 16 }: { color?: string; size?: number }) => (
+  <svg width={size} height={size} viewBox="0 0 64 64" fill="none"
+    stroke={color} strokeWidth="4" strokeLinecap="round" strokeLinejoin="round"
+    style={{ flexShrink: 0 }}>
+    {/* Karosserie (rx=9 als Q-Kurven) */}
+    <path d="M21 6 L43 6 Q52 6 52 15 L52 41 Q52 50 43 50 L21 50 Q12 50 12 41 L12 15 Q12 6 21 6 Z" />
+    {/* Zielanzeige */}
+    <path d="M26 12 H38" />
+    {/* Frontscheibe (rx=3 als Q-Kurven) */}
+    <path d="M22 17 L42 17 Q45 17 45 20 L45 29 Q45 32 42 32 L22 32 Q19 32 19 29 L19 20 Q19 17 22 17 Z" />
+    {/* Scheinwerfer */}
+    <circle cx="21" cy="41" r="2" fill={color} stroke="none" />
+    <circle cx="43" cy="41" r="2" fill={color} stroke="none" />
+    {/* Spiegel (Halbkreise) */}
+    <path d="M12 21 a4 4 0 0 0 0 8" />
+    <path d="M52 21 a4 4 0 0 1 0 8" />
+    {/* Raeder (Halbkreise) */}
+    <path d="M16 50 v3 a4.5 4.5 0 0 0 9 0 v-3" />
+    <path d="M39 50 v3 a4.5 4.5 0 0 0 9 0 v-3" />
   </svg>
 );
 
-// Iconoir tram (stroke) - MIT License
-const TramIcon = () => (
-  <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="#ffffff" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round">
-    <path d="M9.609 3H14.39C17.535 3 19.107 3 20.054 3.986C21 4.971 21 6.602 21 9.863V21H3V9.863C3 6.602 3 4.971 3.946 3.986C4.893 3 6.465 3 9.609 3Z" />
-    <path d="M3 13L21 13" />
-    <path d="M7.5 17.5L7.509 17.5" />
-    <path d="M16.5 17.5L16.509 17.5" />
-    <path d="M10 3V1M14 3V1" />
-    <path d="M12 1H14M10 1H12" />
+// V443.23: Tram FRONTAL — Fable-5.1-Design (Schleifleiste mit Q-Kurven,
+// Pantograph-Rahmen, gerundeter Wagenkasten, Frontscheibe, Scheinwerfer, V-Fahrwerk).
+const TramIcon = ({ color = '#ffffff', size = 16 }: { color?: string; size?: number }) => (
+  <svg width={size} height={size} viewBox="0 0 64 64" fill="none"
+    stroke={color} strokeWidth="4" strokeLinecap="round" strokeLinejoin="round"
+    style={{ flexShrink: 0 }}>
+    {/* Schleifleiste */}
+    <path d="M20 14 Q22 9 27 9 H37 Q42 9 44 14" />
+    {/* Pantograph-Rahmen */}
+    <path d="M28 9 H36 L35 18 H29 Z" />
+    {/* Wagenkasten (rx=9 als Q-Kurven) */}
+    <path d="M24 18 L40 18 Q49 18 49 27 L49 45 Q49 54 40 54 L24 54 Q15 54 15 45 L15 27 Q15 18 24 18 Z" />
+    {/* Frontscheibe (rx=3 als Q-Kurven) */}
+    <path d="M25 25 L39 25 Q42 25 42 28 L42 35 Q42 38 39 38 L25 38 Q22 38 22 35 L22 28 Q22 25 25 25 Z" />
+    {/* Scheinwerfer */}
+    <circle cx="23" cy="46" r="2" fill={color} stroke="none" />
+    <circle cx="41" cy="46" r="2" fill={color} stroke="none" />
+    {/* Fahrwerk */}
+    <path d="M22 54 L18 61" />
+    <path d="M42 54 L46 61" />
   </svg>
 );
 
-// Lucide tram-front (stroke) - ISC License - Metro/Subway
-const MetroIcon = () => (
-  <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="#ffffff" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-    <rect width="16" height="16" x="4" y="3" rx="2" fill="none" />
-    <path d="M4 11h16" />
-    <path d="M12 3v8" />
-    <path d="m8 19-2 3" />
-    <path d="m18 22-2-3" />
-    <path d="M8 15h.01" />
-    <path d="M16 15h.01" />
+const MetroIcon = ({ color = '#ffffff', size = 16 }: { color?: string; size?: number }) => (
+  <svg width={size} height={size} viewBox="0 0 18 18" fill="none">
+    <path d="M2 14.5 L2 9 C2 4.8 5 2.5 9 2.5 C13 2.5 16 4.8 16 9 L16 14.5" stroke={color} strokeWidth="1.1" strokeLinecap="round" opacity="0.4" />
+    <path d="M4.8 14.2 L4.8 7.8 C4.8 5.8 6.4 4.8 9 4.8 C11.6 4.8 13.2 5.8 13.2 7.8 L13.2 14.2" stroke={color} strokeWidth="1.35" strokeLinecap="round" strokeLinejoin="round" />
+    <path d="M5.4 9 L12.6 9" stroke={color} strokeWidth="1.1" strokeLinecap="round" />
+    <path d="M7.6 5 L7.6 9" stroke={color} strokeWidth="0.85" strokeLinecap="round" opacity="0.35" />
+    <path d="M10.4 5 L10.4 9" stroke={color} strokeWidth="0.85" strokeLinecap="round" opacity="0.35" />
+    <circle cx={6.6} cy={11.5} r={1} fill={color} />
+    <circle cx={11.4} cy={11.5} r={1} fill={color} />
+    <path d="M8.3 14.2 L8.3 15 M9.7 14.2 L9.7 15" stroke={color} strokeWidth="1.1" strokeLinecap="round" />
+    <path d="M7.8 15 L10.2 15" stroke={color} strokeWidth="1.1" strokeLinecap="round" />
+    <path d="M2.5 16 L15.5 16" stroke={color} strokeWidth="1.0" strokeLinecap="round" />
+    <path d="M4 15.4 L4 16.6 M7 15.4 L7 16.6 M10 15.4 L10 16.6 M13 15.4 L13 16.6" stroke={color} strokeWidth="0.9" strokeLinecap="round" opacity="0.5" />
   </svg>
 );
 
-// Tabler train (stroke) - MIT License
-const TrainIcon = () => (
-  <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="#ffffff" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-    <path d="M21 13c0 -3.87 -3.37 -7 -10 -7h-8" />
-    <path d="M3 15h16a2 2 0 0 0 2 -2" />
-    <path d="M3 6v5h17.5" />
-    <path d="M3 11v4" />
-    <path d="M8 11v-5" />
-    <path d="M13 11v-4.5" />
-    <path d="M3 19h18" />
+const TrainIcon = ({ color = '#ffffff', size = 16 }: { color?: string; size?: number }) => (
+  <svg width={size} height={size} viewBox="0 0 18 18" fill="none">
+    <path d="M2.2 12.2 L2.2 6.5 C2.2 5.8 2.7 5.4 3.4 5.4 L8.2 5.4 C11.4 5.4 14.2 6.9 15.7 9.9 C16.05 10.6 16.1 11.4 15.9 12.2" stroke={color} strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round" />
+    <path d="M3.6 7.2 L10.4 7.2" stroke={color} strokeWidth="1.2" strokeLinecap="round" />
+    <circle cx={3.8} cy={13.1} r={1} stroke={color} strokeWidth="1.15" />
+    <circle cx={6.7} cy={13.1} r={1} stroke={color} strokeWidth="1.15" />
+    <circle cx={10.7} cy={13.1} r={1} stroke={color} strokeWidth="1.15" />
+    <circle cx={13.6} cy={13.1} r={1} stroke={color} strokeWidth="1.15" />
+    <path d="M2 15.1 L16 15.1" stroke={color} strokeWidth="1.2" strokeLinecap="round" opacity="0.6" />
   </svg>
 );
 
-// V442.67: Airplane SubTab wiederhergestellt (Jens-Wunsch: Gueter-/Passagierfluglinien raus aus Bus)
-// Tabler plane (stroke) - MIT License
-const AirplaneIcon = () => (
-  <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="#ffffff" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-    <path d="M16 10h4a2 2 0 0 1 0 4h-4l-4 7h-3l2-7H7l-2 2H2l2-4-2-4h3l2 2h4L9 3h3z" />
+const AirplaneIcon = ({ color = '#ffffff', size = 16 }: { color?: string; size?: number }) => (
+  <svg width={size} height={size} viewBox="0 0 18 18" fill="none">
+    <path d="M2.6 5 L4.9 9.2 L12.4 9.2 C13.8 9.2 15.1 9.7 15.9 10.5 C15 11.4 13.5 11.9 11.9 11.9 L4.6 11.9 C3.5 11.9 2.6 11.4 2.1 10.7 L2.6 5 Z" stroke={color} strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round" />
+    <path d="M8.8 11.9 L7.2 14.8 L11 11.9" stroke={color} strokeWidth="1.3" strokeLinecap="round" strokeLinejoin="round" />
+    <path d="M5 10.3 L12.8 10.3" stroke={color} strokeWidth="1.1" strokeLinecap="round" opacity="0.5" />
+  </svg>
+);
+
+// V443.18: Faehre/Schiff (NEU — schliesst Luecke typeId 4, Fable R2)
+const ShipIcon = ({ color = '#ffffff', size = 16 }: { color?: string; size?: number }) => (
+  <svg width={size} height={size} viewBox="0 0 18 18" fill="none">
+    <path d="M2 10.6 L16 10.6 L14.4 13.6 C14.2 13.9 13.9 14.1 13.5 14.1 L4.5 14.1 C4.1 14.1 3.8 13.9 3.6 13.6 L2 10.6 Z" stroke={color} strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round" />
+    <path d="M4.8 10.6 L4.8 7.2 L13.2 7.2 L13.2 10.6" stroke={color} strokeWidth="1.3" strokeLinecap="round" strokeLinejoin="round" />
+    <path d="M6.6 7.2 L6.6 5.2 L11.4 5.2 L11.4 7.2" stroke={color} strokeWidth="1.2" strokeLinecap="round" strokeLinejoin="round" />
+    <path d="M6 8.9 L12 8.9" stroke={color} strokeWidth="1.1" strokeLinecap="round" opacity="0.55" />
+    <path d="M1.6 15.6 C2.6 14.9 3.6 14.9 4.6 15.6" stroke={color} strokeWidth="1.2" strokeLinecap="round" opacity="0.6" />
+    <path d="M13.2 15.6 C14.2 14.9 15.2 14.9 16.2 15.6" stroke={color} strokeWidth="1.2" strokeLinecap="round" opacity="0.6" />
   </svg>
 );
 
@@ -404,14 +467,16 @@ const TransitCloseIcon = () => (
 );
 
 // Transport type ID to icon mapping
-// V442.67: 0: Bus, 1: Tram, 2: Subway/Metro, 3: Train, 5: Airplane
-const getTransitIcon = (typeId: number) => {
+// V443.18: 0: Bus, 1: Tram, 2: Subway/Metro, 3: Train, 4: Ship (NEU), 5: Airplane
+// V443.19: size-Parameter (Jens [2]: Icons in SubTabs zu klein bei 16px)
+const getTransitIcon = (typeId: number, size?: number) => {
   switch (typeId) {
-    case 0: return <BusIcon />;
-    case 1: return <TramIcon />;
-    case 2: return <MetroIcon />;
-    case 3: return <TrainIcon />;
-    case 5: return <AirplaneIcon />;
+    case 0: return <BusIcon size={size} />;
+    case 1: return <TramIcon size={size} />;
+    case 2: return <MetroIcon size={size} />;
+    case 3: return <TrainIcon size={size} />;
+    case 4: return <ShipIcon size={size} />;
+    case 5: return <AirplaneIcon size={size} />;
     default: return null;
   }
 };
@@ -449,9 +514,7 @@ const SubTab = styled.div<{ $active?: boolean; $isLast?: boolean }>`
   border: 1rem solid ${(p: { $active?: boolean }) => p.$active
     ? OPS_TEAL_LIGHT
     : 'rgba(255, 255, 255, 0.08)'};
-  box-shadow: ${(p: { $active?: boolean }) => p.$active
-    ? '0 4rem 12rem rgba(75, 180, 175, 0.25)'
-    : 'none'};
+  // V443.18: box-shadow (Glow) ENTFERNT — war AI-Dashboard-Deko
   &:hover {
     background: ${(p: { $active?: boolean }) => p.$active
       ? 'rgba(75, 180, 175, 0.12)'
@@ -464,12 +527,13 @@ const SubTab = styled.div<{ $active?: boolean; $isLast?: boolean }>`
 `;
 
 // V413.25: Icon container (fixed width, left-aligned)
+// V443.19→V443.23: 16->20->24rem (Jens: nochmal etwas groesser)
 const SubTabIcon = styled.div`
   display: flex;
   align-items: center;
   justify-content: center;
-  width: 16rem;
-  height: 16rem;
+  width: 24rem;
+  height: 24rem;
   flex-shrink: 0;
 `;
 
@@ -498,135 +562,181 @@ const SubTabText = styled.div<{ $length?: number }>`
   }};
 `;
 
-// V415.0: Service vehicle SVG icons (14x14, color prop for Cohtml compatibility)
+// V443.18: Service-Fahrzeuge Icons (TTE-eigen, alle als Fahrzeug-Profile, Fable R2)
+// Alle 18x18 viewBox. SERVICE_COLORS tragen die Unterscheidung.
+
+// V443.19→V443.23: Service-Icons 20->24->28px (Jens: nochmal etwas groesser)
 const SvcAmbulanceIcon = ({ color = '#ffffff' }: { color?: string }) => (
-  <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke={color} strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-    <path d="M10 10H6V6h4M18 17a2 2 0 11-4 0 2 2 0 014 0zM10 17a2 2 0 11-4 0 2 2 0 014 0z" />
-    <path d="M5 17H3V6a1 1 0 011-1h9v6h4l3 4v2h-2" />
-    <path d="M14 8h4l3 4" />
+  <svg width="28" height="28" viewBox="0 0 18 18" fill="none">
+    <path d="M2.2 12.4 L2.2 6.3 C2.2 5.7 2.7 5.3 3.3 5.3 L10.6 5.3 L10.6 12.4" stroke={color} strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round" />
+    <path d="M10.6 8 L12.9 8 C13.5 8 14 8.3 14.3 8.8 L15.4 10.5 C15.7 10.9 15.8 11.2 15.8 11.6 L15.8 12.4" stroke={color} strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round" />
+    <path d="M6.4 7.4 L6.4 10.2 M5 8.8 L7.8 8.8" stroke={color} strokeWidth="1.4" strokeLinecap="round" />
+    <circle cx="5" cy="12.4" r="1.5" stroke={color} strokeWidth="1.3" />
+    <circle cx="13.2" cy="12.4" r="1.5" stroke={color} strokeWidth="1.3" />
+    <path d="M6.5 12.4 L11.7 12.4" stroke={color} strokeWidth="1.3" strokeLinecap="round" />
   </svg>
 );
 
 const SvcPoliceIcon = ({ color = '#ffffff' }: { color?: string }) => (
-  <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke={color} strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-    <path d="M12 2L4 7v6c0 5.5 3.8 10 8 11 4.2-1 8-5.5 8-11V7l-8-5z" />
-    <path d="M12 8v4M12 16h.01" />
+  <svg width="28" height="28" viewBox="0 0 18 18" fill="none">
+    <rect x="8.5" y="5" width="2.6" height="1.3" fill={color} />
+    <path d="M2.2 12.4 L2.2 10.7 C2.2 10 2.7 9.5 3.4 9.3 L5.6 9 L7.3 7.2 C7.6 6.8 8.1 6.6 8.6 6.6 L11 6.6 C11.5 6.6 12 6.8 12.3 7.2 L14 9 L15 9.3 C15.5 9.5 15.8 9.9 15.8 10.4 L15.8 12.4" stroke={color} strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round" />
+    <path d="M7.4 10.8 L10.6 10.8" stroke={color} strokeWidth="1.2" strokeLinecap="round" opacity="0.55" />
+    <circle cx="5.3" cy="12.4" r="1.6" stroke={color} strokeWidth="1.3" />
+    <circle cx="12.7" cy="12.4" r="1.6" stroke={color} strokeWidth="1.3" />
+    <path d="M6.9 12.4 L11.1 12.4" stroke={color} strokeWidth="1.3" strokeLinecap="round" />
   </svg>
 );
 
 const SvcFireIcon = ({ color = '#ffffff' }: { color?: string }) => (
-  <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke={color} strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-    <path d="M12 12c2-2.96 0-7-1-8 0 3.038-1.773 4.741-3 6-1.226 1.26-2 3.24-2 5a6 6 0 1012 0c0-1.532-1.056-3.94-2-5-1.786 3-2.791 3-4 2z" />
+  <svg width="28" height="28" viewBox="0 0 18 18" fill="none">
+    <path d="M2.2 6.2 L10.3 4.0 M1.9 4.0 L10.0 1.8" stroke={color} strokeWidth="1.2" strokeLinecap="round" />
+    <path d="M5.0 5.4 L4.8 3.2 M7.5 4.8 L7.3 2.6" stroke={color} strokeWidth="1.1" strokeLinecap="round" />
+    <path d="M2.2 12.4 L2.2 8.1 L10.7 8.1" stroke={color} strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round" />
+    <path d="M10.7 12.4 L10.7 6.6 C10.7 6.1 11.1 5.7 11.6 5.7 L13.7 5.7 C14.4 5.7 15 6.1 15.3 6.8 L15.8 8.2 L15.8 12.4" stroke={color} strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round" />
+    <circle cx="4.9" cy="12.4" r="1.5" stroke={color} strokeWidth="1.3" />
+    <circle cx="13.2" cy="12.4" r="1.5" stroke={color} strokeWidth="1.3" />
+    <path d="M6.4 12.4 L11.7 12.4" stroke={color} strokeWidth="1.3" strokeLinecap="round" />
   </svg>
 );
 
 const SvcGarbageIcon = ({ color = '#ffffff' }: { color?: string }) => (
-  <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke={color} strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-    <path d="M3 6h18M8 6V4a2 2 0 012-2h4a2 2 0 012 2v2M19 6v14a2 2 0 01-2 2H7a2 2 0 01-2-2V6" />
-    <path d="M10 11v6M14 11v6" />
+  <svg width="28" height="28" viewBox="0 0 18 18" fill="none">
+    <path d="M2.2 12.4 L2.2 9.6 L3.8 6.3 L10.7 6.3 L10.7 12.4" stroke={color} strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round" />
+    <path d="M3.4 8.4 L10.7 8.4" stroke={color} strokeWidth="1.1" strokeLinecap="round" opacity="0.5" />
+    <path d="M10.7 12.4 L10.7 7.3 C10.7 6.8 11.1 6.4 11.6 6.4 L13.8 6.4 C14.4 6.4 14.9 6.7 15.2 7.3 L15.8 8.5 L15.8 12.4" stroke={color} strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round" />
+    <circle cx="5" cy="12.4" r="1.5" stroke={color} strokeWidth="1.3" />
+    <circle cx="13.2" cy="12.4" r="1.5" stroke={color} strokeWidth="1.3" />
+    <path d="M6.5 12.4 L11.7 12.4" stroke={color} strokeWidth="1.3" strokeLinecap="round" />
   </svg>
 );
 
 const SvcMaintenanceIcon = ({ color = '#ffffff' }: { color?: string }) => (
-  <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke={color} strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-    <path d="M14.7 6.3a1 1 0 000 1.4l1.6 1.6a1 1 0 001.4 0l3.77-3.77a6 6 0 01-7.94 7.94l-6.91 6.91a2.12 2.12 0 01-3-3l6.91-6.91a6 6 0 017.94-7.94l-3.76 3.76z" />
+  <svg width="28" height="28" viewBox="0 0 18 18" fill="none">
+    <path d="M10.0 3.4 L10.8 4.3 M13.6 3.4 L12.8 4.3" stroke={color} strokeWidth="1.1" strokeLinecap="round" />
+    <path d="M10.7 5.8 A1.1 1.1 0 0 1 12.9 5.8 Z" fill={color} />
+    <path d="M2.37 5.62 A1.05 1.05 0 1 0 3.4 4.75" stroke={color} strokeWidth="1.1" strokeLinecap="round" />
+    <path d="M4.15 6.55 L7.0 8.9" stroke={color} strokeWidth="1.2" strokeLinecap="round" />
+    <path d="M2.2 12.4 L2.2 9.2 L9.6 9.2 L9.6 12.4" stroke={color} strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round" />
+    <path d="M9.6 12.4 L9.6 6.7 C9.6 6.2 10 5.8 10.5 5.8 L13.5 5.8 C14.1 5.8 14.7 6.1 15 6.7 L15.8 8.3 L15.8 12.4" stroke={color} strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round" />
+    <circle cx="4.7" cy="12.4" r="1.5" stroke={color} strokeWidth="1.3" />
+    <circle cx="12.9" cy="12.4" r="1.5" stroke={color} strokeWidth="1.3" />
+    <path d="M6.2 12.4 L11.4 12.4" stroke={color} strokeWidth="1.3" strokeLinecap="round" />
   </svg>
 );
 
 const SvcHearseIcon = ({ color = '#ffffff' }: { color?: string }) => (
-  <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke={color} strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-    <path d="M12 2v4M12 10v4M12 18v4M8 6h8M6 14h12" />
+  <svg width="28" height="28" viewBox="0 0 18 18" fill="none">
+    <path d="M2.2 12.4 L2.2 8.6 C2.2 7.9 2.6 7.5 3.3 7.4 L11.4 7.4 L13.2 9.1 L14.9 9.3 C15.4 9.4 15.8 9.8 15.8 10.3 L15.8 12.4" stroke={color} strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round" />
+    <path d="M3.6 9.2 L10.4 9.2" stroke={color} strokeWidth="1.1" strokeLinecap="round" opacity="0.5" />
+    <circle cx="4.6" cy="12.4" r="1.6" stroke={color} strokeWidth="1.3" />
+    <circle cx="12.9" cy="12.4" r="1.6" stroke={color} strokeWidth="1.3" />
+    <path d="M6.2 12.4 L11.3 12.4" stroke={color} strokeWidth="1.3" strokeLinecap="round" />
   </svg>
 );
 
 const SvcPostIcon = ({ color = '#ffffff' }: { color?: string }) => (
-  <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke={color} strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-    <rect x="2" y="4" width="20" height="16" rx="2" />
-    <path d="M22 7l-10 7L2 7" />
+  <svg width="28" height="28" viewBox="0 0 18 18" fill="none">
+    <path d="M2.2 12.4 L2.2 6.5 C2.2 5.9 2.7 5.5 3.3 5.5 L10.3 5.5 L10.3 12.4" stroke={color} strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round" />
+    <path d="M10.3 8.1 L12.5 8.1 C13.1 8.1 13.6 8.4 13.9 8.9 L15.3 10.7 C15.6 11 15.8 11.4 15.8 11.8 L15.8 12.4" stroke={color} strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round" />
+    <path d="M3.05 6.4 L6.25 9.0 L9.45 6.4" stroke={color} strokeWidth="1.0" strokeLinecap="round" strokeLinejoin="round" />
+    <circle cx="5" cy="12.4" r="1.5" stroke={color} strokeWidth="1.3" />
+    <circle cx="13" cy="12.4" r="1.5" stroke={color} strokeWidth="1.3" />
+    <path d="M6.5 12.4 L11.5 12.4" stroke={color} strokeWidth="1.3" strokeLinecap="round" />
   </svg>
 );
 
 // ========================================
-// V418.15: Individualverkehr Icons
+// V443.18: Individualverkehr Icons (TTE-eigen, ersetzen Lucide/Tabler-Fremdicons)
+// Alle 18x18 viewBox, stroke-basiert, Fable R2 Fahrzeug-Familie.
 // ========================================
 
-// V418.15: PKW Icon
+// V443.18: PKW — Seitenansicht, C1-Fahrzeug-Hand
 const IvCarIcon = ({ color = '#ffffff' }: { color?: string }) => (
-  <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke={color} strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-    <path d="M19 17h2c.6 0 1-.4 1-1v-3c0-.9-.7-1.7-1.5-1.9L18 10l-2.5-4.5A2 2 0 0013.8 4H10a2 2 0 00-1.7 1L6 9l-2.5 1.1A2 2 0 002 12v4c0 .6.4 1 1 1h2" />
-    <circle cx="7" cy="17" r="2" />
-    <circle cx="17" cy="17" r="2" />
+  <svg width="20" height="20" viewBox="0 0 18 18" fill="none">
+    <path d="M2.2 12.4 L2.2 10.6 C2.2 9.9 2.7 9.3 3.4 9.2 L5.6 8.9 L7.3 6.7 C7.6 6.3 8.1 6.1 8.6 6.1 L11 6.1 C11.5 6.1 12 6.3 12.3 6.7 L14 8.9 L15 9.2 C15.5 9.4 15.8 9.8 15.8 10.3 L15.8 12.4" stroke={color} strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round" />
+    <circle cx="5.3" cy="12.4" r="1.6" stroke={color} strokeWidth="1.3" />
+    <circle cx="12.7" cy="12.4" r="1.6" stroke={color} strokeWidth="1.3" />
+    <path d="M6.9 12.4 L11.1 12.4" stroke={color} strokeWidth="1.3" strokeLinecap="round" />
   </svg>
 );
 
-// V418.15: LKW Icon
+// V443.18: LKW — Sattelzug MAN TGX (Fable R2)
 const IvTruckIcon = ({ color = '#ffffff' }: { color?: string }) => (
-  <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke={color} strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-    <path d="M5 18H3c-.6 0-1-.4-1-1V7c0-.6.4-1 1-1h10c.6 0 1 .4 1 1v11" />
-    <path d="M14 9h4l4 4v4c0 .6-.4 1-1 1h-2" />
-    <circle cx="7" cy="18" r="2" />
-    <circle cx="17" cy="18" r="2" />
+  <svg width="20" height="20" viewBox="0 0 18 18" fill="none">
+    <rect x="2" y="5.2" width="9" height="5.2" stroke={color} strokeWidth="1.4" />
+    <path d="M4.9 6.4 L4.9 9.1 M7.9 6.4 L7.9 9.1" stroke={color} strokeWidth="1.1" strokeLinecap="round" opacity="0.4" />
+    <path d="M12.9 12.4 L12.9 6.7 C12.9 6.2 13.3 5.8 13.8 5.8 L14.9 5.8 C15.4 5.8 15.8 6.2 15.8 6.7 L15.8 12.4" stroke={color} strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round" />
+    <path d="M13.1 8.0 L15.6 8.0" stroke={color} strokeWidth="1.1" strokeLinecap="round" opacity="0.55" />
+    <circle cx="3.3" cy="12.4" r="1.25" stroke={color} strokeWidth="1.2" />
+    <circle cx="7.1" cy="12.4" r="1.25" stroke={color} strokeWidth="1.2" />
+    <circle cx="13.9" cy="12.4" r="1.25" stroke={color} strokeWidth="1.2" />
+    <path d="M9.5 12.4 L11.5 12.4" stroke={color} strokeWidth="1.3" strokeLinecap="round" />
   </svg>
 );
 
-// V418.15: Taxi Icon
+// V443.18: Taxi — PKW mit Dachschild (Fable R2)
 const IvTaxiIcon = ({ color = '#ffffff' }: { color?: string }) => (
-  <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke={color} strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-    <path d="M10 2h4" />
-    <path d="M21 16v1a2 2 0 01-2 2H5a2 2 0 01-2-2v-1" />
-    <path d="M3 12h18" />
-    <path d="M5 12V7a2 2 0 012-2h10a2 2 0 012 2v5" />
-    <circle cx="7" cy="16" r="2" />
-    <circle cx="17" cy="16" r="2" />
+  <svg width="20" height="20" viewBox="0 0 18 18" fill="none">
+    <rect x="8.35" y="3.8" width="2.6" height="1.7" fill={color} />
+    <path d="M2.2 12.4 L2.2 10.7 C2.2 10 2.7 9.5 3.4 9.3 L5.5 9 L7.1 7 C7.4 6.6 7.9 6.4 8.4 6.4 L10.9 6.4 C11.4 6.4 11.9 6.6 12.2 7 L13.9 9 L15 9.3 C15.5 9.5 15.8 9.9 15.8 10.4 L15.8 12.4" stroke={color} strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round" />
+    <circle cx="5.3" cy="12.4" r="1.6" stroke={color} strokeWidth="1.3" />
+    <circle cx="12.7" cy="12.4" r="1.6" stroke={color} strokeWidth="1.3" />
+    <path d="M6.9 12.4 L11.1 12.4" stroke={color} strokeWidth="1.3" strokeLinecap="round" />
   </svg>
 );
 
-// V418.93: Bicycle Icon (Tabler bike, stroke) - MIT License
+// V443.18: Fahrrad — Doppeldreieck (Fable R2)
 const IvBicycleIcon = ({ color = '#ffffff' }: { color?: string }) => (
-  <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke={color} strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-    <path d="M5 18m-3 0a3 3 0 1 0 6 0a3 3 0 1 0 -6 0" />
-    <path d="M19 18m-3 0a3 3 0 1 0 6 0a3 3 0 1 0 -6 0" />
-    <path d="M12 19l0 -4l-3 -3l5 -4l2 3l3 0" />
-    <path d="M17 5m-1 0a1 1 0 1 0 2 0a1 1 0 1 0 -2 0" />
+  <svg width="20" height="20" viewBox="0 0 18 18" fill="none">
+    <circle cx="4.8" cy="11.9" r="3" stroke={color} strokeWidth="1.3" />
+    <circle cx="13.2" cy="11.9" r="3" stroke={color} strokeWidth="1.3" />
+    <path d="M4.8 11.9 L7.7 6.5 L11.9 6.5 L9.1 11.9 Z" stroke={color} strokeWidth="1.3" strokeLinecap="round" strokeLinejoin="round" />
+    <path d="M11.9 6.5 L13.2 11.9" stroke={color} strokeWidth="1.3" strokeLinecap="round" />
+    <path d="M11.9 6.5 L12.3 4.7 M11.2 4.7 L13.4 4.7" stroke={color} strokeWidth="1.2" strokeLinecap="round" />
+    <path d="M7.7 6.5 L7.4 5.2 M6.5 5.2 L8.5 5.2" stroke={color} strokeWidth="1.2" strokeLinecap="round" />
   </svg>
 );
 
-// V418.15: Service-Fahrzeuge Icon (Wrench)
+// V443.18: Service-Fahrzeuge Sammelicon — Zahnrad (Fable R2 Bonus)
 const IvServiceIcon = ({ color = '#ffffff' }: { color?: string }) => (
-  <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke={color} strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-    <path d="M14.7 6.3a1 1 0 000 1.4l1.6 1.6a1 1 0 001.4 0l3.77-3.77a6 6 0 01-7.94 7.94l-6.91 6.91a2.12 2.12 0 01-3-3l6.91-6.91a6 6 0 017.94-7.94l-3.76 3.76z" />
+  <svg width="20" height="20" viewBox="0 0 18 18" fill="none">
+    <circle cx="9" cy="9" r="3" stroke={color} strokeWidth="1.3" />
+    <path d="M9 1.5 L9 3.5 M9 14.5 L9 16.5 M1.5 9 L3.5 9 M14.5 9 L16.5 9 M3.7 3.7 L5.1 5.1 M12.9 12.9 L14.3 14.3 M14.3 3.7 L12.9 5.1 M5.1 12.9 L3.7 14.3" stroke={color} strokeWidth="1.3" strokeLinecap="round" />
   </svg>
 );
 
-// V418.15: Personen in Autos Icon (Users)
+// V443.18: Personen — Tiefenstaffelung (Fable R2)
 const IvPassengersIcon = ({ color = '#ffffff' }: { color?: string }) => (
-  <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke={color} strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-    <path d="M16 21v-2a4 4 0 00-4-4H6a4 4 0 00-4 4v2" />
-    <circle cx="9" cy="7" r="4" />
-    <path d="M22 21v-2a4 4 0 00-3-3.87" />
-    <path d="M16 3.13a4 4 0 010 7.75" />
+  <svg width="20" height="20" viewBox="0 0 18 18" fill="none">
+    <circle cx="6.4" cy="5.3" r="2.1" stroke={color} strokeWidth="1.4" />
+    <path d="M3.1 14.5 L3.1 13 C3.1 10.7 4.5 9.3 6.4 9.3 C8.3 9.3 9.7 10.7 9.7 13 L9.7 14.5" stroke={color} strokeWidth="1.4" strokeLinecap="round" />
+    <circle cx="12.7" cy="6.1" r="1.8" stroke={color} strokeWidth="1.3" opacity="0.55" />
+    <path d="M10.5 14.5 L10.5 13.3 C10.5 11.4 11.6 10.2 13 10.2 C14.4 10.2 15.5 11.4 15.5 13.3 L15.5 14.5" stroke={color} strokeWidth="1.3" strokeLinecap="round" opacity="0.55" />
   </svg>
 );
 
-// V418.15: Cargo-Last Icon (Package)
+// V443.18: Cargo — abgestellter Trailer (Fable R2, ersetzt AI-Package)
 const IvCargoIcon = ({ color = '#ffffff' }: { color?: string }) => (
-  <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke={color} strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-    <path d="M16.5 9.4l-9-5.19" />
-    <path d="M21 16V8a2 2 0 00-1-1.73l-7-4a2 2 0 00-2 0l-7 4A2 2 0 003 8v8a2 2 0 001 1.73l7 4a2 2 0 002 0l7-4A2 2 0 0021 16z" />
-    <path d="M3.27 6.96L12 12.01l8.73-5.05" />
-    <path d="M12 22.08V12" />
+  <svg width="20" height="20" viewBox="0 0 18 18" fill="none">
+    <rect x="2.2" y="4.8" width="13.2" height="5.8" stroke={color} strokeWidth="1.4" />
+    <path d="M3.9 5.6 L3.9 9.8" stroke={color} strokeWidth="1.1" strokeLinecap="round" opacity="0.55" />
+    <path d="M7.7 5.9 L7.7 9.5 M11.5 5.9 L11.5 9.5" stroke={color} strokeWidth="1.1" strokeLinecap="round" opacity="0.4" />
+    <circle cx="4.0" cy="11.9" r="1.05" stroke={color} strokeWidth="1.15" />
+    <circle cx="7.4" cy="11.9" r="1.05" stroke={color} strokeWidth="1.15" />
+    <path d="M13.6 11.0 L13.6 12.7 M12.9 12.7 L14.3 12.7" stroke={color} strokeWidth="1.2" strokeLinecap="round" />
   </svg>
 );
 
-// V415.0: Service vehicle color mapping
+// V443.18: Service-Farben auf TTE-Palette umgestellt (alle wärmer)
 const SERVICE_COLORS = {
-  ambulance: '#EF4444',   // Red
-  police: '#3B82F6',      // Blue
-  fire: '#F59E0B',        // Orange/Yellow
-  garbage: '#10B981',     // Green
-  maintenance: '#8B5CF6', // Purple
-  post: '#F97316',        // Orange
-  hearse: '#9CA3AF',      // Gray
+  ambulance: SVC_AMBULANCE,     // Rettungs-Rot (weicher)
+  police: SVC_POLICE,           // Polizei-Blau (wärmer)
+  fire: SVC_FIRE,               // Feuerwehr-Orange
+  garbage: SVC_GARBAGE,         // Müllabfuhr-Grün (wärmer)
+  maintenance: SVC_MAINTENANCE, // Wartung-Lila (wärmer)
+  post: SVC_POST,               // Post-Gelb/Orange
+  hearse: SVC_HEARSE,           // Bestatter-Grau (wärmer)
 };
 
 // V416.14: Service Row — wird durch ServiceSection (align-items: center) zentriert
@@ -723,11 +833,11 @@ const ServiceProgressBar = styled.div`
   overflow: hidden;
 `;
 
-const ServiceProgressFill = styled.div<{ $width: number; $color: string }>`
-  width: ${p => p.$width}%;
-  height: 100%;
-  background: ${p => p.$color};
-`;
+// V443.19 (Kuer): inline-style — $width ist Math.round (ungeclampt, Overflow
+// wird vom Parent ServiceProgressBar via overflow:hidden geclipt).
+const ServiceProgressFill = ({ $width, $color }: { $width: number; $color: string }) => (
+  <div style={{ width: `${$width}%`, height: '100%', background: $color }} />
+);
 
 const ServiceProgressLabel = styled.div`
   position: absolute;
@@ -816,16 +926,14 @@ const IV_HeroRow = styled.div`
   margin: ${SP.md};
 `;
 
-// V418.18: Breite Card (PKW, LKW) — mit Bar + Legend
-const IV_HeroCardWide = styled.div<{ $accent: string }>`
+// V443.18: Breite Card (PKW, LKW) — V442.55: Akzent-Borders ENTFERNT, uniforme Border
+const IV_HeroCardWide = styled.div`
   width: 260rem;
   display: flex;
   flex-direction: column;
   padding: 6rem 10rem;
   background-color: rgba(0, 0, 0, 0.2);
   border: 1rem solid rgba(255, 255, 255, 0.08);
-  border-left: 3rem solid ${p => p.$accent};
-  border-bottom: 3rem solid ${p => p.$accent};
   margin-right: ${SP.md};
 `;
 
@@ -838,18 +946,14 @@ const IV_StackedColumn = styled.div`
   &:last-child { margin-right: 0; }
 `;
 
-// V418.82: Halbe Card (für Stacks) — optional mit accent border (left/top/bottom/right)
-const IV_HeroCardHalf = styled.div<{ $accent?: string; $accentTop?: string; $accentBottom?: string; $accentRight?: string }>`
+// V443.18: Halbe Card (Stacks) — V442.55: 4-Props-Akzent-Ornament ENTFERNT, uniforme Border
+const IV_HeroCardHalf = styled.div`
   width: 100%;
   display: flex;
   flex-direction: column;
   padding: 6rem 10rem;
   background-color: rgba(0, 0, 0, 0.2);
   border: 1rem solid rgba(255, 255, 255, 0.08);
-  border-left: ${p => p.$accent ? `3rem solid ${p.$accent}` : '1rem solid rgba(255, 255, 255, 0.08)'};
-  border-top: ${p => p.$accentTop ? `3rem solid ${p.$accentTop}` : '1rem solid rgba(255, 255, 255, 0.08)'};
-  border-bottom: ${p => p.$accentBottom ? `3rem solid ${p.$accentBottom}` : '1rem solid rgba(255, 255, 255, 0.08)'};
-  border-right: ${p => p.$accentRight ? `3rem solid ${p.$accentRight}` : '1rem solid rgba(255, 255, 255, 0.08)'};
   margin-bottom: ${SP.sm};
   &:last-child { margin-bottom: 0; }
 `;
@@ -923,11 +1027,11 @@ const IV_LKWBar = styled.div`
   margin-top: ${SP.sm};
 `;
 
-const IV_LKWSegment = styled.div<{ $width: number; $color: string }>`
-  width: ${p => p.$width}%;
-  height: 100%;
-  background-color: ${p => p.$color};
-`;
+// V443.19 (Fable F1): inline style statt styled-prop — $width ist ein Float
+// der pro Render neue CSS-Klassen erzeugt und das Stylesheet wachsen laesst.
+const IV_LKWSegment = ({ $width, $color }: { $width: number; $color: string }) => (
+  <div style={{ width: `${$width}%`, height: '100%', backgroundColor: $color }} />
+);
 
 // V418.1: Kein wrap — Items sollen nebeneinander bleiben
 const IV_LKWLegend = styled.div`
@@ -1502,9 +1606,9 @@ const TrendBadge = styled.span<{ $dir: TrendDir }>`
 // Transit Lines (Compact)
 // ========================================
 
+// V443.19: gap entfernt (Cohtml). Kinder haben flex:1, Abstand via Padding.
 const StatsRow = styled.div`
   display: flex;
-  gap: ${SP.sm};
   padding: ${SP.xs} ${SP.md};
   background: rgba(0, 0, 0, 0.12);
 `;
@@ -1536,10 +1640,11 @@ const LineListWrapper = styled.div`
 `;
 
 // V400.23: More breathing room between line items
+// V443.19 (P3): gap entfernt (Cohtml ignoriert gap → Items klebten).
+// Abstand via margin-bottom auf LineItem (last-child-Regel existiert dort).
 const LineList = styled.div`
   display: flex;
   flex-direction: column;
-  gap: ${SP.sm};
   padding: ${SP.md} ${SP.lg};
   flex: 1;
   overflow-y: auto;
@@ -1555,7 +1660,6 @@ const LineListHeader = styled.div`
   display: flex;
   flex-direction: row;
   align-items: center;
-  gap: 0;
   padding: 10rem 18rem 10rem 21rem;
   margin: 0 ${SP.lg};  /* 16rem horizontal = LineList padding */
   background: linear-gradient(90deg, rgba(0, 0, 0, 0.5), rgba(0, 0, 0, 0.35));
@@ -1574,7 +1678,6 @@ const HeaderCell = styled.div<{ $width: number; $align?: string; $divider?: bool
   display: flex;
   align-items: center;
   justify-content: ${(p) => p.$align === 'center' ? 'center' : 'flex-start'};
-  gap: 5rem;
   font-size: 10rem;
   font-weight: 700;
   text-transform: uppercase;
@@ -1584,14 +1687,50 @@ const HeaderCell = styled.div<{ $width: number; $align?: string; $divider?: bool
     color: ${(p) => p.$sortable ? 'rgba(255, 255, 255, 0.8)' : 'rgba(255, 255, 255, 0.5)'};
   }
 `;
-// V426.68: SVG Sort Icon (Material Design chevron paths, Apache 2.0)
+// V443.18: Sort Icon (TTE-eigen, Fable R2 — Drop-in mit active/asc Props)
+// V443.19: marginRight ersetzt gap:5rem auf HeaderCell (Cohtml-gap-Fix)
 const SortIcon = ({ active, asc }: { active?: boolean; asc?: boolean }) => (
-  <svg width="12" height="12" viewBox="0 0 24 24" fill="none" style={{ flexShrink: 0 }}>
-    <path d={asc ? "M7.41,15.41L12,10.83L16.59,15.41L18,14L12,8L6,14L7.41,15.41Z" : "M7.41,8.58L12,13.17L16.59,8.58L18,10L12,16L6,10L7.41,8.58Z"} fill={active ? OPS_AMBER : 'rgba(255, 255, 255, 0.35)'} />
+  <svg width="12" height="12" viewBox="0 0 18 18" fill="none" style={{ flexShrink: 0, marginRight: '5rem' }}>
+    {active ? (
+      asc
+        ? <path d="M4.6 11.4 L9 6.8 L13.4 11.4" stroke={OPS_AMBER} strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" />
+        : <path d="M4.6 6.8 L9 11.4 L13.4 6.8" stroke={OPS_AMBER} strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" />
+    ) : (
+      <>
+        <path d="M5.4 7.6 L9 4.2 L12.6 7.6" stroke="rgba(255,255,255,0.35)" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round" />
+        <path d="M5.4 10.4 L9 13.8 L12.6 10.4" stroke="rgba(255,255,255,0.35)" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round" />
+      </>
+    )}
   </svg>
 );
 
 // V413.18: Kein cursor/hover hier - nur auf LineRow (damit Details nicht klickbar sind)
+// V443.19 (P4/R1): "Mehr laden"-Button nach IO-Vorbild (mit Hover-Effekt).
+// Statisches styled-component = 1 Klasse, kein CSS-Leak-Risiko.
+const LoadMoreRow = styled.div`
+  display: flex;
+  flex-direction: row;
+  align-items: center;
+  justify-content: center;
+  padding: 10rem 18rem;
+  margin-top: ${SP.xs};
+  cursor: pointer;
+  background: linear-gradient(90deg, rgba(0, 0, 0, 0.3), rgba(0, 0, 0, 0.2));
+  border: 1rem solid rgba(255, 255, 255, 0.08);
+  font-size: 11rem;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.5rem;
+  color: ${OPS_AMBER_LIGHT};
+  flex-shrink: 0;
+  &:hover {
+    background: rgba(255, 255, 255, 0.06);
+    color: #ffffff;
+  }
+`;
+
+// V443.19: gap auf LineList entfernt (Cohtml ignorierte es → Cards klebten, das war GEWOLLT).
+// KEIN margin-bottom — Cards kleben intentionell aneinander (Jens-Direktive [C]).
 const LineItem = styled.div<{ $borderColor?: string }>`
   background: linear-gradient(90deg, rgba(0, 0, 0, 0.3), rgba(0, 0, 0, 0.2));
   border-radius: 0;
@@ -1600,7 +1739,6 @@ const LineItem = styled.div<{ $borderColor?: string }>`
   border-top: 3rem solid ${(p: { $borderColor?: string }) => p.$borderColor || OPS_AMBER};
   &:last-child {
     border-bottom: none;
-    margin-bottom: 0;
   }
 `;
 
@@ -1656,33 +1794,37 @@ const LineBadge = styled.div<{ $color: string; $shape: BadgeShape; $len: number 
 // V399.14: Inline Edit Components (refactored)
 // ========================================
 
-// Bootstrap Pencil SVG as React component
+// V443.18: Stift (TTE-eigen, Fable R2 — ersetzt Bootstrap-Pencil)
 const PencilIcon = () => (
-  <svg width="100%" height="100%" viewBox="0 0 16 16" fill="rgba(255, 255, 255, 0.7)">
-    <path d="M12.146.146a.5.5 0 0 1 .708 0l3 3a.5.5 0 0 1 0 .708l-10 10a.5.5 0 0 1-.168.11l-5 2a.5.5 0 0 1-.65-.65l2-5a.5.5 0 0 1 .11-.168zM11.207 2.5 13.5 4.793 14.793 3.5 12.5 1.207zm1.586 3L10.5 3.207 4 9.707V10h.5a.5.5 0 0 1 .5.5v.5h.5a.5.5 0 0 1 .5.5v.5h.293zm-9.761 5.175-.106.106-1.528 3.821 3.821-1.528.106-.106A.5.5 0 0 1 5 12.5V12h-.5a.5.5 0 0 1-.5-.5V11h-.5a.5.5 0 0 1-.468-.325"/>
+  <svg width="100%" height="100%" viewBox="0 0 18 18" fill="none">
+    <path d="M3 15 L3.4 12.3 L11.9 3.8 L14.2 6.1 L5.7 14.6 L3 15 Z" stroke="rgba(255,255,255,0.7)" strokeWidth="1.3" strokeLinecap="round" strokeLinejoin="round" />
+    <path d="M4.5 11.4 L6.6 13.5" stroke="rgba(255,255,255,0.7)" strokeWidth="1.1" strokeLinecap="round" />
   </svg>
 );
 
-// V413.16: TimetableIcon — Stroke-basiert, 18x18
+// V443.18: Fahrplan — Uhr + Zeilen (TTE-eigen, Fable R2)
 const TimetableIcon = ({ color = 'currentColor' }: { color?: string }) => (
-  <svg width="18" height="18" viewBox="0 0 16 16" fill="none" stroke={color} strokeWidth="1.8">
-    <circle cx="8" cy="8" r="6.5" />
-    <path d="M8 4v4.5l3 1.8" strokeLinecap="round" />
-  </svg>
-);
-// V413.16: DepotIcon — konsistent mit depot-zones/index.tsx, 18x18
-const DepotIcon = ({ color = 'currentColor' }: { color?: string }) => (
-  <svg width="18" height="18" viewBox="0 0 16 16" fill="none" stroke={color} strokeWidth="1.8">
-    <path d="M2 6l6-4 6 4v8H2V6z" />
-    <rect x="5" y="10" width="2.5" height="4" fill={color} stroke="none" />
-    <rect x="8.5" y="10" width="2.5" height="4" fill={color} stroke="none" />
+  <svg width="18" height="18" viewBox="0 0 18 18" fill="none">
+    <circle cx="7.2" cy="9.8" r="5.4" stroke={color} strokeWidth="1.4" />
+    <path d="M7.2 7 L7.2 9.8 L9.3 11.1" stroke={color} strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round" />
+    <path d="M13.6 3.6 L16.1 3.6 M13.6 6.2 L16.1 6.2 M13.6 8.8 L16.1 8.8" stroke={color} strokeWidth="1.3" strokeLinecap="round" />
   </svg>
 );
 
-// V413.7: Tag Icon für Spaltenheader (sprachunabhängig)
+// V443.18: Depot — Halle mit Giebeldach + 2 Tore (TTE-eigen, Fable R2)
+const DepotIcon = ({ color = 'currentColor' }: { color?: string }) => (
+  <svg width="18" height="18" viewBox="0 0 18 18" fill="none">
+    <path d="M2.4 7.3 L9 3.1 L15.6 7.3 L15.6 14.8 L2.4 14.8 Z" stroke={color} strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round" />
+    <rect x="5.2" y="10.6" width="2.7" height="4.2" fill={color} />
+    <rect x="10.1" y="10.6" width="2.7" height="4.2" fill={color} />
+  </svg>
+);
+
+// V443.18: Tag/Label — eckig mit Öse (TTE-eigen, Fable R2)
 const TagIcon = () => (
-  <svg width="100%" height="100%" viewBox="0 0 16 16" fill="rgba(255, 255, 255, 0.5)">
-    <path d="M2 1a1 1 0 0 0-1 1v4.586a1 1 0 0 0 .293.707l7 7a1 1 0 0 0 1.414 0l4.586-4.586a1 1 0 0 0 0-1.414l-7-7A1 1 0 0 0 6.586 1H2zm4 3.5a1.5 1.5 0 1 1-3 0 1.5 1.5 0 0 1 3 0z"/>
+  <svg width="100%" height="100%" viewBox="0 0 18 18" fill="none">
+    <path d="M2.8 2.8 L9.3 2.8 L15.5 9 L9.4 15.1 L3.2 8.9 L2.8 2.8 Z" stroke="rgba(255,255,255,0.5)" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round" />
+    <circle cx="5.9" cy="5.9" r="1.15" stroke="rgba(255,255,255,0.5)" strokeWidth="1.2" />
   </svg>
 );
 
@@ -1690,16 +1832,15 @@ const TagIcon = () => (
 // V418.97: Overview Tab Icons
 // ========================================
 
-// Green Wave Icon — Sinuswelle
-const OV_GreenWaveIcon = ({ color = '#4ade80' }: { color?: string }) => (
-  <svg width="24" height="24" viewBox="0 0 24 24" fill="none">
-    <path
-       d="M2 12 C5 6, 7 6, 10 12 S15 18, 18 12 S21 6, 22 12"
-       stroke={color}
-       strokeWidth="2.5"
-       strokeLinecap="round"
-       fill="none"
-    />
+// V443.15 B: Einheitliches GW-Icon (Welle + 3 Punkte, 18er-viewBox-Familie).
+// Ersetzt die alte reine Sinuswelle mit falschem Gruen (#4ade80).
+const OV_GreenWaveIcon = ({ color = 'rgba(50, 180, 110, 1)' }: { color?: string }) => (
+  <svg width="24" height="24" viewBox="0 0 18 18" fill="none" style={{ flexShrink: 0 }}>
+    <path d="M2 9 C 4.4 4.4, 6.6 4.4, 9 9 C 11.4 13.6, 13.6 13.6, 16 9"
+      stroke={color} strokeWidth="1.5" strokeLinecap="round" fill="none" />
+    <circle cx="2" cy="9" r="1.5" fill={color} />
+    <circle cx="9" cy="9" r="1.5" fill={color} />
+    <circle cx="16" cy="9" r="1.5" fill={color} />
   </svg>
 );
 
@@ -1734,134 +1875,96 @@ const OV_IntersectionIcon = ({ color = '#a78bfa' }: { color?: string }) => (
 );
 
 // TTE Logo Icon (Ampel)
+// V443.18: TTE Logo — Ampel mit Mast+Fuss, echte TTE-Farben (Bestand tte-icon.svg vereinfacht)
 const OV_TTELogoIcon = () => (
-  <svg width="18" height="18" viewBox="0 0 24 24" fill="none">
-    <rect x="3" y="2" width="18" height="20" stroke="rgba(255,255,255,0.5)" strokeWidth="1.5" fill="none"/>
-    <circle cx="12" cy="7" r="2.5" fill="#ef4444"/>
-    <circle cx="12" cy="12" r="2.5" fill="#fbbf24"/>
-    <circle cx="12" cy="17" r="2.5" fill="#4ade80"/>
+  <svg width="18" height="18" viewBox="0 0 18 18" fill="none">
+    <rect x="6" y="1.5" width="6" height="11" stroke="rgba(255,255,255,0.65)" strokeWidth="1.3" />
+    <path d="M9 12.5v3.5M6.5 16h5" stroke="rgba(255,255,255,0.65)" strokeWidth="1.3" strokeLinecap="round" />
+    <circle cx="9" cy="4" r="1.25" fill="#EF4444" />
+    <circle cx="9" cy="7" r="1.25" fill="#F59E0B" />
+    <circle cx="9" cy="10" r="1.25" fill="#22C55E" />
   </svg>
 );
 
-// V418.98: Overview Icons (SVG-Ersatz für Emojis die in Cohtml nicht rendern)
-
-// Bus Icon für ÖPNV Hero (24x24)
-const OV_BusIcon24 = ({ color = '#64b4ff' }: { color?: string }) => (
-  <svg width="24" height="24" viewBox="0 0 24 24" fill={color}>
-    <path d="M18,11H6V6H18M16.5,17A1.5,1.5 0 0,1 15,15.5A1.5,1.5 0 0,1 16.5,14A1.5,1.5 0 0,1 18,15.5A1.5,1.5 0 0,1 16.5,17M7.5,17A1.5,1.5 0 0,1 6,15.5A1.5,1.5 0 0,1 7.5,14A1.5,1.5 0 0,1 9,15.5A1.5,1.5 0 0,1 7.5,17M4,16C4,16.88 4.39,17.67 5,18.22V20A1,1 0 0,0 6,21H7A1,1 0 0,0 8,20V19H16V20A1,1 0 0,0 17,21H18A1,1 0 0,0 19,20V18.22C19.61,17.67 20,16.88 20,16V6C20,2.5 16.42,2 12,2C7.58,2 4,2.5 4,6V16Z"/>
-  </svg>
-);
-
-// Car Icon für IV Hero (24x24)
+// V443.18: OV-Icons — Wrapper um die neuen TTE-Icons (vermeidet SVG-Duplikation)
+const OV_BusIcon24 = ({ color = 'rgba(100,152,220,1)' }: { color?: string }) => <BusIcon color={color} size={24} />;
+// V443.18: OV_CarIcon24 nutzt IvCarIcon inline mit size 24 (IvCarIcon hat keinen size-Prop)
 const OV_CarIcon24 = ({ color = '#a78bfa' }: { color?: string }) => (
-  <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke={color} strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-    <path d="M19 17h2c.6 0 1-.4 1-1v-3c0-.9-.7-1.7-1.5-1.9L18 10l-2.5-4.5A2 2 0 0013.8 4H10a2 2 0 00-1.7 1L6 9l-2.5 1.1A2 2 0 002 12v4c0 .6.4 1 1 1h2"/>
-    <circle cx="7" cy="17" r="2"/>
-    <circle cx="17" cy="17" r="2"/>
+  <svg width="24" height="24" viewBox="0 0 18 18" fill="none">
+    <path d="M2.2 12.4 L2.2 10.6 C2.2 9.9 2.7 9.3 3.4 9.2 L5.6 8.9 L7.3 6.7 C7.6 6.3 8.1 6.1 8.6 6.1 L11 6.1 C11.5 6.1 12 6.3 12.3 6.7 L14 8.9 L15 9.2 C15.5 9.4 15.8 9.8 15.8 10.3 L15.8 12.4" stroke={color} strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round" />
+    <circle cx="5.3" cy="12.4" r="1.6" stroke={color} strokeWidth="1.3" />
+    <circle cx="12.7" cy="12.4" r="1.6" stroke={color} strokeWidth="1.3" />
+    <path d="M6.9 12.4 L11.1 12.4" stroke={color} strokeWidth="1.3" strokeLinecap="round" />
   </svg>
 );
 
-// Traffic Light Icon für Verkehrsfluss (28x28)
+// V443.18: Ampel fuer Verkehrsfluss-Gauge — jetzt Fable R2 (18x18)
 const OV_TrafficLightIcon = ({ color = '#fbbf24' }: { color?: string }) => (
-  <svg width="28" height="28" viewBox="0 0 24 24" fill="none" stroke={color} strokeWidth="1.5">
-    <rect x="6" y="2" width="12" height="20" rx="2"/>
-    <circle cx="12" cy="7" r="2" fill="#ef4444"/>
-    <circle cx="12" cy="12" r="2" fill="#fbbf24"/>
-    <circle cx="12" cy="17" r="2" fill="#4ade80"/>
+  <svg width="28" height="28" viewBox="0 0 18 18" fill="none">
+    <rect x="6" y="1.5" width="6" height="11" stroke={color} strokeWidth="1.3" />
+    <path d="M9 12.5v3.5M6.5 16h5" stroke={color} strokeWidth="1.3" strokeLinecap="round" />
+    <circle cx="9" cy="4" r="1.25" fill="#EF4444" />
+    <circle cx="9" cy="7" r="1.25" fill="#F59E0B" />
+    <circle cx="9" cy="10" r="1.25" fill="#22C55E" />
   </svg>
 );
 
-// Road Icon für Straßenzustand (28x28)
+// V443.18: Strasse — perspektivisch (Fable R2)
 const OV_RoadIcon = ({ color = '#8b9099' }: { color?: string }) => (
-  <svg width="28" height="28" viewBox="0 0 24 24" fill="none" stroke={color} strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-    <path d="M4 19L8 5"/>
-    <path d="M16 5l4 14"/>
-    <path d="M12 6v2"/>
-    <path d="M12 11v2"/>
-    <path d="M12 16v2"/>
+  <svg width="28" height="28" viewBox="0 0 18 18" fill="none">
+    <path d="M3.2 15.6 L7.5 2.4" stroke={color} strokeWidth="1.4" strokeLinecap="round" />
+    <path d="M14.8 15.6 L10.5 2.4" stroke={color} strokeWidth="1.4" strokeLinecap="round" />
+    <path d="M9 13.6 L9 11.8" stroke={color} strokeWidth="1.5" strokeLinecap="round" />
+    <path d="M9 9.6 L9 8.2" stroke={color} strokeWidth="1.3" strokeLinecap="round" />
+    <path d="M9 6.2 L9 5.2" stroke={color} strokeWidth="1.1" strokeLinecap="round" />
   </svg>
 );
 
-// V419.12: Average/Durchschnitt Icon (16x16) - Tachometer
+// V443.18: Tachometer (Fable R2 TteIconGauge)
 const OV_AvgIcon = ({ color = 'rgba(255,255,255,0.5)' }: { color?: string }) => (
-  <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke={color} strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-    <path d="M12 2a10 10 0 1 0 10 10"/>
-    <path d="M12 12l4-4"/>
-    <circle cx="12" cy="12" r="2" fill={color}/>
+  <svg width="16" height="16" viewBox="0 0 18 18" fill="none">
+    <path d="M2.4 12.5 A6.6 6.6 0 0 1 15.6 12.5" stroke={color} strokeWidth="1.4" strokeLinecap="round" />
+    <path d="M4.5 12.5 L4.5 12" stroke={color} strokeWidth="1.0" strokeLinecap="round" opacity="0.5" />
+    <path d="M13.5 12.5 L13.5 12" stroke={color} strokeWidth="1.0" strokeLinecap="round" opacity="0.5" />
+    <path d="M9 5.9 L9 6.4" stroke={color} strokeWidth="1.0" strokeLinecap="round" opacity="0.5" />
+    <path d="M9 12.5 L11.4 8.2" stroke={color} strokeWidth="1.4" strokeLinecap="round" />
+    <circle cx="9" cy="12.5" r="1" fill={color} />
   </svg>
 );
 
-// Cargo/Package Icon (20x20)
-const OV_PackageIcon = ({ color = '#f97316' }: { color?: string }) => (
-  <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke={color} strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-    <path d="M16.5 9.4l-9-5.19"/>
-    <path d="M21 16V8a2 2 0 00-1-1.73l-7-4a2 2 0 00-2 0l-7 4A2 2 0 003 8v8a2 2 0 001 1.73l7 4a2 2 0 002 0l7-4A2 2 0 0021 16z"/>
-    <path d="M3.27 6.96L12 12.01l8.73-5.05"/>
-    <path d="M12 22.08V12"/>
-  </svg>
-);
+// V443.18: Cargo — Trailer (Fable R2, ersetzt AI-Package)
+// V443.18: OV_PackageIcon zeigt Cargo-Trailer bei 20px (IvCargoIcon Standardgroesse = OK fuer 20px Kontext)
+const OV_PackageIcon = ({ color = '#f97316' }: { color?: string }) => <IvCargoIcon color={color} />;
 
-// Vehicle Icon für Netzwerk Stats (16x16)
+// V443.18: Fahrzeug 16px — inline mit width=16 (IvTruckIcon hat keinen size-Prop)
 const OV_VehicleIcon16 = ({ color = '#e8e8e8' }: { color?: string }) => (
-  <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke={color} strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-    <path d="M5 18H3c-.6 0-1-.4-1-1V7c0-.6.4-1 1-1h10c.6 0 1 .4 1 1v11"/>
-    <path d="M14 9h4l4 4v4c0 .6-.4 1-1 1h-2"/>
-    <circle cx="7" cy="18" r="2"/>
-    <circle cx="17" cy="18" r="2"/>
+  <svg width="16" height="16" viewBox="0 0 18 18" fill="none">
+    <rect x="2" y="5.2" width="9" height="5.2" stroke={color} strokeWidth="1.4" />
+    <path d="M4.9 6.4 L4.9 9.1 M7.9 6.4 L7.9 9.1" stroke={color} strokeWidth="1.1" strokeLinecap="round" opacity="0.4" />
+    <path d="M12.9 12.4 L12.9 6.7 C12.9 6.2 13.3 5.8 13.8 5.8 L14.9 5.8 C15.4 5.8 15.8 6.2 15.8 6.7 L15.8 12.4" stroke={color} strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round" />
+    <circle cx="3.3" cy="12.4" r="1.25" stroke={color} strokeWidth="1.2" />
+    <circle cx="7.1" cy="12.4" r="1.25" stroke={color} strokeWidth="1.2" />
+    <circle cx="13.9" cy="12.4" r="1.25" stroke={color} strokeWidth="1.2" />
   </svg>
 );
+const OV_BusIcon16 = ({ color = '#e8e8e8' }: { color?: string }) => <BusIcon color={color} size={16} />;
 
-// V419.10: Bus Icon für Vehicles (16x16)
-const OV_BusIcon16 = ({ color = '#e8e8e8' }: { color?: string }) => (
-  <svg width="16" height="16" viewBox="0 0 24 24" fill={color}>
-    <path d="M18,11H6V6H18M16.5,17A1.5,1.5 0 0,1 15,15.5A1.5,1.5 0 0,1 16.5,14A1.5,1.5 0 0,1 18,15.5A1.5,1.5 0 0,1 16.5,17M7.5,17A1.5,1.5 0 0,1 6,15.5A1.5,1.5 0 0,1 7.5,14A1.5,1.5 0 0,1 9,15.5A1.5,1.5 0 0,1 7.5,17M4,16C4,16.88 4.39,17.67 5,18.22V20A1,1 0 0,0 6,21H7A1,1 0 0,0 8,20V19H16V20A1,1 0 0,0 17,21H18A1,1 0 0,0 19,20V18.22C19.61,17.67 20,16.88 20,16V6C20,2.5 16.42,2 12,2C7.58,2 4,2.5 4,6V16Z"/>
-  </svg>
-);
-
-// Chart Icon für Auslastung (16x16)
+// V443.18: Chart-Balken (Fable R2 TteIconChart)
 const OV_ChartIcon16 = ({ color = '#fbbf24' }: { color?: string }) => (
-  <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke={color} strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-    <path d="M3 3v18h18"/>
-    <path d="M18 17V9"/>
-    <path d="M13 17V5"/>
-    <path d="M8 17v-3"/>
+  <svg width="16" height="16" viewBox="0 0 18 18" fill="none">
+    <path d="M2.5 15.5 L2.5 2.5" stroke={color} strokeWidth="1.3" strokeLinecap="round" opacity="0.45" />
+    <path d="M2.5 15.5 L15.5 15.5" stroke={color} strokeWidth="1.3" strokeLinecap="round" opacity="0.45" />
+    <rect x="4.5" y="10" width="2.2" height="5" stroke={color} strokeWidth="1.1" />
+    <rect x="8" y="6" width="2.2" height="9" stroke={color} strokeWidth="1.1" />
+    <rect x="11.5" y="8.5" width="2.2" height="6.5" stroke={color} strokeWidth="1.1" />
   </svg>
 );
 
-// Mini Transit Icons für Netzwerk-Anzeige (24x24)
-const OV_MiniBusIcon = ({ color = '#64b4ff' }: { color?: string }) => (
-  <svg width="24" height="24" viewBox="0 0 24 24" fill={color}>
-    <path d="M18,11H6V6H18M16.5,17A1.5,1.5 0 0,1 15,15.5A1.5,1.5 0 0,1 16.5,14A1.5,1.5 0 0,1 18,15.5A1.5,1.5 0 0,1 16.5,17M7.5,17A1.5,1.5 0 0,1 6,15.5A1.5,1.5 0 0,1 7.5,14A1.5,1.5 0 0,1 9,15.5A1.5,1.5 0 0,1 7.5,17M4,16C4,16.88 4.39,17.67 5,18.22V20A1,1 0 0,0 6,21H7A1,1 0 0,0 8,20V19H16V20A1,1 0 0,0 17,21H18A1,1 0 0,0 19,20V18.22C19.61,17.67 20,16.88 20,16V6C20,2.5 16.42,2 12,2C7.58,2 4,2.5 4,6V16Z"/>
-  </svg>
-);
-
-const OV_MiniTramIcon = ({ color = '#64b4ff' }: { color?: string }) => (
-  <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke={color} strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round">
-    <path d="M9.609 3H14.39C17.535 3 19.107 3 20.054 3.986C21 4.971 21 6.602 21 9.863V21H3V9.863C3 6.602 3 4.971 3.946 3.986C4.893 3 6.465 3 9.609 3Z"/>
-    <path d="M3 13L21 13"/>
-    <path d="M7.5 17.5L7.509 17.5"/>
-    <path d="M16.5 17.5L16.509 17.5"/>
-  </svg>
-);
-
-const OV_MiniMetroIcon = ({ color = '#64b4ff' }: { color?: string }) => (
-  <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke={color} strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round">
-    <rect width="16" height="16" x="4" y="3" rx="2"/>
-    <path d="M4 11h16"/>
-    <path d="M12 3v8"/>
-    <path d="m8 19-2 3"/>
-    <path d="m18 22-2-3"/>
-  </svg>
-);
-
-const OV_MiniTrainIcon = ({ color = '#64b4ff' }: { color?: string }) => (
-  <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke={color} strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round">
-    <path d="M21 13c0-3.87-3.37-7-10-7h-8"/>
-    <path d="M3 15h16a2 2 0 012 2v2a2 2 0 01-2 2H5a2 2 0 01-2-2v-6"/>
-    <circle cx="6" cy="17" r="1.5"/>
-    <circle cx="18" cy="17" r="1.5"/>
-  </svg>
-);
+// V443.18→V443.23: Mini OEPNV Icons fuer Uebersicht-Kacheln (24->28px)
+const OV_MiniBusIcon = ({ color = 'rgba(100,152,220,1)' }: { color?: string }) => <BusIcon color={color} size={28} />;
+const OV_MiniTramIcon = ({ color = 'rgba(100,152,220,1)' }: { color?: string }) => <TramIcon color={color} size={28} />;
+const OV_MiniMetroIcon = ({ color = 'rgba(100,152,220,1)' }: { color?: string }) => <MetroIcon color={color} size={28} />;
+const OV_MiniTrainIcon = ({ color = 'rgba(100,152,220,1)' }: { color?: string }) => <TrainIcon color={color} size={28} />;
 
 // V413.7: Icon Container für Header (konsistent mit FeatureIcon/BadgeEditIcon Pattern)
 const HeaderTagIcon = styled.span`
@@ -1876,17 +1979,18 @@ const HeaderTagIcon = styled.span`
 const BadgeFieldContainer = styled.div`
   display: flex;
   align-items: center;
-  gap: 4rem;
   width: ${COL.badge}rem;
   flex-shrink: 0;
 `;
 
+// V443.19: marginLeft ersetzt gap:4rem auf BadgeFieldContainer (Cohtml-gap-Fix)
 const BadgeEditIcon = styled.span`
   width: 16rem;
   height: 16rem;
   display: flex;
   align-items: center;
   justify-content: center;
+  margin-left: 4rem;
   cursor: pointer;
   opacity: 0.3;
   color: rgba(255, 255, 255, 0.5);
@@ -1974,7 +2078,6 @@ const NameInput = styled.input`
   font-weight: 500;
   outline: none;
   height: 28rem;
-  box-sizing: border-box;
 `;
 
 // V400.25: Value cell with optional right border as divider
@@ -1993,10 +2096,10 @@ const ValueCell = styled.div<{ $width: number; $color?: string; $divider?: boole
 // V399.21: LineStats, LineStat, LineStatV, LineStatL removed — replaced by ValueCell
 
 // V400.25: Occupancy with left padding for spacing from divider
+// V443.19: gap entfernt (Cohtml). OccLabel hat genug min-width + padding-left.
 const OccWrap = styled.div`
   display: flex;
   align-items: center;
-  gap: 8rem;
   width: ${COL.occupancy}rem;
   flex-shrink: 0;
   padding-left: 8rem;
@@ -2012,37 +2115,37 @@ const OccBarOuter = styled.div`
   border: 1rem solid rgba(255, 255, 255, 0.06);
 `;
 
-// V400.22: Modern gradient occupancy bar with smoother color transitions
-const OccBarFill = styled.div<{ $pct: number }>`
-  position: absolute;
-  left: 0;
-  top: 0;
-  height: 100%;
-  width: ${(p: { $pct: number }) => Math.min(100, Math.max(0, p.$pct))}%;
-  border-radius: 7rem;
-  background: ${(p: { $pct: number }) => {
-    const pct = p.$pct;
-    // Gradient-based colors for smoother look
-    if (pct <= 20) return 'linear-gradient(90deg, #22C55E, #4ADE80)';
-    if (pct <= 40) return 'linear-gradient(90deg, #84CC16, #A3E635)';
-    if (pct <= 60) return 'linear-gradient(90deg, #EAB308, #FACC15)';
-    if (pct <= 80) return 'linear-gradient(90deg, #F97316, #FB923C)';
-    return 'linear-gradient(90deg, #DC2626, #EF4444)';
-  }};
-  box-shadow: ${(p: { $pct: number }) => {
-    const pct = p.$pct;
-    if (pct <= 20) return '0 0 6rem rgba(34, 197, 94, 0.5)';
-    if (pct <= 40) return '0 0 6rem rgba(132, 204, 22, 0.5)';
-    if (pct <= 60) return '0 0 6rem rgba(234, 179, 8, 0.5)';
-    if (pct <= 80) return '0 0 6rem rgba(249, 115, 22, 0.5)';
-    return '0 0 8rem rgba(220, 38, 38, 0.6)';
-  }};
-`;
+// V443.19 (P2-Leak-Fix): OccBarFill als Funktionskomponente mit inline-style.
+// $pct kam F1-gerundet vom Backend (~1001 moegliche Werte) — jeder mit eigenem
+// Gradient+box-shadow als styled-Klasse. Jetzt: width inline, Gradient/Shadow
+// als 5-Stufen-Lookup (nur 5 moegliche Kombinationen, kein Wachstum).
+const OCC_STYLES: Array<{ bg: string; shadow: string }> = [
+  { bg: 'linear-gradient(90deg, #22C55E, #4ADE80)', shadow: '0 0 6rem rgba(34, 197, 94, 0.5)' },
+  { bg: 'linear-gradient(90deg, #84CC16, #A3E635)', shadow: '0 0 6rem rgba(132, 204, 22, 0.5)' },
+  { bg: 'linear-gradient(90deg, #EAB308, #FACC15)', shadow: '0 0 6rem rgba(234, 179, 8, 0.5)' },
+  { bg: 'linear-gradient(90deg, #F97316, #FB923C)', shadow: '0 0 6rem rgba(249, 115, 22, 0.5)' },
+  { bg: 'linear-gradient(90deg, #DC2626, #EF4444)', shadow: '0 0 8rem rgba(220, 38, 38, 0.6)' },
+];
+const OccBarFill = ({ $pct }: { $pct: number }) => {
+  const clamped = Math.min(100, Math.max(0, $pct));
+  const tier = clamped <= 20 ? 0 : clamped <= 40 ? 1 : clamped <= 60 ? 2 : clamped <= 80 ? 3 : 4;
+  return (
+    <div style={{
+      position: 'absolute', left: 0, top: 0, height: '100%',
+      width: `${clamped}%`,
+      borderRadius: '7rem',
+      background: OCC_STYLES[tier].bg,
+      boxShadow: OCC_STYLES[tier].shadow,
+    }} />
+  );
+};
 
+// V443.19: marginLeft ersetzt gap:8rem auf OccWrap (Cohtml-gap-Fix)
 const OccLabel = styled.span<{ $pct: number }>`
   font-size: 0.8em;
   font-weight: 600;
   min-width: 36rem;
+  margin-left: 8rem;
   text-align: right;
   color: ${(p: { $pct: number }) => {
     const pct = p.$pct;
@@ -2122,7 +2225,7 @@ const ToolCard = styled.div<{ $disabled?: boolean; $active?: boolean }>`
   opacity: ${p => p.$disabled ? 0.5 : 1};
   display: flex;
   flex-direction: column;
-  transition: background 0.2s, border-color 0.2s, transform 0.15s;
+  transition: background 0.2s, border-color 0.2s;
   &:last-child {
     margin-right: 0;
   }
@@ -2383,7 +2486,6 @@ const MiniBarWrapper = styled.div<{ $divider?: boolean }>`
   background: rgba(0, 0, 0, 0.25);
   border-radius: 0;
   padding: 0;
-  box-sizing: border-box;
   border: 1rem solid rgba(255, 255, 255, 0.08);
   margin-right: ${(p) => p.$divider ? '12rem' : '0'};
   border-right: ${(p) => p.$divider ? '1rem solid rgba(255, 255, 255, 0.06)' : '1rem solid rgba(255, 255, 255, 0.08)'};
@@ -2407,7 +2509,6 @@ const MiniBarChartArea = styled.div`
   display: flex;
   align-items: flex-end;
   padding: 2rem;
-  gap: 1rem;
   border-left: 1rem solid rgba(255, 255, 255, 0.08);
   background:
     linear-gradient(rgba(255,255,255,0.04) 1px, transparent 1px),
@@ -2440,15 +2541,24 @@ const MiniBarYMin = styled.div`
   line-height: 1;
 `;
 
-// V400.24: No rounding, min-width 2rem, dimmer non-live bars
-const MiniBar = styled.div<{ $height: number; $color: string; $isLive?: boolean }>`
+// V443.19 (P1-Leak-Fix): MiniBar als Funktionskomponente mit inline-style.
+// $height ist ein voller JS-Float — als styled-prop erzeugte JEDER einzigartige
+// Wert eine neue, nie geloeschte CSS-Klasse (Session-Leak ~500 Klassen/Minute
+// bei 20 offenen Linien). Inline-style setzt DOM-Attribute direkt, kein Leak.
+// V443.23: Hybrid-Ansatz — statische Props (flex/minWidth) als CSS-Klasse (Cohtml-bewiesen),
+// dynamische Props (height/background/opacity) als inline-style (kein CSS-Leak).
+// Cohtml-Grund: flex-Shorthand in inline-styles wird moeglicherweise nicht korrekt expandiert.
+const MiniBarBase = styled.div`
   flex: 1;
   min-width: 2rem;
-  height: ${p => p.$height}%;
-  background: ${p => p.$color};
-  border-radius: 0;
-  opacity: ${p => p.$isLive ? 1 : 0.55};
 `;
+const MiniBar = ({ $height, $color, $isLive }: { $height: number; $color: string; $isLive?: boolean }) => (
+  <MiniBarBase style={{
+    height: `${$height}%`,
+    background: $color,
+    opacity: $isLive ? 1 : 0.55,
+  }} />
+);
 
 const ChartHeader = styled.div`
   display: flex;
@@ -2538,19 +2648,11 @@ const OV_Row = styled.div`
   margin: ${SP.md};
 `;
 
-// Hero Card (ÖPNV, IV, Network Summary)
-const OV_HeroCard = styled.div<{ $accent?: string; $borderPos?: 'left' | 'right' | 'bottom' }>`
+// V443.18: Hero Card — V442.55: Akzent-Borders ENTFERNT, uniforme Border
+const OV_HeroCard = styled.div`
   width: 293rem;
   background: rgba(0, 0, 0, 0.2);
   border: 1rem solid rgba(255, 255, 255, 0.08);
-  ${({ $accent, $borderPos }) => {
-    if (!$accent || !$borderPos) return '';
-    if ($borderPos === 'left')
-      return `border-left: 2rem solid ${$accent}; border-bottom: 2rem solid ${$accent};`;
-    if ($borderPos === 'right')
-      return `border-right: 2rem solid ${$accent}; border-bottom: 2rem solid ${$accent};`;
-    return `border-bottom: 2rem solid ${$accent};`;
-  }}
   padding: 6rem 10rem;
   margin-right: ${SP.md};
   display: flex;
@@ -2635,17 +2737,11 @@ const OV_SparklineLabels = styled.div`
   margin-left: 40rem;
 `;
 
-// Gauge Panel
-const OV_GaugePanel = styled.div<{ $accent?: string; $borderPos?: 'left' | 'right' }>`
+// V443.18: Gauge Panel — V442.55: Akzent-Borders ENTFERNT, uniforme Border
+const OV_GaugePanel = styled.div`
   width: 446rem;
   background: rgba(0, 0, 0, 0.2);
   border: 1rem solid rgba(255, 255, 255, 0.08);
-  ${({ $accent, $borderPos }) => {
-    if (!$accent || !$borderPos) return '';
-    if ($borderPos === 'left')
-      return `border-left: 2rem solid ${$accent}; border-bottom: 2rem solid ${$accent};`;
-    return `border-right: 2rem solid ${$accent}; border-bottom: 2rem solid ${$accent};`;
-  }}
   padding: 8rem 10rem;
   margin-right: ${SP.md};
   &:last-child { margin-right: 0; }
@@ -2686,12 +2782,7 @@ const OV_GaugeTitleGroup = styled.div`
   align-items: center;
 `;
 
-const OV_GaugeTitleSuffix = styled.span`
-  font-size: 11rem;
-  color: rgba(255, 255, 255, 0.4);
-  margin-left: ${SP.sm};
-  margin-right: ${SP.xs};
-`;
+// V443.18: OV_GaugeTitleSuffix ENTFERNT (km/h-Suffix aus dem Traffic Flow Badge gestrichen)
 
 const OV_GaugeContent = styled.div`
   display: flex;
@@ -2704,11 +2795,11 @@ const OV_GaugeBarWrap = styled.div`
   margin-right: ${SP.lg};
 `;
 
+// V443.18: border-radius ENTFERNT (CS2-konform, eckig)
 const OV_GaugeBarOuter = styled.div`
   position: relative;
   height: 14rem;
   background: rgba(0, 0, 0, 0.35);
-  border-radius: 7rem;
   overflow: hidden;
   border: 1rem solid rgba(255, 255, 255, 0.06);
 `;
@@ -2719,7 +2810,7 @@ const OV_GaugeBarFill = styled.div<{ $pct: number }>`
   top: 0;
   width: ${p => p.$pct}%;
   height: 100%;
-  border-radius: 7rem;
+  // V443.18: border-radius ENTFERNT (CS2-konform)
   background: linear-gradient(90deg, #ef4444 0%, #fbbf24 50%, #4ade80 100%);
 `;
 
@@ -2787,9 +2878,11 @@ const OV_TTEGrid = styled.div`
   flex-direction: row;
 `;
 
-const OV_TTEBadge = styled.div<{ $disabled?: boolean }>`
+// V443.18: TTE-Status Aktiv-Logik — $on bei count>0 = Werder-Grün-Tönung
+const OV_TTEBadge = styled.div<{ $disabled?: boolean; $on?: boolean }>`
   flex: 1;
-  background: rgba(0, 0, 0, 0.25);
+  background: ${p => p.$on ? 'rgba(50, 180, 110, 0.10)' : 'rgba(0, 0, 0, 0.25)'};
+  border: 1rem solid ${p => p.$on ? 'rgba(50, 180, 110, 0.30)' : 'rgba(255, 255, 255, 0.08)'};
   padding: ${SP.sm};
   margin-right: ${SP.sm};
   display: flex;
@@ -3303,7 +3396,67 @@ const VEHICLE_CATEGORIES: VehicleCategory[] = [
   { key: 'serviceVehicles', locKey: 'TRANSIT_ServiceVehicles', color: '#EC4899' },
 ];
 
+// ========================================
+// V443.21: Referenz-stabiler Linien-Merge
+// ========================================
 
+// V443.21: Vollstaendiger Daten-Vergleich zweier Linien-Objekte aus dem transitLines-JSON.
+// GENERISCH ueber Object.keys statt harter Feldliste: das Backend-JSON
+// (UISystem.TransitOperationsBindings.cs, GetTransitLinesByTypeJson) traegt Stand heute
+// 17 Skalar-Felder + 3 flache number-Arrays (history/miniHistory/waitingMiniHistory) —
+// eine hartkodierte Liste wuerde bei jedem kuenftigen Backend-Feld STILL stale werden
+// (Bugklasse "vergessene Felder", vgl. V442.79 CopyDynPhaseRuntimeFrom). Der generische
+// Vergleich deckt neue Felder automatisch mit ab; ein etwaiger kuenftiger Nicht-Array-
+// Objektwert gilt per !== immer als "geaendert" (fail-safe Richtung Re-Render, nie
+// Richtung stale). customLineNumber ist im JSON optional -> Key-Anzahl-Check faengt
+// Erscheinen/Verschwinden des Felds.
+const transitLineEquals = (a: any, b: any): boolean => {
+  const aKeys = Object.keys(a);
+  const bKeys = Object.keys(b);
+  if (aKeys.length !== bKeys.length) return false;
+  for (const key of aKeys) {
+    const av = a[key];
+    const bv = b[key];
+    if (av === bv) continue;
+    if (Array.isArray(av) && Array.isArray(bv)) {
+      if (av.length !== bv.length) return false;
+      for (let i = 0; i < av.length; i++) {
+        if (av[i] !== bv[i]) return false;
+      }
+      continue;
+    }
+    return false;
+  }
+  return true;
+};
+
+// V443.21: Behaelt fuer inhaltlich unveraenderte Linien die ALTE Objekt-Referenz bei —
+// JSON.parse erzeugt alle 3s komplett neue Referenzen, wodurch React.memo auf den
+// Kindern (MiniBarChart/AreaChart/EditableBadge/EditableName) nie greifen konnte.
+// Liefert bei komplett unveraenderter Liste (Inhalt UND Reihenfolge) die prev-Referenz
+// selbst zurueck: React bailt dann fuer DIESEN setState aus, d.h. der Fetch kostet
+// keinen zusaetzlichen Render mehr. (Der 3s-Parent-Render ueber den tick-State bleibt
+// davon unberuehrt — der Gewinn dort ist, dass in ihm die memo-Kinder mit stabilen
+// line-Referenzen aus dem Re-Render aussteigen.)
+// Echte Aenderungen ergeben ein neues Objekt/Array und kommen sofort durch.
+// Match per id (Entity.Index), nicht per Index: robust gegen Reihenfolge-Aenderungen
+// der Backend-Liste; recycelte Entity-Indizes faengt der Daten-Vergleich mit ab.
+const mergeTransitLines = (prev: any[], next: any[]): any[] => {
+  const prevById = new Map<number, any>();
+  for (const p of prev) prevById.set(p.id, p);
+  const merged = next.map((line: any) => {
+    const old = prevById.get(line.id);
+    return (old !== undefined && transitLineEquals(old, line)) ? old : line;
+  });
+  if (merged.length === prev.length) {
+    let identical = true;
+    for (let i = 0; i < merged.length; i++) {
+      if (merged[i] !== prev[i]) { identical = false; break; }
+    }
+    if (identical) return prev;
+  }
+  return merged;
+};
 
 // ========================================
 // Bindings (stable refs outside component)
@@ -3493,14 +3646,24 @@ interface TransitOperationsPanelProps {
   expandedLines?: Set<number>;
   // Akzeptiert Functional Update für Race-Condition-Safety
   onExpandedLinesChange?: React.Dispatch<React.SetStateAction<Set<number>>>;
+  // V443.31: Reiter-Anforderung per Hotkey — neues Objekt je Anforderung (seq), damit derselbe Reiter auch
+  // zweimal hintereinander angefordert werden kann. Wirkt beim Mount (Initialwert) UND bei offenem Panel (Effekt).
+  tabRequest?: { tab: TransitTab; seq: number } | null;
 }
 
-export default function TransitOperationsPanel({ onClose, onOpenDepotZones, expandedLines: controlledExpandedLines, onExpandedLinesChange }: TransitOperationsPanelProps) {
+export default function TransitOperationsPanel({ onClose, onOpenDepotZones, expandedLines: controlledExpandedLines, onExpandedLinesChange, tabRequest }: TransitOperationsPanelProps) {
   const locale = useContext(LocaleContext);
 
-  const [activeTab, setActiveTab] = useState<'overview' | 'transit' | 'individual' | 'intersections'>('overview');
+  // V443.31: Initialwert aus der Hotkey-Anforderung — kein Ein-Frame-Flackern von "Übersicht" beim Mount
+  const [activeTab, setActiveTab] = useState<TransitTab>(tabRequest?.tab ?? 'overview');
+  useEffect(() => {
+    if (tabRequest) setActiveTab(tabRequest.tab);
+  }, [tabRequest]);
   const [activeTransitType, setActiveTransitType] = useState(0);
   const [transitLines, setTransitLines] = useState<any[]>([]);
+  // V443.19 (P4): Paginierung nach IO-Muster (B4-1) — DOM-Nodes drastisch reduziert
+  const LINES_PAGE_SIZE = 20;
+  const [visibleLineCount, setVisibleLineCount] = useState(LINES_PAGE_SIZE);
   // V418.59: Multi-Expand — Support both controlled and uncontrolled modes
   const [localExpandedLines, setLocalExpandedLines] = useState<Set<number>>(new Set());
   const expandedLines = controlledExpandedLines !== undefined ? controlledExpandedLines : localExpandedLines;
@@ -3598,16 +3761,18 @@ export default function TransitOperationsPanel({ onClose, onOpenDepotZones, expa
   }, [vehicleStatsJson]);
 
   // Callbacks
-  const handleTabChange = useCallback((tab: 'overview' | 'transit' | 'individual' | 'intersections') => {
+  const handleTabChange = useCallback((tab: TransitTab) => {
     setActiveTab(tab);
   }, []);
 
   // V418.71: KEIN eigener Fetch mehr — verhindert doppelte Requests!
-  // Der Polling-Effect (Zeile 3073) hat activeTransitType als Dependency
-  // und feuert automatisch wenn sich activeTransitType ändert.
+  // Der Polling-Effect ("Fetch transit lines" weiter unten) hat activeTransitType als
+  // Dependency und feuert automatisch wenn sich activeTransitType ändert.
   // Er hat bereits perfekte Race Condition Protection mit requestIdRef.
+  // (V443.21: tote Zeilenangabe "Zeile 3073" durch stabile Referenz ersetzt)
   const handleTransitTypeChange = useCallback((typeId: number) => {
     setActiveTransitType(typeId);
+    setVisibleLineCount(LINES_PAGE_SIZE); // V443.34: Reset bei Typ-Wechsel (N7)
     // Polling-Effect wird automatisch getriggert (activeTransitType Dependency)
   }, []);
 
@@ -3835,26 +4000,33 @@ export default function TransitOperationsPanel({ onClose, onOpenDepotZones, expa
         try {
           const newLines = JSON.parse(result || '[]');
           // V413.36 + V418.61: Preserve pending toggle AND edit values
+          // V443.21: Overlay-Mapping inhaltlich UNVERAENDERT — nur vom setState
+          // entkoppelt, damit beide Zweige durch den Referenz-Merge unten laufen.
           const hasTogglePending = pendingToggleRef.current.size > 0;
           const hasEditPending = pendingEditsRef.current.size > 0;
-          if (hasTogglePending || hasEditPending) {
-            setTransitLines(newLines.map((line: any) => {
-              let updated = line;
-              // Preserve pending toggle
-              if (pendingToggleRef.current.has(line.id)) {
-                updated = { ...updated, depotZoneEnabled: pendingToggleRef.current.get(line.id) };
-              }
-              // Preserve pending edits (name/number)
-              const pendingEdit = pendingEditsRef.current.get(line.id);
-              if (pendingEdit) {
-                if (pendingEdit.name !== undefined) updated = { ...updated, name: pendingEdit.name };
-                if (pendingEdit.customLineNumber !== undefined) updated = { ...updated, customLineNumber: pendingEdit.customLineNumber };
-              }
-              return updated;
-            }));
-          } else {
-            setTransitLines(newLines);
-          }
+          const processedLines = (hasTogglePending || hasEditPending)
+            ? newLines.map((line: any) => {
+                let updated = line;
+                // Preserve pending toggle
+                if (pendingToggleRef.current.has(line.id)) {
+                  updated = { ...updated, depotZoneEnabled: pendingToggleRef.current.get(line.id) };
+                }
+                // Preserve pending edits (name/number)
+                const pendingEdit = pendingEditsRef.current.get(line.id);
+                if (pendingEdit) {
+                  if (pendingEdit.name !== undefined) updated = { ...updated, name: pendingEdit.name };
+                  if (pendingEdit.customLineNumber !== undefined) updated = { ...updated, customLineNumber: pendingEdit.customLineNumber };
+                }
+                return updated;
+              })
+            : newLines;
+          // V443.21: Referenz-stabiler Merge (s. mergeTransitLines oben) — unveraenderte
+          // Linien behalten ihre alte Referenz (React.memo-Kinder bailen aus), komplett
+          // unveraenderte Listen geben prev zurueck (kein zusaetzlicher Render durch den
+          // Fetch; der 3s-tick-Render des Parents bleibt, s. Helfer-Kommentar). Echte
+          // Aenderungen kommen unveraendert sofort durch — der Daten-Vergleich laeuft
+          // NACH dem Pending-Overlay, verschluckt also auch keine optimistischen Werte.
+          setTransitLines((prev: any[]) => mergeTransitLines(prev, processedLines));
         }
         catch { setTransitLines([]); }
       })
@@ -3961,18 +4133,18 @@ export default function TransitOperationsPanel({ onClose, onOpenDepotZones, expa
 
             {/* Row 1: Hero Cards */}
           <OV_Row>
-            {/* ÖPNV Fahrgäste */}
-            <OV_HeroCard $accent="#64b4ff" $borderPos="left">
+            {/* ÖPNV Fahrgäste — V443.18: Kornblumen-Hauch-Tönung */}
+            <OV_HeroCard style={{ background: 'rgba(100,152,220,0.06)', borderColor: 'rgba(100,152,220,0.18)' }}>
               <OV_HeroHeader>
                 <div>
                   <OV_HeroTitle>{t('TRANSIT_Passengers')}</OV_HeroTitle>
                   <OV_HeroValueRow>
-                    <OV_HeroValue $color="#64b4ff">
+                    <OV_HeroValue $color="rgba(100,152,220,1)">
                       {formatNumber(transitData.totalPassengers || 0)}
                     </OV_HeroValue>
                   </OV_HeroValueRow>
                 </div>
-                <OV_BusIcon24 color="#64b4ff" />
+                <OV_BusIcon24 color="rgba(100,152,220,1)" />
               </OV_HeroHeader>
               <OV_SparklineSection>
                 <OV_SparklineRow>
@@ -3983,7 +4155,7 @@ export default function TransitOperationsPanel({ onClose, onOpenDepotZones, expa
                   <OV_SparklineWrap>
                     <OV_Sparkline
                        data={transitData.passengerHistory || []}
-                       color="#64b4ff"
+                       color="rgba(100,152,220,1)"
                        gradientId="ov_transit_spark"
                        maxValue={Math.max(...(transitData.passengerHistory || [0]), 1)}
                     />
@@ -4000,29 +4172,29 @@ export default function TransitOperationsPanel({ onClose, onOpenDepotZones, expa
             </OV_HeroCard>
 
             {/* ÖPNV Netzwerk Summary */}
-            <OV_HeroCard $accent="rgba(255,255,255,0.15)" $borderPos="bottom">
+            <OV_HeroCard>
               <OV_HeroTitle style={{ textAlign: 'center' }}>{t('TRANSIT_Network')}</OV_HeroTitle>
               <OV_TransportTileRow>
                 <OV_TransportTile>
-                  <OV_MiniBusIcon color="#64b4ff" />
+                  <OV_MiniBusIcon />
                   <OV_TransportCount $digits={String(transitData.busLines || 0).length}>
                     {transitData.busLines || 0}
                   </OV_TransportCount>
                 </OV_TransportTile>
                 <OV_TransportTile>
-                  <OV_MiniTramIcon color="#64b4ff" />
+                  <OV_MiniTramIcon />
                   <OV_TransportCount $digits={String(transitData.tramLines || 0).length}>
                     {transitData.tramLines || 0}
                   </OV_TransportCount>
                 </OV_TransportTile>
                 <OV_TransportTile>
-                  <OV_MiniMetroIcon color="#64b4ff" />
+                  <OV_MiniMetroIcon />
                   <OV_TransportCount $digits={String(transitData.subwayLines || 0).length}>
                     {transitData.subwayLines || 0}
                   </OV_TransportCount>
                 </OV_TransportTile>
                 <OV_TransportTile>
-                  <OV_MiniTrainIcon color="#64b4ff" />
+                  <OV_MiniTrainIcon />
                   <OV_TransportCount $digits={String(transitData.trainLines || 0).length}>
                     {transitData.trainLines || 0}
                   </OV_TransportCount>
@@ -4048,14 +4220,14 @@ export default function TransitOperationsPanel({ onClose, onOpenDepotZones, expa
               </OV_StatTileRow>
             </OV_HeroCard>
 
-            {/* Individualverkehr */}
-            <OV_HeroCard $accent="#a78bfa" $borderPos="right">
+            {/* Individualverkehr — V443.18: Kupfer-Hauch-Tönung */}
+            <OV_HeroCard style={{ background: 'rgba(205,158,88,0.06)', borderColor: 'rgba(205,158,88,0.18)' }}>
               <OV_HeroHeader>
-                <OV_CarIcon24 color="#a78bfa" />
+                <OV_CarIcon24 color="rgba(205,158,88,1)" />
                 <div style={{ textAlign: 'right' }}>
                   <OV_HeroTitle>{t('TRANSIT_IndividualTraffic')}</OV_HeroTitle>
                   <OV_HeroValueRow style={{ justifyContent: 'flex-end' }}>
-                    <OV_HeroValue $color="#a78bfa">
+                    <OV_HeroValue $color="rgba(205,158,88,1)">
                       {formatNumber(vehicleStats.totalActive || 0)}
                     </OV_HeroValue>
                     {Math.abs(vehicleStats.totalTrend || 0) > 0.5 && (
@@ -4075,7 +4247,7 @@ export default function TransitOperationsPanel({ onClose, onOpenDepotZones, expa
                   <OV_SparklineWrap>
                     <OV_Sparkline
                        data={vehicleStats.history || []}
-                       color="#a78bfa"
+                       color="rgba(205,158,88,1)"
                        gradientId="ov_iv_spark"
                        maxValue={Math.max(...(vehicleStats.history || [0]), 1)}
                     />
@@ -4094,35 +4266,50 @@ export default function TransitOperationsPanel({ onClose, onOpenDepotZones, expa
 
             {/* Row 2: Gauges */}
           <OV_Row>
-            {/* Verkehrsfluss — DUMMY */}
-            <OV_GaugePanel $accent="#f59e0b" $borderPos="left">
-              <OV_GaugeHeader>
-                <OV_GaugeTitleGroup>
-                  <OV_GaugeTitle>{t('TRANSIT_TrafficFlow')}</OV_GaugeTitle>
-                  <OV_GaugeTitleSuffix>(-- km/h)</OV_GaugeTitleSuffix>
-                  <OV_AvgIcon />
-                </OV_GaugeTitleGroup>
-                <OV_TrafficLightIcon color="#fbbf24" />
-              </OV_GaugeHeader>
-              <OV_GaugeContent>
-                <OV_GaugeBarWrap>
-                  <OV_GaugeBarOuter>
-                    <OV_GaugeBarFill $pct={0} />
-                  </OV_GaugeBarOuter>
-                  <OV_GaugeBarLabels>
-                    <OV_GaugeBarLabel $color="#ef4444">{t('TRANSIT_Congestion')}</OV_GaugeBarLabel>
-                    <OV_GaugeBarLabel $color="#4ade80">{t('TRANSIT_Free')}</OV_GaugeBarLabel>
-                  </OV_GaugeBarLabels>
-                </OV_GaugeBarWrap>
-                <OV_GaugeValueWrap>
-                  <OV_GaugeValue $color="rgba(255,255,255,0.35)">--</OV_GaugeValue>
-                  <OV_GaugeValueLabel>%</OV_GaugeValueLabel>
-                </OV_GaugeValueWrap>
-              </OV_GaugeContent>
-            </OV_GaugePanel>
+            {/* V443.18: Verkehrsfluss — LIVE mit Prefab-basierten Schwellen */}
+            {(() => {
+              const flow = vehicleStats.trafficFlow ?? -1;
+              const noData = flow < 0;
+              // V443.18: Vanilla-kalibrierte Farbschwellen aus InfoviewNetStatusData.m_Range
+              // Formel: t = saturate((flow/100 - min) / (max - min)); t >= 2/3 = gruen, >= 1/3 = amber
+              const rMin = vehicleStats.trafficFlowRangeMin ?? 0;
+              const rMax = vehicleStats.trafficFlowRangeMax ?? 1;
+              const range = Math.max(rMax - rMin, 0.001);
+              const flowT = noData ? 0 : Math.max(0, Math.min(1, (flow / 100 - rMin) / range));
+              const flowColor = noData ? 'rgba(255,255,255,0.25)' :
+                flowT >= 0.667 ? '#4ade80' : flowT >= 0.333 ? '#fbbf24' : '#ef4444';
+              return (
+              <OV_GaugePanel>
+                <OV_GaugeHeader>
+                  <OV_GaugeTitleGroup>
+                    <OV_GaugeTitle>{t('TRANSIT_TrafficFlow')}</OV_GaugeTitle>
+                    <OV_AvgIcon />
+                  </OV_GaugeTitleGroup>
+                  <OV_TrafficLightIcon color={flowColor} />
+                </OV_GaugeHeader>
+                <OV_GaugeContent>
+                  <OV_GaugeBarWrap>
+                    <OV_GaugeBarOuter>
+                      <OV_GaugeBarFill $pct={noData ? 0 : flow} />
+                    </OV_GaugeBarOuter>
+                    <OV_GaugeBarLabels>
+                      <OV_GaugeBarLabel $color="#ef4444">{t('TRANSIT_Congestion')}</OV_GaugeBarLabel>
+                      <OV_GaugeBarLabel $color="#4ade80">{t('TRANSIT_Free')}</OV_GaugeBarLabel>
+                    </OV_GaugeBarLabels>
+                  </OV_GaugeBarWrap>
+                  <OV_GaugeValueWrap>
+                    <OV_GaugeValue $color={noData ? 'rgba(255,255,255,0.35)' : flowColor}>
+                      {noData ? '--' : flow}
+                    </OV_GaugeValue>
+                    <OV_GaugeValueLabel>%</OV_GaugeValueLabel>
+                  </OV_GaugeValueWrap>
+                </OV_GaugeContent>
+              </OV_GaugePanel>
+              );
+            })()}
 
             {/* Straßenzustand */}
-            <OV_GaugePanel $accent="#f59e0b" $borderPos="right">
+            <OV_GaugePanel>
               <OV_GaugeHeader>
                 <OV_RoadIcon color="#8b9099" />
                 <OV_GaugeTitle>{t('TRANSIT_RoadCondition')}</OV_GaugeTitle>
@@ -4159,8 +4346,8 @@ export default function TransitOperationsPanel({ onClose, onOpenDepotZones, expa
                 <OV_TTETitle>TTE Status</OV_TTETitle>
               </OV_TTEHeader>
               <OV_TTEGrid>
-                {/* Intersections — V422.18: Live Count */}
-                <OV_TTEBadge>
+                {/* V443.18: Intersections — $on bei count>0 = Werder-Grün */}
+                <OV_TTEBadge $on={(transitData.tteIntersections ?? 0) > 0}>
                   <OV_TTEBadgeIcon>
                     <OV_IntersectionIcon color="#a78bfa" />
                   </OV_TTEBadgeIcon>
@@ -4168,8 +4355,8 @@ export default function TransitOperationsPanel({ onClose, onOpenDepotZones, expa
                   <OV_TTEBadgeLabel>{t('TRANSIT_OV_Intersections', 'Kreuzungen')}</OV_TTEBadgeLabel>
                 </OV_TTEBadge>
 
-                {/* Green Wave — V422.18: Live Count */}
-                <OV_TTEBadge>
+                {/* V443.18: Green Wave — $on bei count>0 */}
+                <OV_TTEBadge $on={(transitData.greenWaveGroups ?? 0) > 0}>
                   <OV_TTEBadgeIcon>
                     <OV_GreenWaveIcon color="#4ade80" />
                   </OV_TTEBadgeIcon>
@@ -4177,8 +4364,8 @@ export default function TransitOperationsPanel({ onClose, onOpenDepotZones, expa
                   <OV_TTEBadgeLabel>{t('TRANSIT_OV_GreenWave', 'Grüne Welle')}</OV_TTEBadgeLabel>
                 </OV_TTEBadge>
 
-                {/* Depot Zones — V422.18: Live Count */}
-                <OV_TTEBadge>
+                {/* V443.18: Depot Zones — $on bei count>0 */}
+                <OV_TTEBadge $on={(transitData.depotZones ?? 0) > 0}>
                   <OV_TTEBadgeIcon>
                     <OV_DepotZoneIcon color="#fbbf24" />
                   </OV_TTEBadgeIcon>
@@ -4223,7 +4410,7 @@ export default function TransitOperationsPanel({ onClose, onOpenDepotZones, expa
                   $active={activeTransitType === type.id}
                   $isLast={index === TRANSIT_TYPE_KEYS.length - 1}
                   onClick={() => handleTransitTypeChange(type.id)}>
-                  <SubTabIcon>{getTransitIcon(type.id)}</SubTabIcon>
+                  <SubTabIcon>{getTransitIcon(type.id, 24)}</SubTabIcon>
                   <SubTabDivider $active={activeTransitType === type.id} />
                   <SubTabText $length={t(type.locKey).length}>{t(type.locKey)}</SubTabText>
                 </SubTab>
@@ -4272,8 +4459,8 @@ export default function TransitOperationsPanel({ onClose, onOpenDepotZones, expa
               {transitLines.length === 0 ? (
                 <EmptyState>{t('TRANSIT_NoLines')}</EmptyState>
               ) : (
-                // V418.62: Use memoized sorted lines
-                sortedTransitLines.map((line: any) => {
+                // V443.19 (P4): .slice(0, visibleLineCount) — IO-Paginierungs-Muster
+                sortedTransitLines.slice(0, visibleLineCount).map((line: any) => {
                   const displayNumber = line.customLineNumber || '—';
                   const displayName = line.name || `${t('TRANSIT_LineDefault')} ${line.lineNumber || line.id}`;
                   return (
@@ -4470,6 +4657,12 @@ export default function TransitOperationsPanel({ onClose, onOpenDepotZones, expa
                   );
                 })
               )}
+              {/* V443.19 (P4): "Mehr laden" nach IO-Muster (LoadMoreRow mit Hover) */}
+              {sortedTransitLines.length > visibleLineCount && (
+                <LoadMoreRow onClick={() => setVisibleLineCount(c => Math.min(c + LINES_PAGE_SIZE, sortedTransitLines.length))}>
+                  {t('IO_ShowMore', 'Show more')} ({sortedTransitLines.length - visibleLineCount})
+                </LoadMoreRow>
+              )}
               </LineList>
             </LineListWrapper>
         </div>
@@ -4482,7 +4675,7 @@ export default function TransitOperationsPanel({ onClose, onOpenDepotZones, expa
             {/* V418.29: Hero Cards Row — jetzt oben */}
             <IV_HeroRow>
               {/* ===== PKW + Fahrraeder (breit, mit Bar) ===== */}
-              <IV_HeroCardWide $accent={IV_COLORS.pkw}>
+              <IV_HeroCardWide>
                 {/* V418.93: Header mit Flexbox space-between fuer PKW links, Fahrraeder rechts */}
                 <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: '2rem' }}>
                   <div style={{ display: 'flex', alignItems: 'center' }}>
@@ -4533,7 +4726,7 @@ export default function TransitOperationsPanel({ onClose, onOpenDepotZones, expa
               </IV_HeroCardWide>
 
               {/* ===== LKW (breit, mit Bar) ===== */}
-              <IV_HeroCardWide $accent={IV_COLORS.lkw}>
+              <IV_HeroCardWide>
                 <IV_HeroHeader>
                   <IV_HeroIcon style={{ display: 'flex' }}><IvTruckIcon color={IV_COLORS.lkw} /></IV_HeroIcon>
                   <IV_HeroLabel style={{ fontSize: getHeroLabelFontSize(t('TRANSIT_Trucks')) }}>{t('TRANSIT_Trucks')}</IV_HeroLabel>
@@ -4577,7 +4770,7 @@ export default function TransitOperationsPanel({ onClose, onOpenDepotZones, expa
 
               {/* ===== Service + Taxis (gestapelt) ===== */}
               <IV_StackedColumn>
-                <IV_HeroCardHalf $accent={IV_COLORS.service} $accentTop={IV_COLORS.service}>
+                <IV_HeroCardHalf>
                   <IV_HeroHeaderCompact>
                     <IV_HeroIcon style={{ display: 'flex' }}><IvServiceIcon color={IV_COLORS.service} /></IV_HeroIcon>
                     <IV_HeroLabel style={{ fontSize: getHeroLabelFontSize(t('TRANSIT_Service')) }}>{t('TRANSIT_Service')}</IV_HeroLabel>
@@ -4585,7 +4778,7 @@ export default function TransitOperationsPanel({ onClose, onOpenDepotZones, expa
                   <IV_HeroValueCompact>{formatNumber(vehicleStats.serviceVehicles || 0)}</IV_HeroValueCompact>
                 </IV_HeroCardHalf>
 
-                <IV_HeroCardHalf $accent={IV_COLORS.taxi} $accentBottom={IV_COLORS.taxi}>
+                <IV_HeroCardHalf>
                   <IV_HeroHeaderCompact>
                     <IV_HeroIcon style={{ display: 'flex' }}><IvTaxiIcon color={IV_COLORS.taxi} /></IV_HeroIcon>
                     <IV_HeroLabel style={{ fontSize: getHeroLabelFontSize(t('TRANSIT_Taxis')) }}>{t('TRANSIT_Taxis')}</IV_HeroLabel>
@@ -4596,7 +4789,7 @@ export default function TransitOperationsPanel({ onClose, onOpenDepotZones, expa
 
               {/* ===== Passagiere + Cargo (gestapelt) ===== */}
               <IV_StackedColumn>
-                <IV_HeroCardHalf $accentTop={IV_COLORS.passengers} $accentRight={IV_COLORS.passengers}>
+                <IV_HeroCardHalf>
                   <IV_HeroHeaderCompact>
                     <div style={{ display: 'flex', alignItems: 'center' }}>
                       <IV_HeroIcon style={{ display: 'flex' }}><IvPassengersIcon color={IV_COLORS.passengers} /></IV_HeroIcon>
@@ -4606,7 +4799,7 @@ export default function TransitOperationsPanel({ onClose, onOpenDepotZones, expa
                   <IV_HeroValueCompact>{formatNumber(vehicleStats.passengersEnRoute || 0)}</IV_HeroValueCompact>
                 </IV_HeroCardHalf>
 
-                <IV_HeroCardHalf $accentBottom={IV_COLORS.cargo} $accentRight={IV_COLORS.cargo}>
+                <IV_HeroCardHalf>
                   <IV_HeroHeaderCompact>
                     <div style={{ display: 'flex', alignItems: 'center' }}>
                       <IV_HeroIcon style={{ display: 'flex' }}><IvCargoIcon color={IV_COLORS.cargo} /></IV_HeroIcon>

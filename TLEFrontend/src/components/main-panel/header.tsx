@@ -35,7 +35,7 @@ const Container = styled.div`
   padding: 12rem 16rem;
   border-bottom: 1rem solid ${BORDER};
   background: ${BG_DARK};
-  backdrop-filter: var(--panelBlur);
+  backdrop-filter: var(--ttePanelBlur);
 `;
 
 const HeaderLeft = styled.div`

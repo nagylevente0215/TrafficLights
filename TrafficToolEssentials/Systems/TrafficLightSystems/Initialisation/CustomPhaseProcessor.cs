@@ -12,7 +12,7 @@ public struct CustomPhaseProcessor
 {
     public static void ProcessLanes(ref InitializeTrafficLightsJob job, int unfilteredChunkIndex, Entity nodeEntity, DynamicBuffer<ConnectedEdge> connectedEdges, DynamicBuffer<SubLane> subLanes, out int groupCount, ref TrafficLights trafficLights, ref CustomTrafficLights customTrafficLights, DynamicBuffer<EdgeGroupMask> edgeGroupMasks, DynamicBuffer<SubLaneGroupMask> subLaneGroupMasks, DynamicBuffer<CustomPhaseData> customPhaseDatas)
     {
-        NativeHashMap<Entity, NodeUtils.LaneConnection> laneConnectionMap = NodeUtils.GetLaneConnectionMap(Allocator.Temp, subLanes, connectedEdges, job.m_ExtraTypeHandle.m_SubLane, job.m_ExtraTypeHandle.m_Lane);
+        NativeHashMap<Entity, NodeUtils.LaneConnection> laneConnectionMap = NodeUtils.GetLaneConnectionMap(Allocator.Temp, subLanes, connectedEdges, job.m_ExtraTypeHandle.m_SubLane, job.m_ExtraTypeHandle.m_Lane, job.m_PedestrianLaneData); // V443.24: Ped-Lookup fuer Middle-Anker-Stufe (2-Arm-Crosswalks), Logik hier unveraendert
         groupCount = customPhaseDatas.Length;
 
         for (int i = 0; i < subLanes.Length; i++)
@@ -118,27 +118,17 @@ public struct CustomPhaseProcessor
                 // CS2 markiert entfernte Crosswalks als Crosswalk+Unsafe (Lane bleibt bestehen).
                 // Tram-Crosswalks sind ebenfalls Crosswalk+Unsafe, haben aber Track-Overlap.
                 // Unterscheidung über Overlap: Track-Overlap → Tram → Signal zuweisen.
-                //                              Kein Track-Overlap → entfernt → m_GroupMask bleibt ushort.MaxValue (Zeile 54).
+                //                              Kein Track-Overlap → entfernt → m_GroupMask bleibt ushort.MaxValue (Initialwert oben).
+                // V443.28: Die Unterscheidung laeuft ueber die gemeinsame Formel-Quelle
+                // NodeUtils.IsConfigurableCrosswalk (bit-identisch zur frueheren Inline-Overlap-Schleife:
+                // !Unsafe || (Overlap-Buffer enthaelt eine TrackLane)) — dieselbe Quelle wie Panel-Icon
+                // (NodeUtils.GetEdgeInfoList) und Prioritaet (CustomStateMachine GC-1), damit die drei
+                // Burst-Gates nie wieder auseinanderlaufen koennen (E3-Klasse).
                 if ((pedestrianLane.m_Flags & PedestrianLaneFlags.Crosswalk) != 0)
                 {
-                    bool assignPedSignal = true;
-
-                    if ((pedestrianLane.m_Flags & PedestrianLaneFlags.Unsafe) != 0)
-                    {
-                        // Crosswalk+Unsafe: Prüfe ob Tram-Crosswalk (Track-Overlap) oder entfernter Crosswalk
-                        assignPedSignal = false;
-                        if (job.m_Overlaps.HasBuffer(subLane))
-                        {
-                            foreach (var overlap in job.m_Overlaps[subLane])
-                            {
-                                if (job.m_ExtraTypeHandle.m_TrackLane.HasComponent(overlap.m_Other))
-                                {
-                                    assignPedSignal = true; // Tram-Crosswalk → Signal zuweisen (V422.13)
-                                    break;
-                                }
-                            }
-                        }
-                    }
+                    // Crosswalk+Unsafe: Tram-Crosswalk (Track-Overlap) → Signal zuweisen (V422.13);
+                    // entfernter Crosswalk (kein Track-Overlap) → kein Signal, Maske bleibt MaxValue.
+                    bool assignPedSignal = NodeUtils.IsConfigurableCrosswalk(pedestrianLane, subLane, job.m_Overlaps, job.m_ExtraTypeHandle.m_TrackLane);
 
                     if (assignPedSignal)
                     {

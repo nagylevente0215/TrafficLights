@@ -234,7 +234,7 @@ public partial class SyncGroupSystem : GameSystemBase
         base.OnCreate();
         // V420.93: Lookup-Initialisierung
         m_CustomTrafficLightsLookup = GetComponentLookup<CustomTrafficLights>(false); // RW
-        m_TrafficLightsLookup = GetComponentLookup<Game.Net.TrafficLights>(false);     // V426.82: nur noch Lesepfade (Direct-Phase-Copy entfernt); RW belassen für minimalen Diff
+        m_TrafficLightsLookup = GetComponentLookup<Game.Net.TrafficLights>(true);      // V443.14: ReadOnly — seit V426.82 nur noch Lesepfade (Direct-Phase-Copy entfernt)
         m_SyncGroupManagerLookup = GetComponentLookup<SyncGroupManager>(false);        // RW
         m_CustomPhaseDataLookup = GetBufferLookup<CustomPhaseData>(true);              // RO
         m_SyncGroupLookup = GetBufferLookup<SyncGroup>(false);                         // V422.31: RW — Buffer wird an 5 Stellen beschrieben (Timer, GoTimestamp, Rename, Settings)
@@ -546,7 +546,7 @@ public partial class SyncGroupSystem : GameSystemBase
         // zwischen verschiedenen SystemGroups nicht korrekt aufgelöst wird.
         // GetComponentLookup erzwingt einen frischen Lookup der garantiert aktuelle Chunk-Daten liest.
         m_CustomTrafficLightsLookup = GetComponentLookup<CustomTrafficLights>(false);
-        m_TrafficLightsLookup = GetComponentLookup<Game.Net.TrafficLights>(false);
+        m_TrafficLightsLookup = GetComponentLookup<Game.Net.TrafficLights>(true); // V443.14: ReadOnly
         m_SyncGroupManagerLookup = GetComponentLookup<SyncGroupManager>(false);
         m_CustomPhaseDataLookup = GetBufferLookup<CustomPhaseData>(true);
         m_SyncGroupLookup = GetBufferLookup<SyncGroup>(false); // V422.31: RW
@@ -1218,12 +1218,11 @@ public partial class SyncGroupSystem : GameSystemBase
                 }
             }
             
-            // Get sync phase index (the phase we want to synchronize - usually Phase 1)
-            // V426.83 (Audit A-3): Clamp jetzt zentral in GetEffectiveSyncPhase — identische
-            // Semantik wie der bisherige V119-Clamp (ungültiger Index → Phase 1), aber als
-            // Single Source of Truth für Hauptschleife UND alle Helper. Vorher lasen 8 Helper
-            // m_SyncPhaseIndex UNgeklemmt → phaseBeforeSync divergierte zwischen Hauptschleife
-            // und AllNonRefReady/Ready-Checks → Deadlock nach Phasen-Löschung.
+            // Get sync phase index (the phase we want to synchronize — always Phase 1)
+            // V443.13: GetEffectiveSyncPhase gibt hardcoded 1 zurueck (m_SyncPhaseIndex war
+            // die Ursache des GW-Deadlocks — verfolgte Phasen-INHALT statt POSITION; nach
+            // Swap/Delete zeigte er auf die falsche Phase, andere Kreuzungen warteten ewig).
+            // Der alte V426.83-Clamp ist damit obsolet, die Funktion bleibt als Single Source.
             
             // Calculate own cycle duration
             uint ownCycleDuration = 0;
@@ -2535,8 +2534,6 @@ public partial class SyncGroupSystem : GameSystemBase
     }
 
     /// <summary>
-    /// Gets the maximum cycle duration among all intersections in a group.
-    /// <summary>
     /// V420.94: Pre-compute group states to avoid O(n²) iterations.
     /// Called once at the start of ApplySyncToIntersections() - results valid for entire frame.
     ///
@@ -2735,6 +2732,8 @@ public partial class SyncGroupSystem : GameSystemBase
         }
     }
 
+    /// <summary>
+    /// Gets the maximum cycle duration among all intersections in a group.
     /// This is used as the sync period - all intersections sync to this.
     /// </summary>
     private uint GetMaxCycleDurationInGroup(DynamicBuffer<SyncGroup> groups, uint groupId, NativeArray<Entity> allEntities)
@@ -2924,23 +2923,20 @@ public partial class SyncGroupSystem : GameSystemBase
     }
 
     /// <summary>
-    /// V426.83 (Audit A-3): Zentrale, geklemmte Ableitung der Sync-Phase (1-basiert).
-    /// Semantik identisch zum V119-Clamp der Hauptschleife: ungültiger Index → Phase 1.
-    /// Vorher lasen 8 Helper m_SyncPhaseIndex UNgeklemmt — nach einer Phasen-Löschung
-    /// (Index >= phaseCount) rechnete die Hauptschleife mit syncPhase=1, die Helper aber
-    /// mit syncPhase=phaseCount+1 → phaseBeforeSync divergierte → AllNonRefReady wurde
-    /// nie true → Gruppen-Deadlock. ALLE Leser von m_SyncPhaseIndex müssen diesen Helper
-    /// verwenden. Bewusst NICHT Min(idx, phaseCount-1): Das würde auf die LETZTE Phase
-    /// klemmen und erneut von der Hauptschleife abweichen.
-    /// Hinweis: Bei phaseCount == 0 liefert der Helper 1 — Aufrufer müssen leere Buffer
-    /// selbst abfangen (tun sie: Hauptschleife skippt &lt;2 Phasen, Helper prüfen HasBuffer).
+    /// V426.83 (Audit A-3): Zentrale Ableitung der Sync-Phase (1-basiert).
+    /// V443.13 HOTFIX (Zessons-Deadlock): IMMER Phase 1 zurueckgeben — m_SyncPhaseIndex
+    /// hat keinen legitimen Use-Case ausser 0 (es gibt keine UI zum Aendern, und die
+    /// V426.83-Swap/Delete-Remaps erzeugten den Deadlock: eine Kreuzung mit SyncPhase=P2
+    /// wartet in P1, die anderen warten in P(n) auf ihre P1 → ewige Vermeidung).
+    /// Die Remaps sind entfernt (V443.13), bestehende non-zero-Werte werden in Deserialize
+    /// geheilt. Dieser Hardcode ist das LETZTE Sicherheitsnetz — selbst wenn ein alter
+    /// Save oder ein unbekannter Pfad den Wert korrumpiert, synct die GW korrekt.
     /// </summary>
     private static byte GetEffectiveSyncPhase(in CustomTrafficLights ctl, int phaseCount)
     {
-        byte idx = ctl.m_SyncPhaseIndex;
-        if (idx >= phaseCount)
-            idx = 0;
-        return (byte)(idx + 1);
+        // V443.13: ALWAYS P1 — the sync phase is positional, not content-bound.
+        // phaseCount parameter kept for signature compatibility (callers pass it).
+        return 1;
     }
     
     /// <summary>
@@ -4280,7 +4276,7 @@ public partial class SyncGroupSystem : GameSystemBase
                     Index = index++,
                     CycleOffset = ctl.m_CycleOffsetSeconds,
                     OffsetRealSeconds = GreenWaveTimeConstants.FramesToRealSeconds(ctl.m_CycleOffsetSeconds),
-                    SyncPhaseIndex = ctl.m_SyncPhaseIndex,
+                    SyncPhaseIndex = 0, // V443.13: ALWAYS P1 (display consistent with GetEffectiveSyncPhase)
                     UseSyncedCycle = ctl.m_UseSyncedCycle,
                     TotalCycleDuration = totalCycle,
                     PhaseCount = phaseCount,

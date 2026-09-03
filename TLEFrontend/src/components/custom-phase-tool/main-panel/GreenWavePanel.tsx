@@ -61,19 +61,18 @@ const OffsetSliderTrack = styled.div`
   cursor: pointer;
 `;
 
-const OffsetSliderFill = styled.div<{ $percent: number }>`
+// V443.34 (M2): $percent aus styled-props entfernt (CSS-Leak-Bugklasse V443.19 P1/P2).
+const OffsetSliderFill = styled.div`
   position: absolute;
   top: 0;
   left: 0;
   height: 100%;
-  width: ${p => p.$percent}%;
   background: ${WERDER_GREEN};
 `;
 
-const OffsetSliderThumb = styled.div<{ $percent: number }>`
+const OffsetSliderThumb = styled.div`
   position: absolute;
   top: -5rem;
-  left: ${p => p.$percent}%;
   width: 16rem;
   height: 16rem;
   margin-left: -8rem;
@@ -363,8 +362,8 @@ const S: Record<string, CSSProperties> = {
   panel: {
     width: '420rem',
     maxHeight: '85vh',
-    backgroundColor: 'var(--panelColorNormal)',
-    backdropFilter: 'var(--panelBlur)',
+    backgroundColor: 'var(--ttePanelBg)',
+    backdropFilter: 'var(--ttePanelBlur)',
     // V442.65: Uniform border (TTE-Konvention, keine farbigen Seitenraender — V442.55-Lehre)
     border: `1rem solid ${BORDER}`,
     color: TEXT_PRIMARY,
@@ -1238,13 +1237,16 @@ const S: Record<string, CSSProperties> = {
 // SVG ICONS
 // =============================================================================
 
-// V442.50: size-parametrierbar (Default 32 fuer Header, 18 fuer Summary)
-const GreenWaveIcon = ({ size = 32 }: { size?: number }) => (
-  <svg width={size} height={size} viewBox="0 0 100 100" fill="none" style={{ flexShrink: 0 }}>
-    <path d="M10 50 Q25 30 40 50 T70 50 T100 50" stroke={WERDER_GREEN_LIGHT} strokeWidth="6" fill="none" strokeLinecap="round"/>
-    <circle cx="25" cy="40" r="8" fill={WERDER_GREEN_LIGHT}/>
-    <circle cx="55" cy="40" r="8" fill={WERDER_GREEN_LIGHT}/>
-    <circle cx="85" cy="40" r="8" fill={WERDER_GREEN_LIGHT}/>
+// V443.15 B: Einheitliches GW-Icon (Welle + 3 Punkte AUF den Nulldurchgaengen).
+// Ersetzt die alte 100er-viewBox-Variante (mittlerer Punkt schwebte frei ueberm
+// Wellental) durch die 18er-Familie die in allen TTE-Panels konsistent ist.
+const GreenWaveIcon = ({ size = 26, color = WERDER_GREEN_LIGHT }: { size?: number; color?: string }) => (
+  <svg width={size} height={size} viewBox="0 0 18 18" fill="none" style={{ flexShrink: 0 }}>
+    <path d="M2 9 C 4.4 4.4, 6.6 4.4, 9 9 C 11.4 13.6, 13.6 13.6, 16 9"
+      stroke={color} strokeWidth="1.5" strokeLinecap="round" fill="none" />
+    <circle cx="2" cy="9" r="1.5" fill={color} />
+    <circle cx="9" cy="9" r="1.5" fill={color} />
+    <circle cx="16" cy="9" r="1.5" fill={color} />
   </svg>
 );
 
@@ -1402,7 +1404,7 @@ export default function GreenWavePanel({ onClose }: GreenWavePanelProps) {
     }
     call("C2VM.TLE", "CallUpdateSyncSettings", JSON.stringify({
       syncGroupId: groupId, useSyncedCycle: shouldSync,
-      cycleOffsetSeconds: syncSettings.cycleOffsetSeconds, syncPhaseIndex: syncSettings.syncPhaseIndex
+      cycleOffsetSeconds: syncSettings.cycleOffsetSeconds, syncPhaseIndex: 0
     }));
     const groupName = syncGroups.find(g => g.groupId === groupId)?.groupName || t("GWP_Group", "Group");
     showToast(groupId === 0 ? t("GWP_RemovedFromGroup", "Removed from group") : `${t("GWP_AddedToGroup", "Added to")} "${groupName}"`, 'success');
@@ -1415,7 +1417,7 @@ export default function GreenWavePanel({ onClose }: GreenWavePanelProps) {
     const newState = !syncSettings.useSyncedCycle;
     call("C2VM.TLE", "CallUpdateSyncSettings", JSON.stringify({
       syncGroupId: syncSettings.syncGroupId, useSyncedCycle: newState,
-      cycleOffsetSeconds: syncSettings.cycleOffsetSeconds, syncPhaseIndex: syncSettings.syncPhaseIndex
+      cycleOffsetSeconds: syncSettings.cycleOffsetSeconds, syncPhaseIndex: 0
     }));
     showToast(newState ? t("GWP_SyncEnabled", "Sync enabled!") : t("GWP_SyncDisabled", "Sync disabled"), newState ? 'success' : 'info');
   }, [syncSettings, showToast, t]);
@@ -1428,7 +1430,7 @@ export default function GreenWavePanel({ onClose }: GreenWavePanelProps) {
     if (!syncSettings) return;
     call("C2VM.TLE", "CallUpdateSyncSettings", JSON.stringify({
       syncGroupId: syncSettings.syncGroupId, useSyncedCycle: syncSettings.useSyncedCycle,
-      cycleOffsetSeconds: Math.round(newOffset), syncPhaseIndex: syncSettings.syncPhaseIndex
+      cycleOffsetSeconds: Math.round(newOffset), syncPhaseIndex: 0
     }));
     setLocalOffsetValue(null);
   }, [syncSettings]);
@@ -1723,7 +1725,9 @@ export default function GreenWavePanel({ onClose }: GreenWavePanelProps) {
 
               {/* Buttons */}
               <div style={joinBlockedByDynPhase ? { ...S.buttonRow, opacity: 0.45 } : S.buttonRow}>
-                <div style={S.buttonRowItem}>
+                {/* V443.34: marginRight nur wenn Rename-Button daneben steht (sonst
+                    ist der Neue-Gruppe-Button rechts 8rem eingerueckt vs. das Dropdown). */}
+                <div style={currentGroup && !isRenaming ? S.buttonRowItem : { flex: '1 1 0%' }}>
                   {/* V442.96 (Zessons [6]): Neue-Gruppe-Flow endet bei aktiver
                       Selbstjustierung ohnehin im Backend-Reject — hier direkt sperren. */}
                   <ActionButton onClick={() => { if (!joinBlockedByDynPhase) handleCreateGroup(); }}>{t("GWP_NewGroup", "+ New Group")}</ActionButton>
@@ -1790,8 +1794,8 @@ export default function GreenWavePanel({ onClose }: GreenWavePanelProps) {
                       ref={sliderTrackRef}
                       onMouseDown={handleSliderMouseDown}
                     >
-                      <OffsetSliderFill $percent={maxOffset > 0 ? ((localOffsetValue !== null ? localOffsetValue : Math.min(syncSettings.cycleOffsetSeconds, maxOffset)) / maxOffset) * 100 : 0} />
-                      <OffsetSliderThumb $percent={maxOffset > 0 ? ((localOffsetValue !== null ? localOffsetValue : Math.min(syncSettings.cycleOffsetSeconds, maxOffset)) / maxOffset) * 100 : 0} />
+                      <OffsetSliderFill style={{ width: `${maxOffset > 0 ? ((localOffsetValue !== null ? localOffsetValue : Math.min(syncSettings.cycleOffsetSeconds, maxOffset)) / maxOffset) * 100 : 0}%` }} />
+                      <OffsetSliderThumb style={{ left: `${maxOffset > 0 ? ((localOffsetValue !== null ? localOffsetValue : Math.min(syncSettings.cycleOffsetSeconds, maxOffset)) / maxOffset) * 100 : 0}%` }} />
                     </OffsetSliderTrack>
                   </div>
                   {/* V420.78: Hint line under slider with cycle info */}

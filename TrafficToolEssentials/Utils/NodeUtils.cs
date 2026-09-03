@@ -55,7 +55,7 @@ public partial struct NodeUtils
     )
     {
         NativeList<EdgeInfo> edgeInfoList = new(4, allocator);
-        NativeHashMap<Entity, LaneConnection> laneConnectionMap = GetLaneConnectionMap(Allocator.Temp, nodeSubLaneBuffer, connectedEdgeBuffer, subLaneLookup, laneLookup);
+        NativeHashMap<Entity, LaneConnection> laneConnectionMap = GetLaneConnectionMap(Allocator.Temp, nodeSubLaneBuffer, connectedEdgeBuffer, subLaneLookup, laneLookup, pedestrianLaneLookup); // V443.24: Ped-Lookup fuer Middle-Anker-Stufe
 
         foreach (ConnectedEdge connectedEdge in connectedEdgeBuffer)
         {
@@ -152,7 +152,15 @@ public partial struct NodeUtils
                         }
                     }
                 }
-                if ((nodePedestrianLane.m_Flags & PedestrianLaneFlags.Crosswalk) != 0 && (nodePedestrianLane.m_Flags & PedestrianLaneFlags.Unsafe) == 0)
+                // V443.24: 2-Arm-Crosswalks (E2-Bug) gefixt via Middle-Anker-Stufe in GetLaneConnectionMap.
+                // V443.27 (E3-Fix): Gate vereinheitlicht mit CustomPhaseProcessor — Tram-Querungen
+                // (Crosswalk+Unsafe MIT Track-Overlap) sind ECHTE Querungen die ein Signal HABEN
+                // und im Panel sichtbar + konfigurierbar sein muessen. Ohne diesen Fix: Prozessor
+                // gibt Signal, Panel zeigt nichts (Gate-Diskrepanz seit Tag 1).
+                // V443.28: auf die gemeinsame Formel-Quelle IsConfigurableCrosswalk gezogen (bit-identisch:
+                // Crosswalk && (!Unsafe || Track-Overlap), Overlap-Scan nur im Unsafe-Fall).
+                bool isCrosswalkForUI = IsConfigurableCrosswalk(nodePedestrianLane, nodeSubLane.m_SubLane, laneOverlapLookup, trackLaneLookup);
+                if (isCrosswalkForUI)
                 {
                     if (laneConnection.m_SourceEdge == edgeEntity || laneConnection.m_DestEdge == edgeEntity)
                     {
@@ -289,7 +297,10 @@ public partial struct NodeUtils
         // Only dispose if you allocated the array yourself
     }
 
-    public static NativeHashMap<Entity, LaneConnection> GetLaneConnectionMap(Allocator allocator, DynamicBuffer<SubLane> nodeSubLaneBuffer, DynamicBuffer<ConnectedEdge> connectedEdgeBuffer, BufferLookup<SubLane> subLaneLookup, ComponentLookup<Lane> laneLookup)
+    // V443.24 (E2-Fix): pedestrianLaneLookup NEU — gated die Middle-Anker-Stufe im Fallback (s. dort) auf
+    // Crosswalk-Lanes. Alle vier Aufrufer (GetEdgeInfoList, CustomPhaseProcessor, SplitPhasing, ProtectedCentreTurn)
+    // reichen denselben Lookup durch => EINE Zuordnungs-Wahrheit fuer Panel-Icon, Ped-Signal und StopLine-Test.
+    public static NativeHashMap<Entity, LaneConnection> GetLaneConnectionMap(Allocator allocator, DynamicBuffer<SubLane> nodeSubLaneBuffer, DynamicBuffer<ConnectedEdge> connectedEdgeBuffer, BufferLookup<SubLane> subLaneLookup, ComponentLookup<Lane> laneLookup, ComponentLookup<PedestrianLane> pedestrianLaneLookup)
     {
         NativeHashMap<Entity, LaneConnection> laneConnectionMap = new NativeHashMap<Entity, LaneConnection>(16, allocator);
         foreach (SubLane nodeSubLane in nodeSubLaneBuffer)
@@ -327,6 +338,9 @@ public partial struct NodeUtils
                         }
                     }
                 }
+                // V443.24 (E2-Fix): Crosswalk-Flag der Node-Lane — gated NUR die Middle-Anker-Stufe unten. Die
+                // Ketten-Stufe (Start==End2 / End==Start2) bleibt fuer alle Lane-Typen unveraendert.
+                bool isCrosswalk = pedestrianLaneLookup.TryGetComponent(nodeSubLane.m_SubLane, out PedestrianLane nodePedestrianLane) && (nodePedestrianLane.m_Flags & PedestrianLaneFlags.Crosswalk) != 0;
                 foreach (SubLane nodeSubLane2 in nodeSubLaneBuffer)
                 {
                     if (laneConnection.m_SourceSubLane != Entity.Null && laneConnection.m_DestSubLane != Entity.Null)
@@ -339,6 +353,11 @@ public partial struct NodeUtils
                     }
                     if (laneLookup.TryGetComponent(nodeSubLane2.m_SubLane, out Lane nodeLane2))
                     {
+                        // Stufe 2 — KETTE: node-interne Segmente sind konsistent gerichtet verkettet (Vanilla setzt
+                        // pathNode = endNode des Vorgaengers, Decomp LaneSystem.cs ~8292-8294), daher genau diese
+                        // zwei Paarungen. Start==Start2 / End==End2 waeren FORKS (gemeinsamer Ausgangspunkt, z.B.
+                        // zwei Side-Connections am selben Anker) — die Rekursion bekaeme die Geschwister-Lane statt
+                        // des Zubringers als Quelle. Bewusst NICHT ergaenzt (V443.24-Pruefung).
                         if (nodeLane.m_StartNode.Equals(nodeLane2.m_EndNode) && laneConnection.m_SourceSubLane == Entity.Null)
                         {
                             laneConnection.m_SourceSubLane = nodeSubLane2.m_SubLane;
@@ -346,6 +365,38 @@ public partial struct NodeUtils
                         if (nodeLane.m_EndNode.Equals(nodeLane2.m_StartNode) && laneConnection.m_DestSubLane == Entity.Null)
                         {
                             laneConnection.m_DestSubLane = nodeSubLane2.m_SubLane;
+                        }
+                        // V443.24 (E2-Fix, Zessons-Diagnose Node=258824/1581839): Stufe 3 — MIDDLE-ANKER.
+                        // Crosswalks auf 2-Arm-Nodes (Continuation-Node ohne Intersection-Flag) laufen in Vanilla
+                        // ueber den flag7-Pfad (Decomp LaneSystem.cs ~8107-8147 + ~8264-8274): BEIDE Enden bekommen
+                        // PathNode(node, MiddleNode-Index einer Sidewalk-Lane, curvePos) — dasselbe Anker-Muster wie
+                        // Side-Connections (new PathNode(middleNode, t), ~8347). Die Sidewalk-Lane traegt den Index
+                        // NUR in m_MiddleNode (ohne curvePos); ihre Start/End sind Edge-PathNodes. PathNode.Equals
+                        // vergleicht den vollen 64-Bit-Key inkl. curvePos (Decomp Game.Pathfind/PathNode.cs:62) =>
+                        // KEINE Start/End-Paarung konnte matchen — auch Start==Start2/End==End2 nicht (Hypothese
+                        // am Decomp widerlegt). Folge: Source/Dest=Null trotz korrekter Flags => kein Panel-Icon,
+                        // sourceEdge=Null in CustomPhaseProcessor => keine Ped-Phase (Crosswalk dauergruen).
+                        // Fix: Anker gegen m_MiddleNode per EqualsIgnoreCurvePos (PathNode.cs:67 — Vanillas eigener
+                        // Vergleich fuer Middle-Einstiege). Die Rekursion in GetLaneConnectionFromNodeSubLane liefert
+                        // dann Sidewalk.SourceEdge bzw. Sidewalk.DestEdge; Standardfall beidseitiger Gehweg: Start-
+                        // Anker haengt an Sidewalk A->B, End-Anker an Sidewalk B->A => Source=Dest=A => EIN Icon.
+                        // NUR Crosswalks: Car-"MiddleConnection"-Lanes tragen ebenfalls Node-Middle-Anker (Decomp
+                        // ~3431/3436, m_TargetNode = lane.m_MiddleNode ~7316) und haben LaneSignal an Ampeln — eine
+                        // generische Stufe wuerde SetupNonOverlapLanes (SourceSubLane==SourceSubLane, heute Null==Null)
+                        // fuer sie veraendern. Side-Connection-Ped-Lanes (auch Middle-Anker) haben keinen Konsumenten
+                        // ihrer Edge-Zuordnung => bewusst nicht erweitert (kleinste sichere Variante).
+                        // Frische Node-PathNodes (nodeLaneIndex++) sind nie zugleich ein m_MiddleNode-Index, Edge-
+                        // Anker haben einen anderen Owner => kein Falsch-Positiv moeglich.
+                        if (isCrosswalk)
+                        {
+                            if (laneConnection.m_SourceSubLane == Entity.Null && nodeLane.m_StartNode.EqualsIgnoreCurvePos(nodeLane2.m_MiddleNode))
+                            {
+                                laneConnection.m_SourceSubLane = nodeSubLane2.m_SubLane;
+                            }
+                            if (laneConnection.m_DestSubLane == Entity.Null && nodeLane.m_EndNode.EqualsIgnoreCurvePos(nodeLane2.m_MiddleNode))
+                            {
+                                laneConnection.m_DestSubLane = nodeSubLane2.m_SubLane;
+                            }
                         }
                     }
                 }
@@ -435,6 +486,48 @@ public partial struct NodeUtils
             }
         }
         return laneConnection;
+    }
+
+    // V443.27 (E3-Fix): Track-Overlap-Check fuer Tram-Crosswalk-Erkennung.
+    // Eine Ped-Lane mit Unsafe + Track-Overlap ist eine ECHTE Tram-Querung (nicht Ghost).
+    // Formelquelle fuer alle UI-Gates (NodeUtils, Overlay, CountUnassigned).
+    // V443.28: Die V443.27-Ausnahme "CSM:1576 (GC-1) bewusst NICHT geaendert — braeuchte
+    // BufferLookup<LaneOverlap> im Burst-Job" ist AUFGEHOBEN (Zessons-Direktive: "selten gibt
+    // es nicht"): der Simulation-ExtraTypeHandle traegt den Lookup jetzt, und alle drei
+    // Burst-Gates (Panel-Icon, Ped-Signal, Prioritaet) laufen ueber IsConfigurableCrosswalk
+    // (s.u.). Dieser Helfer bleibt der gemeinsame Baustein.
+    public static bool HasTrackOverlapInline(Entity subLaneEntity, BufferLookup<LaneOverlap> laneOverlapLookup, ComponentLookup<TrackLane> trackLaneLookup)
+    {
+        if (!laneOverlapLookup.HasBuffer(subLaneEntity)) return false;
+        var overlaps = laneOverlapLookup[subLaneEntity];
+        for (int i = 0; i < overlaps.Length; i++)
+        {
+            if (trackLaneLookup.HasComponent(overlaps[i].m_Other)) return true;
+        }
+        return false;
+    }
+
+    // V443.28 (Crosswalk-Gate-Abschluss): EINE Formel-Quelle fuer die Frage "ist diese Ped-Lane ein
+    // Crosswalk mit Signal-Anspruch (sichtbar, konfigurierbar, prioritaets-wirksam)?" — konsumiert von
+    // GetEdgeInfoList (Panel-Icon), CustomPhaseProcessor (Ped-Signal-Zuweisung) und
+    // CustomStateMachine.CalculatePriority (GC-1, Fussgaenger-Druck). Semantik, am Decomp belegt
+    // (LaneSystem.cs:8616-8627 setzt Unsafe + hasSignals=false, wenn die Node-Composition des
+    // Quell-Arms kein General.Crosswalk traegt; :8726-8736 vergibt/entfernt LaneSignal nur per hasSignals):
+    //   Crosswalk && !Unsafe                 = regulaerer/User-Crosswalk (Vanilla vergibt LaneSignal)
+    //   Crosswalk && Unsafe && Track-Overlap = Tram-Querung ueber reinen Gleis-Arm (Vanilla: kein Signal;
+    //                                          TTE signalisiert sie seit V422.13 im CustomPhase-Modus)
+    //   Crosswalk && Unsafe && kein Track    = entfernter Crosswalk (Ghost): unsichtbar, dauergruen
+    //   kein Crosswalk-Flag                  = Gehweg-Lane (auch mit LaneSignal, z.B. Bahnuebergang)
+    // Das Vorhandensein eines LaneSignal ist KEIN Kriterium: TTE fuegt es im CustomPhase-Modus
+    // selbst auf jede Crosswalk-Lane (auch Ghosts, Maske MaxValue) — CustomPhaseProcessor Ped-Block.
+    // Die managed UI-Gates (UISystem.Overlay.cs / UISystem.UIBindings.cs CountUnassignedLanes)
+    // spiegeln dieselbe Semantik ueber HasTrackOverlapManaged (EntityManager-Kontext) —
+    // eine Aenderung hier IMMER dort mitziehen.
+    public static bool IsConfigurableCrosswalk(PedestrianLane pedestrianLane, Entity subLaneEntity, BufferLookup<LaneOverlap> laneOverlapLookup, ComponentLookup<TrackLane> trackLaneLookup)
+    {
+        if ((pedestrianLane.m_Flags & PedestrianLaneFlags.Crosswalk) == 0) return false;
+        if ((pedestrianLane.m_Flags & PedestrianLaneFlags.Unsafe) == 0) return true;
+        return HasTrackOverlapInline(subLaneEntity, laneOverlapLookup, trackLaneLookup);
     }
 
     public static bool IsCrossingStopLine(Entity nodeSubLaneEntity, Entity edgeEntity, ComponentLookup<Lane> laneLookup, BufferLookup<LaneOverlap> laneOverlapLookup, BufferLookup<SubLane> subLaneLookup)

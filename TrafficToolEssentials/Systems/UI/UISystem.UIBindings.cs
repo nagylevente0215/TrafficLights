@@ -320,7 +320,7 @@ public partial class UISystem : UISystemBase
                     syncGroupId = ctl.m_SyncGroupId,
                     useSyncedCycle = ctl.m_UseSyncedCycle,
                     cycleOffsetSeconds = ctl.m_CycleOffsetSeconds,
-                    syncPhaseIndex = ctl.m_SyncPhaseIndex,
+                    syncPhaseIndex = 0, // V443.13: ALWAYS P1 — display matches GetEffectiveSyncPhase
                     totalCycleDuration = totalCycleDuration,
                     phaseCount = phaseCount,
                     selectedEntityIndex = m_SelectedEntity.Index,  // Node ID for UI display
@@ -788,7 +788,14 @@ public partial class UISystem : UISystemBase
                         var p = phaseStatsBuffer[i];
                         // V443.12: (q=…) qv=… entfernt (V443.0 DIAG-Rueckbau, Kalibrierung
                         // abgeschlossen — Queue-Felder bleiben im Struct fuer kuenftige Diagnose).
-                        dynSb.Append($" | P{i + 1}: tgt={p.m_TargetDuration:F1} d={p.m_LastCalcDelta:+0.0;-0.0} flow={p.m_LastFlowRate:F1} dem={p.m_LastAvgDemand:F1}");
+                        // V443.15 F-3: [L] marker for locked phases — testrunde can distinguish
+                        // locked (vanilla formula, d≈0) from flex (EMA-smoothed, d varies).
+                        string lockMarker = (p.m_Options & CustomPhaseData.Options.ExcludeFromDynPhase) != 0 ? "[L]" : "";
+                        // V443.16 F3-FIX: q=total(direct+chain) — m_QueueVehicles INCLUDES chain.
+                        // Show direct separately so the testrunde can measure chain contribution.
+                        int directVehicles = System.Math.Max(0, (int)p.m_QueueVehicles - (int)p.m_ChainVehicles);
+                        string chainSuffix = p.m_ChainVehicles > 0 ? $"({directVehicles}+{p.m_ChainVehicles}c)" : $"{p.m_QueueVehicles}";
+                        dynSb.Append($" | P{i + 1}{lockMarker}: tgt={p.m_TargetDuration:F1} d={p.m_LastCalcDelta:+0.0;-0.0} flow={p.m_LastFlowRate:F1} dem={p.m_LastAvgDemand:F1} q={chainSuffix}");
                     }
                     Mod.LogDebug(dynSb.ToString());
                 }
@@ -835,6 +842,7 @@ public partial class UISystem : UISystemBase
                             prioritiseBicycle = (phase.m_Options & CustomPhaseData.Options.PrioritiseBicycle) != 0,
                             linkedWithNextPhase = (phase.m_Options & CustomPhaseData.Options.LinkedWithNextPhase) != 0,
                             endPhasePrematurely = (phase.m_Options & CustomPhaseData.Options.EndPhasePrematurely) != 0,
+                            excludeFromDynPhase = (phase.m_Options & CustomPhaseData.Options.ExcludeFromDynPhase) != 0, // V443.15 I-1.12
                         };
                     }
                 }
@@ -1054,6 +1062,7 @@ public partial class UISystem : UISystemBase
                     prioritiseBicycle = (customPhaseDataBuffer[i].m_Options & CustomPhaseData.Options.PrioritiseBicycle) != 0,
                     linkedWithNextPhase = (customPhaseDataBuffer[i].m_Options & CustomPhaseData.Options.LinkedWithNextPhase) != 0,
                     endPhasePrematurely = (customPhaseDataBuffer[i].m_Options & CustomPhaseData.Options.EndPhasePrematurely) != 0,
+                    excludeFromDynPhase = (customPhaseDataBuffer[i].m_Options & CustomPhaseData.Options.ExcludeFromDynPhase) != 0, // V443.15 I-1.12
                 });
             }
         }
@@ -1184,6 +1193,22 @@ public partial class UISystem : UISystemBase
         {
             UpdateActiveEditingCustomPhaseIndex(-1);
             UpdateActiveViewingCustomPhaseIndex(-1);
+            // V443.33 (H-1 Fable-Deep-Audit): DynPhase ENTITY-DIREKT deaktivieren beim
+            // Pattern-Wechsel. Der alte Fix (V443.16 F-1) mutierte nur den Cache —
+            // UpdateEntity() las danach den Live-Wert (mode>0) via CopyDynPhaseRuntimeFrom
+            // und ueberschrieb den Cache. Jetzt: ctl frisch vom Entity lesen, mode=0 setzen,
+            // Restore (Snapshot freigeben), zurueckschreiben, Cache nachziehen.
+            // Muster: CallSetDynamicPhaseMode (Entity-direkt + Cache-Refresh).
+            var liveCtl = EntityManager.GetComponentData<CustomTrafficLights>(m_SelectedEntity);
+            if (liveCtl.m_DynamicPhaseMode > 0
+                && EntityManager.TryGetBuffer<CustomPhaseData>(m_SelectedEntity, false, out var dynPhaseBuf))
+            {
+                liveCtl.SetDynamicPhaseMode(0);
+                TrafficLightSystems.Simulation.CustomStateMachine.DynPhaseRestorePhases(ref liveCtl, dynPhaseBuf);
+                liveCtl.m_DynPhaseNeedsReset = false;
+                EntityManager.SetComponentData(m_SelectedEntity, liveCtl);
+                m_CustomTrafficLights.CopyDynPhaseRuntimeFrom(liveCtl);
+            }
         }
 
         m_CustomTrafficLights.SetPattern(((uint)m_CustomTrafficLights.GetPattern() & 0xFFFF0000) | newPatternValue);
@@ -1326,6 +1351,13 @@ public partial class UISystem : UISystemBase
         // Akkus + Zaehler und startet ein frisches Zyklen-Fenster; Round bleibt.
         if (EntityManager.TryGetComponent<CustomTrafficLights>(m_SelectedEntity, out var dynCtl))
         {
+            // V443.13: Struktur-Edit setzt SyncPhaseIndex IMMER auf 0 (P1) — ein Paste/Add/Delete
+            // aendert die Phasen-Struktur; ein staler non-zero Index wuerde den GW-Deadlock
+            // verursachen. Defensiv: auch wenn GetEffectiveSyncPhase hardcoded 1 liefert, soll
+            // der gespeicherte Wert konsistent sein (Anzeige, Serialisierung).
+            dynCtl.SetSyncPhaseIndex(0);
+            m_CustomTrafficLights.SetSyncPhaseIndex(0);
+
             // V442.96: Ein Struktur-Edit invalidiert den Learned-State IMMER — auch bei
             // AUSGESCHALTETER Automatik (Fingerprint-Zweck: User deaktiviert, editiert
             // Phasen, reaktiviert => die gelernten Targets passen nicht mehr zur neuen
@@ -1510,13 +1542,10 @@ public partial class UISystem : UISystemBase
                 CustomPhaseUtils.SwapBit(edgeGroupMaskBuffer, i, i + 1);
             }
 
-            // V426.83 (Audit B-3): m_SyncPhaseIndex mitführen — zeigte nach dem Löschen auf
-            // die falsche oder eine nicht mehr existierende Phase. Index >= gelöschtem Index
-            // rückt um 1 auf; Index 0 bleibt 0 (neue erste Phase, wie der V119-Clamp).
-            if (m_CustomTrafficLights.m_SyncPhaseIndex >= value.index && m_CustomTrafficLights.m_SyncPhaseIndex > 0)
-            {
-                m_CustomTrafficLights.SetSyncPhaseIndex((byte)(m_CustomTrafficLights.m_SyncPhaseIndex - 1));
-            }
+            // V443.13: V426.83 SyncPhaseIndex-Remap ENTFERNT — die Sync-Phase ist IMMER P1
+            // (positional, nicht content-gebunden). Die alte Remap-Logik erzeugte non-zero
+            // Werte die den GW-Deadlock verursachten. GetEffectiveSyncPhase gibt jetzt
+            // hardcoded 1 zurueck; der gespeicherte Wert ist irrelevant.
 
             if (m_ActiveEditingCustomPhaseIndexBinding.value >= customPhaseDataBuffer.Length)
             {
@@ -1554,17 +1583,10 @@ public partial class UISystem : UISystemBase
             CustomPhaseUtils.SwapBit(edgeGroupMaskBuffer, value.index1, value.index2);
             CustomPhaseUtils.SwapBit(subLaneGroupMaskBuffer, value.index1, value.index2);
 
-            // V426.83 (Audit B-3): m_SyncPhaseIndex folgt dem Phasen-Inhalt beim Tausch —
-            // sonst synchronisiert die Grüne Welle nach dem Swap die falsche Fahrtrichtung.
-            // Self-Healing feuert hier nicht, da die Zyklus-Summe unverändert bleibt.
-            if (m_CustomTrafficLights.m_SyncPhaseIndex == value.index1)
-            {
-                m_CustomTrafficLights.SetSyncPhaseIndex((byte)value.index2);
-            }
-            else if (m_CustomTrafficLights.m_SyncPhaseIndex == value.index2)
-            {
-                m_CustomTrafficLights.SetSyncPhaseIndex((byte)value.index1);
-            }
+            // V443.13: V426.83 SyncPhaseIndex-Swap-Remap ENTFERNT — Sync-Phase ist IMMER P1.
+            // Die alte Remap folgte dem Phasen-INHALT beim Swap, aber GW braucht die
+            // POSITION (alle Kreuzungen muessen gleichzeitig in ihrer ersten Phase sein).
+            // Ein Swap P1<->P3 setzte SyncPhaseIndex auf 2 → GW-Deadlock.
 
             UpdateActiveEditingCustomPhaseIndex(value.index2);
             m_MainPanelBinding.Update();
@@ -1707,11 +1729,15 @@ public partial class UISystem : UISystemBase
             // the automation (takeover holds them at 8/90/1.0; the frontend locks
             // the sliders). Reject writes here too, so no alternate UI path can
             // desync the automation band from the locked sliders.
+            // V443.15 I-1.11 (N-1): LOCKED phases keep their sliders active — the lock
+            // IS the exception to the slider-lock. The user controls their locked phases.
             if ((input.key == "MinimumDuration" || input.key == "MaximumDuration" || input.key == "TargetDurationMultiplier")
                 && EntityManager.TryGetComponent<CustomTrafficLights>(m_SelectedEntity, out var dynGuardCtl)
                 && dynGuardCtl.m_DynamicPhaseMode > 0)
             {
-                return "";
+                var guardPhase = customPhaseDataBuffer[index];
+                if ((guardPhase.m_Options & CustomPhaseData.Options.ExcludeFromDynPhase) == 0)
+                    return ""; // reject for UNLOCKED phases only
             }
 
             var newValue = customPhaseDataBuffer[index];
@@ -1793,6 +1819,61 @@ public partial class UISystem : UISystemBase
             {
                 newValue.m_Options ^= CustomPhaseData.Options.EndPhasePrematurely;
             }
+            // V443.15 I-1.10: Phase-Lock toggle — exclude/include this phase from the
+            // self-adjusting distribution. Synchronous restore/takeover ensures the
+            // slider state is immediately correct (locked = user values + active sliders;
+            // unlocked = automation band 8/90/1.0 + locked sliders). The notify at the
+            // end invalidates the fingerprint (lock changes the flex-phase set, so
+            // learned targets from the old set must not resume — N-4 korrektheitstragend).
+            else if (input.key == "ExcludeFromDynPhase")
+            {
+                bool wasLocked = (newValue.m_Options & CustomPhaseData.Options.ExcludeFromDynPhase) != 0;
+                newValue.m_Options ^= CustomPhaseData.Options.ExcludeFromDynPhase;
+                bool isNowLocked = (newValue.m_Options & CustomPhaseData.Options.ExcludeFromDynPhase) != 0;
+
+                if (EntityManager.TryGetComponent<CustomTrafficLights>(m_SelectedEntity, out var lockCtl)
+                    && lockCtl.m_DynamicPhaseMode > 0)
+                {
+                    if (isNowLocked && (newValue.m_Options & CustomPhaseData.Options.HasDynPhaseSnapshot) != 0)
+                    {
+                        // LOCKING at active mode: restore user values from snapshot immediately
+                        // so the sliders show the user's originals, not the 8/90/1.0 band.
+                        newValue.m_MinimumDuration = newValue.m_SavedMinimumDuration;
+                        newValue.m_MaximumDuration = newValue.m_SavedMaximumDuration;
+                        newValue.m_TargetDurationMultiplier = newValue.m_SavedTargetDurationMultiplier;
+                        newValue.m_TargetDuration = newValue.m_MinimumDuration; // neutral baseline
+                        newValue.m_Options &= ~CustomPhaseData.Options.HasDynPhaseSnapshot;
+                        newValue.m_LastCalcDelta = 0f;
+                    }
+                    else if (!isNowLocked)
+                    {
+                        // UNLOCKING at active mode: takeover immediately (snapshot + neutralize)
+                        // V443.15 F-B FIX (Fable-Audit): only snapshot if NOT already carrying one.
+                        // Downgrade-roundtrip: old build snapshotted the locked phase (Live=8/90,
+                        // Saved=user originals). Overwriting Saved here would destroy the originals.
+                        // With the guard: just clear the Lock bit, Saved* keep the user values,
+                        // and the Dirty-Guard-Takeover heals the rest on the next sim tick.
+                        if ((newValue.m_Options & CustomPhaseData.Options.HasDynPhaseSnapshot) == 0)
+                        {
+                            newValue.m_SavedMinimumDuration = newValue.m_MinimumDuration;
+                            newValue.m_SavedMaximumDuration = newValue.m_MaximumDuration;
+                            newValue.m_SavedTargetDurationMultiplier = newValue.m_TargetDurationMultiplier;
+                            newValue.m_Options |= CustomPhaseData.Options.HasDynPhaseSnapshot;
+                            newValue.m_MinimumDuration = 8;   // DYNPHASE_AUTO_MIN
+                            newValue.m_MaximumDuration = 90;  // DYNPHASE_MAX
+                            newValue.m_TargetDurationMultiplier = 1f;
+                            newValue.m_TargetDuration = 20f;  // DYNPHASE_AUTO_TARGET
+                        }
+                        // else: Snapshot already present (downgrade roundtrip) — just clear the
+                        // Lock bit (below via XOR), Saved* already hold the user originals.
+                        newValue.m_LastCalcDelta = 0f;
+                        newValue.m_LastFlowRate = 0f;
+                        newValue.m_LastAvgDemand = 0f;
+                        newValue.m_LastQueueShare = 0f;
+                    }
+                }
+                prioOptionChanged = true; // reuse the notify path → NotifyPhaseAssignmentChanged
+            }
             customPhaseDataBuffer[index] = newValue;
 
             m_MainPanelBinding.Update();
@@ -1801,9 +1882,10 @@ public partial class UISystem : UISystemBase
             // V443.1 [3]: after UpdateEntity (notify pattern — entity-direct + cache).
             // Only for an EFFECTIVE option change: clicking the already-active
             // exclusive flag is a no-op and must not wipe the running window.
+            // V443.15: lock toggle also uses this path (N-4: korrektheitstragend for fingerprint).
             if (prioOptionChanged)
             {
-                NotifyPhaseAssignmentChanged("phase priority option changed");
+                NotifyPhaseAssignmentChanged(input.key == "ExcludeFromDynPhase" ? "phase lock toggled" : "phase priority option changed");
             }
         }
         return "";
@@ -1979,7 +2061,11 @@ public partial class UISystem : UISystemBase
             // impossible anyway (NotifyPhaseTopologyChanged zeroes the target fingerprint),
             // so this is data hygiene, not a bug fix.
             copied.PhaseData.m_LearnedTargetDuration = 0f;
-            
+            // V443.15 I-1.13: Lock is intersection-specific (e.g. "this phase is for
+            // the school crossing") — not transportable to another intersection. Clear
+            // on copy; paste → NotifyPhaseTopologyChanged → takeover sorts it out.
+            copied.PhaseData.m_Options &= ~CustomPhaseData.Options.ExcludeFromDynPhase;
+
             // Copy edge masks for this phase (bit index = phase index)
             if (edgeGroupMasks.IsCreated)
             {
@@ -2174,13 +2260,7 @@ public partial class UISystem : UISystemBase
                     CustomPhaseUtils.SwapBit(edgeGroupMaskBuffer, i, i + 1);
                 }
                 
-                // V426.83 (Audit B-3): m_SyncPhaseIndex pro gelöschter Phase mitführen
-                // (gleiche Logik wie CallRemoveCustomPhase). sortedIndices ist absteigend
-                // sortiert — kleinere Indizes verschieben sich durch spätere Löschungen nicht.
-                if (m_CustomTrafficLights.m_SyncPhaseIndex >= index && m_CustomTrafficLights.m_SyncPhaseIndex > 0)
-                {
-                    m_CustomTrafficLights.SetSyncPhaseIndex((byte)(m_CustomTrafficLights.m_SyncPhaseIndex - 1));
-                }
+                // V443.13: V426.83 SyncPhaseIndex-BulkDelete-Remap ENTFERNT — Sync ist IMMER P1.
 
                 deletedCount++;
             }
@@ -2230,15 +2310,18 @@ public partial class UISystem : UISystemBase
 
         try
         {
-            var input = JsonConvert.DeserializeAnonymousType(jsonString, new { 
-                syncGroupId = 0u, 
-                useSyncedCycle = false, 
+            // V443.16 [4] ROOT-FIX (Fable-E2E-Fund): useSequentialPhases is NULLABLE —
+            // callers that don't send the field (GreenWavePanel offset/sync/group actions)
+            // no longer silently set it to false. A missing field = "don't touch".
+            var input = JsonConvert.DeserializeAnonymousType(jsonString, new {
+                syncGroupId = 0u,
+                useSyncedCycle = false,
                 cycleOffsetSeconds = 0,
                 syncPhaseIndex = 0,
-                useSequentialPhases = false
+                useSequentialPhases = (bool?)null
             });
 
-            if (Mod.IsDebugLoggingEnabled) Mod.LogDebug($"[UpdateSyncSettings] Entity={m_SelectedEntity.Index}, Input: GroupId={input.syncGroupId}, UseSynced={input.useSyncedCycle}, Sequential={input.useSequentialPhases}"); // V426.115
+            if (Mod.IsDebugLoggingEnabled) Mod.LogDebug($"[UpdateSyncSettings] Entity={m_SelectedEntity.Index}, Input: GroupId={input.syncGroupId}, UseSynced={input.useSyncedCycle}, Sequential={input.useSequentialPhases?.ToString() ?? "null"}"); // V426.115
 
             if (!EntityManager.TryGetComponent<CustomTrafficLights>(m_SelectedEntity, out var ctl))
             {
@@ -2267,13 +2350,14 @@ public partial class UISystem : UISystemBase
 
             // Clamp offset to valid range
             ushort offset = (ushort)System.Math.Max(0, System.Math.Min(999, input.cycleOffsetSeconds));
-            // Clamp phase index to valid range (0-255)
-            byte phaseIndex = (byte)System.Math.Max(0, System.Math.Min(255, input.syncPhaseIndex));
+            // V443.13 HOTFIX: syncPhaseIndex IMMER 0 (P1) — der Frontend-Wert wird IGNORIERT.
+            // Das Frontend sendete bisher den Cache-Wert zurueck, der durch Swap/Delete-Remaps
+            // (V426.83) korrumpiert sein konnte → GW-Deadlock. Sync-Phase ist IMMER P1.
 
             ctl.SetSyncGroupId(input.syncGroupId);
             ctl.SetUseSyncedCycle(input.useSyncedCycle);
             ctl.SetCycleOffsetSeconds(offset);
-            ctl.SetSyncPhaseIndex(phaseIndex);
+            ctl.SetSyncPhaseIndex(0); // V443.13: ALWAYS P1
             
             // IMPORTANT: When Green Wave is active, FORCE sequential mode!
             // Without sequential phases, Green Wave sync cannot work correctly.
@@ -2281,15 +2365,15 @@ public partial class UISystem : UISystemBase
             {
                 ctl.SetUseSequentialPhases(true);  // Force sequential for Green Wave
             }
-            else if (ctl.m_DynamicPhaseMode == 0)
+            else if (input.useSequentialPhases.HasValue && ctl.m_DynamicPhaseMode == 0)
             {
-                ctl.SetUseSequentialPhases(input.useSequentialPhases);
+                // V443.16 [4]: Only set when the caller EXPLICITLY sent the field (HasValue).
+                // GreenWavePanel actions (offset, sync toggle, group select) don't send it —
+                // the old default(false) silently killed user-chosen Sequential (Root Cause).
+                ctl.SetUseSequentialPhases(input.useSequentialPhases.Value);
             }
-            // V443.1 [1]: else — active self-adjusting phases freeze the stored user
-            // flag (CallSetPhaseMode rejects too). This non-join path is reachable
-            // while the mode is active (e.g. leaving a legacy hybrid group / offset
-            // edits) and carried whatever flag value the GW panel last knew — it must
-            // not overwrite the frozen user choice.
+            // V443.1 [1]: active self-adjusting phases freeze the stored user flag.
+            // V443.16 [4]: callers without the field (null) also don't touch it.
             
             // IMPORTANT: Copy group definition to intersection for savegame persistence
             if (input.syncGroupId > 0)
@@ -2366,7 +2450,7 @@ public partial class UISystem : UISystemBase
             
             m_MainPanelBinding.Update();
 
-            if (Mod.IsDebugLoggingEnabled) Mod.LogDebug($"[UpdateSyncSettings] SUCCESS: GroupId={input.syncGroupId}, UseSynced={input.useSyncedCycle}, Offset={offset}, PhaseIdx={phaseIndex}"); // V426.115
+            if (Mod.IsDebugLoggingEnabled) Mod.LogDebug($"[UpdateSyncSettings] SUCCESS: GroupId={input.syncGroupId}, UseSynced={input.useSyncedCycle}, Offset={offset}, PhaseIdx=0 (forced P1)"); // V443.13
             return JsonConvert.SerializeObject(new { success = true });
         }
         catch (System.Exception ex)
@@ -2514,14 +2598,15 @@ public partial class UISystem : UISystemBase
             // Testauswertung "kein Capture" von "Capture" unterscheiden kann.
             if (Mod.IsDebugLoggingEnabled)
             {
-                // V443.11: der Modus-Wechsel-Fall (oldMode>0 && mode>0) zeigt jetzt
-                // "window kept" — damit die Testrunde V443.4 (Window-Keep) verifizieren
-                // kann, dass das Fenster NICHT gedirty wurde. Capture-Gate-Schwelle
-                // (round < calibRounds statt hartcodiert 3) mitloggen.
-                int calibThreshold = TrafficLightSystems.Simulation.CustomStateMachine.DynPhaseCalibrationRounds(mode);
+                // V443.15 BEFUND-1 FIX (Fable-Audit): der Capture-Gate ist hart round>=3
+                // (CSM:173, bewusst modusunabhaengig = Mindest-Lernvertrauen). Der alte
+                // Log nutzte DynPhaseCalibrationRounds(mode), aber bei Deaktivierung ist
+                // mode bereits 0 → Switch-Default 2, UND der relevante Modus waere der ALTE.
+                // Jetzt: dieselbe Schwelle wie der Gate (3), kein Fehl-Log mehr.
+                const int captureThreshold = 3; // V443.15: Formelquelle = DynPhaseRestorePhases round>=3
                 string dynModeSuffix = resumedLearned ? ", resumed learned targets (calibration skipped)"
                     : (mode > 0 && oldMode == 0) ? ", fresh calibration (no valid learned state)"
-                    : (mode == 0 && ctl.m_DynPhaseRound < calibThreshold) ? $", learned NOT captured (calibration incomplete, round={ctl.m_DynPhaseRound}, threshold={calibThreshold})"
+                    : (mode == 0 && ctl.m_DynPhaseRound < captureThreshold) ? $", learned NOT captured (calibration incomplete, round={ctl.m_DynPhaseRound})"
                     : (mode == 0) ? $", learned captured (fingerprint={ctl.m_DynPhaseLearnedPhaseCount})"
                     : $", window kept (mode change {oldMode}->{mode})";
                 Mod.LogDebug($"[SetDynamicPhaseMode] Entity={m_SelectedEntity.Index}, Mode={mode}{dynModeSuffix}");
@@ -2806,9 +2891,11 @@ public partial class UISystem : UISystemBase
             bool isPedestrian = EntityManager.TryGetComponent<PedestrianLane>(subLaneEntity, out var pedestrianLane);
             if (EntityManager.HasComponent<MasterLane>(subLaneEntity)) continue;
             if (!EntityManager.HasComponent<CarLane>(subLaneEntity) && !EntityManager.HasComponent<TrackLane>(subLaneEntity) && !isPedestrian) continue;
-            // V442.52 GC-3: Entfernte Crosswalks (Unsafe) nicht als unzugewiesen zaehlen — sie sind
-            // unsichtbar und vom User nicht zuweisbar; ohne Filter zaehlt GroupMask==0 als "offen"
-            if (isPedestrian && ((pedestrianLane.m_Flags & Game.Net.PedestrianLaneFlags.Crosswalk) == 0 || (pedestrianLane.m_Flags & Game.Net.PedestrianLaneFlags.Unsafe) != 0)) continue;
+            // V442.52 GC-3 + V443.27 (E3-Fix): Ghost-Crosswalks nicht zaehlen,
+            // ABER Tram-Querungen (Unsafe + Track-Overlap) SIND echte Querungen.
+            if (isPedestrian && ((pedestrianLane.m_Flags & Game.Net.PedestrianLaneFlags.Crosswalk) == 0
+                || ((pedestrianLane.m_Flags & Game.Net.PedestrianLaneFlags.Unsafe) != 0
+                    && !HasTrackOverlapManaged(subLaneEntity)))) continue;
             if (EntityManager.TryGetComponent<LaneSignal>(subLaneEntity, out var laneSignal) && laneSignal.m_GroupMask == 0)
             {
                 count++;

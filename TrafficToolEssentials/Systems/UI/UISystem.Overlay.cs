@@ -58,10 +58,12 @@ public partial class UISystem : UISystemBase
                     {
                         continue;
                     }
-                    // V442.52 GC-6: Entfernte Crosswalks (Unsafe) nicht im Overlay anzeigen — CS2 entfernt
-                    // die SubLane nicht, setzt nur PedestrianLaneFlags.Unsafe; ohne Filter zeichnet das
-                    // Overlay gruene/orange Ampellinien auf optisch nicht vorhandene Fussgaengeruebergaenge
-                    if (isPedestrian && ((pedestrianLane.m_Flags & PedestrianLaneFlags.Crosswalk) == 0 || (pedestrianLane.m_Flags & PedestrianLaneFlags.Unsafe) != 0))
+                    // V442.52 GC-6 + V443.27 (E3-Fix): Ghost-Crosswalks nicht anzeigen,
+                    // ABER Tram-Querungen (Unsafe + Track-Overlap) SIND echte Querungen.
+                    // Vereinheitlicht mit CustomPhaseProcessor (Gate-Diskrepanz seit Tag 1).
+                    if (isPedestrian && ((pedestrianLane.m_Flags & PedestrianLaneFlags.Crosswalk) == 0
+                        || ((pedestrianLane.m_Flags & PedestrianLaneFlags.Unsafe) != 0
+                            && !HasTrackOverlapManaged(subLaneEntity))))
                     {
                         continue;
                     }

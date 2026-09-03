@@ -234,7 +234,6 @@ const IntersectionRow = styled.div`
   display: flex;
   flex-direction: row;
   align-items: center;
-  gap: 0;
   padding: 12rem 18rem;
   cursor: pointer;
   &:hover {
@@ -344,7 +343,6 @@ const HeaderCell = styled.div<{ $width: number; $align?: string; $divider?: bool
   flex-direction: row;
   align-items: center;
   justify-content: ${(p: { $align?: string }) => p.$align === 'center' ? 'center' : 'flex-start'};
-  gap: 5rem;
   font-size: 10rem;
   font-weight: 700;
   text-transform: uppercase;
@@ -357,8 +355,9 @@ const HeaderCell = styled.div<{ $width: number; $align?: string; $divider?: bool
 
 // V426.68: SVG Sort Icon (Material Design chevron paths, Apache 2.0)
 // Feste 8×8rem → kein Layout-Shift, font-unabhängig
+// V443.19: marginRight ersetzt gap:5rem auf HeaderCell (Cohtml-gap-Fix)
 const SortIcon = ({ active, asc }: { active?: boolean; asc?: boolean }) => (
-  <svg width="12" height="12" viewBox="0 0 24 24" fill="none" style={{ flexShrink: 0 }}>
+  <svg width="12" height="12" viewBox="0 0 24 24" fill="none" style={{ flexShrink: 0, marginRight: '5rem' }}>
     <path d={asc ? "M7.41,15.41L12,10.83L16.59,15.41L18,14L12,8L6,14L7.41,15.41Z" : "M7.41,8.58L12,13.17L16.59,8.58L18,10L12,16L6,10L7.41,8.58Z"} fill={active ? OPS_AMBER : 'rgba(255, 255, 255, 0.35)'} />
   </svg>
 );
@@ -381,9 +380,9 @@ const ChartContainer = styled.div`
 `;
 
 // V426.43: margin-bottom für Abstand zur HeaderRow
+// V443.19: gap entfernt (Cohtml). Kinder haben flex:1 → Padding genuegt.
 const StatsRow = styled.div`
   display: flex;
-  gap: ${SP.sm};
   padding: ${SP.xs} ${SP.md};
   margin-bottom: ${SP.sm};
   background: rgba(0, 0, 0, 0.12);
@@ -457,7 +456,7 @@ const IconChart16 = ({ color = '#ffffff' }: { color?: string }) => (
 
 const IconTrafficLight16 = ({ color = '#ffffff' }: { color?: string }) => (
   <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke={color} strokeWidth="1.5">
-    <rect x="6" y="2" width="12" height="20" rx="2"/>
+    <rect x="6" y="2" width="12" height="20"/>
     <circle cx="12" cy="7" r="2" fill="#ef4444"/>
     <circle cx="12" cy="12" r="2" fill="#fbbf24"/>
     <circle cx="12" cy="17" r="2" fill={GW_GREEN}/>
@@ -482,15 +481,14 @@ const IconHourglass16 = ({ color = '#ffffff' }: { color?: string }) => (
   </svg>
 );
 
+// V443.15 B: Einheitliches GW-Icon (18er-viewBox, Welle + 3 Punkte).
 const IconGreenWave16 = ({ color = GW_GREEN }: { color?: string }) => (
-  <svg width="16" height="16" viewBox="0 0 24 24" fill="none">
-    <path
-      d="M2 12 C5 6, 7 6, 10 12 S15 18, 18 12 S21 6, 22 12"
-      stroke={color}
-      strokeWidth="2.5"
-      strokeLinecap="round"
-      fill="none"
-    />
+  <svg width="16" height="16" viewBox="0 0 18 18" fill="none" style={{ flexShrink: 0 }}>
+    <path d="M2 9 C 4.4 4.4, 6.6 4.4, 9 9 C 11.4 13.6, 13.6 13.6, 16 9"
+      stroke={color} strokeWidth="1.5" strokeLinecap="round" fill="none" />
+    <circle cx="2" cy="9" r="1.5" fill={color} />
+    <circle cx="9" cy="9" r="1.5" fill={color} />
+    <circle cx="16" cy="9" r="1.5" fill={color} />
   </svg>
 );
 
@@ -500,9 +498,9 @@ const IconDynPhase12 = ({ color = OPS_AMBER_LIGHT }: { color?: string }) => (
   <svg width="12" height="12" viewBox="0 0 16 16" fill="none" xmlns="http://www.w3.org/2000/svg" style={{ flexShrink: 0, marginLeft: '4rem' }}>
     <path d="M3 3.5 C3 1 13 1 13 3.5" stroke={color} strokeWidth="1.2" fill="none" strokeLinecap="round" opacity="0.5"/>
     <path d="M11.5 2 L13 3.5 L11.5 4.8" stroke={color} strokeWidth="1" fill="none" strokeLinecap="round" strokeLinejoin="round" opacity="0.5"/>
-    <rect x="1.5" y="7.5" width="3" height="7" rx="0.4" fill={color} opacity="0.85"/>
-    <rect x="6.5" y="5" width="3" height="9.5" rx="0.4" fill={color}/>
-    <rect x="11.5" y="10" width="3" height="4.5" rx="0.4" fill={color} opacity="0.7"/>
+    <rect x="1.5" y="7.5" width="3" height="7" fill={color} opacity="0.85"/>
+    <rect x="6.5" y="5" width="3" height="9.5" fill={color}/>
+    <rect x="11.5" y="10" width="3" height="4.5" fill={color} opacity="0.7"/>
   </svg>
 );
 
@@ -671,7 +669,6 @@ const MiniBarWrapper = styled.div`
   background: rgba(0, 0, 0, 0.25);
   border-radius: 0;
   padding: 0;
-  box-sizing: border-box;
   border: 1rem solid rgba(255, 255, 255, 0.08);
 `;
 
@@ -692,7 +689,6 @@ const MiniBarChartArea = styled.div`
   flex-direction: row;
   align-items: flex-end;
   padding: 2rem;
-  gap: 1rem;
   border-left: 1rem solid rgba(255, 255, 255, 0.08);
   background:
     linear-gradient(rgba(255,255,255,0.04) 1px, transparent 1px),
@@ -724,14 +720,20 @@ const MiniBarYMin = styled.div`
   line-height: 1;
 `;
 
-const MiniBar = styled.div<{ $height: number; $color: string; $isLive?: boolean }>`
+// V443.19 (P1-Leak-Fix): identisch zu transit-operations — inline-style statt styled-prop.
+// V443.19 (P1-Leak-Fix): inline-style statt styled-prop. Bars kleben (kein margin — gewollt).
+// V443.23: Hybrid — statische Props als CSS-Klasse, dynamische als inline-style (kein Leak).
+const MiniBarBase = styled.div`
   flex: 1;
   min-width: 2rem;
-  height: ${(p: { $height: number }) => p.$height}%;
-  background: ${(p: { $color: string }) => p.$color};
-  border-radius: 0;
-  opacity: ${(p: { $isLive?: boolean }) => p.$isLive ? 1 : 0.55};
 `;
+const MiniBar = ({ $height, $color, $isLive }: { $height: number; $color: string; $isLive?: boolean }) => (
+  <MiniBarBase style={{
+    height: `${$height}%`,
+    background: $color,
+    opacity: $isLive ? 1 : 0.55,
+  }} />
+);
 
 // V426.36: MiniBarChart Component (adapted from ÖPNV transit-operations)
 // Shows last 8 history samples (4h) + 1 live value = 9 bars
@@ -1155,8 +1157,10 @@ export default function IntersectionOverview({ t }: IntersectionOverviewProps) {
   }, [editingLabelId]);
 
   // V426.54: Optimistic overrides löschen wenn Backend-JSON refresht (Source of Truth)
+  // V443.19: nur bei tatsaechlich vorhandenen Overrides clearen (vermeidet Doppel-Render
+  // durch neue {}-Referenz bei jedem JSON-Push)
   useEffect(() => {
-    setLabelOverrides({});
+    setLabelOverrides(prev => Object.keys(prev).length ? {} : prev);
   }, [json]);
 
   // V426.92 (B7-1): Backend nur arbeiten lassen, wenn der IO-Tab tatsächlich sichtbar ist.

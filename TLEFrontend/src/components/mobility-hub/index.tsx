@@ -52,8 +52,8 @@ const PanelContainer = styled.div`
   width: 420rem;
   min-width: 380rem;
   max-width: 460rem;
-  background-color: var(--panelColorNormal);
-  backdrop-filter: var(--panelBlur);
+  background-color: var(--ttePanelBg);
+  backdrop-filter: var(--ttePanelBlur);
   color: var(--textColor);
   display: flex;
   flex-direction: column;

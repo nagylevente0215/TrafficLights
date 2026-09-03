@@ -141,8 +141,8 @@ const m = (...styles: (CSSProperties | false | undefined)[]): CSSProperties =>
 const S: Record<string, CSSProperties> = {
   container: {
     width: '340rem',
-    backgroundColor: 'var(--panelColorNormal)',
-    backdropFilter: 'var(--panelBlur)',
+    backgroundColor: 'var(--ttePanelBg)',
+    backdropFilter: 'var(--ttePanelBlur)',
     color: 'var(--textColor)',
     flex: 1,
     position: 'relative',

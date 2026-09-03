@@ -1,28 +1,15 @@
-/*
-  Copyright 2024 Material Design Icons by Google
-  Copyright 2024 Sam Leung
-
-  Licensed under the Apache License, Version 2.0 (the "License");
-  you may not use this file except in compliance with the License.
-  You may obtain a copy of the License at
-
-      http://www.apache.org/licenses/LICENSE-2.0
-
-  Unless required by applicable law or agreed to in writing, software
-  distributed under the License is distributed on an "AS IS" BASIS,
-  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-  See the License for the specific language governing permissions and
-  limitations under the License.
-*/
-
+// V443.23: TTE-eigenes Auto-Icon (Seitenansicht, stroke-basiert).
+// Ersetzt MDI car (fill-path). Gleiche Props-Signatur fuer Rueckwaertskompatibilitaet.
 import { SVGProps } from "react";
 
 export default function Car(props: SVGProps<SVGSVGElement>) {
   return (
-    <>
-      <svg xmlns="http://www.w3.org/2000/svg" width="100%" height="100%" viewBox="0 0 24 24" {...props}>
-        <path fill="rgba(255, 255, 255, 0.9)" d="M5,11L6.5,6.5H17.5L19,11M17.5,16A1.5,1.5 0 0,1 16,14.5A1.5,1.5 0 0,1 17.5,13A1.5,1.5 0 0,1 19,14.5A1.5,1.5 0 0,1 17.5,16M6.5,16A1.5,1.5 0 0,1 5,14.5A1.5,1.5 0 0,1 6.5,13A1.5,1.5 0 0,1 8,14.5A1.5,1.5 0 0,1 6.5,16M18.92,6C18.72,5.42 18.16,5 17.5,5H6.5C5.84,5 5.28,5.42 5.08,6L3,12V20A1,1 0 0,0 4,21H5A1,1 0 0,0 6,20V19H18V20A1,1 0 0,0 19,21H20A1,1 0 0,0 21,20V12L18.92,6Z" />
-      </svg>
-    </>
+    <svg xmlns="http://www.w3.org/2000/svg" width="100%" height="100%" viewBox="0 0 18 18" fill="none"
+      stroke="rgba(255, 255, 255, 0.9)" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round" {...props}>
+      <path d="M2.2 12.4 L2.2 10.6 C2.2 9.9 2.7 9.3 3.4 9.2 L5.6 8.9 L7.3 6.7 C7.6 6.3 8.1 6.1 8.6 6.1 L11 6.1 C11.5 6.1 12 6.3 12.3 6.7 L14 8.9 L15 9.2 C15.5 9.4 15.8 9.8 15.8 10.3 L15.8 12.4" />
+      <circle cx="5.3" cy="12.4" r="1.6" strokeWidth="1.3" />
+      <circle cx="12.7" cy="12.4" r="1.6" strokeWidth="1.3" />
+      <path d="M6.9 12.4 L11.1 12.4" strokeWidth="1.3" />
+    </svg>
   );
 }

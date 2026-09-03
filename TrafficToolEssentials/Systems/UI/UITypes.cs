@@ -218,6 +218,8 @@ public static class UITypes
         public bool linkedWithNextPhase;
 
         public bool endPhasePrematurely;
+
+        public bool excludeFromDynPhase; // V443.15 I-1: Phase excluded from self-adjusting distribution
     }
 
     public struct UpdateCustomPhaseData

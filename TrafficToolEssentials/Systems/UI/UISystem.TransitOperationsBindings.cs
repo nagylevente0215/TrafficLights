@@ -62,9 +62,9 @@ namespace C2VM.TrafficToolEssentials.Systems.UI
 
         // V399.17: Cached JSON strings to avoid ToString() allocation every frame
         private string m_CachedTransitDataJson = "{}";
-        private int m_LastTransitDataHash = 0;
+        private int m_LastTransitDataHash = int.MinValue; // V443.22: D3-Muster (HashCode.Combine kann 0 liefern)
         private string m_CachedVehicleStatsJson = "{}";
-        private int m_LastVehicleStatsHash = 0;
+        private int m_LastVehicleStatsHash = int.MinValue;
         private int m_DebugPushCounter = 0; // V426.112 DEBUG
 
         // V399.18: Cached Lines JSON per transit type — avoid full rebuild every call
@@ -83,7 +83,13 @@ namespace C2VM.TrafficToolEssentials.Systems.UI
             // V426.92 (D2-1): Beim Öffnen den Throttle-Counter „füllen", damit der nächste
             // UpdateTransitBindings()-Tick SOFORT pusht statt bis zu ~2s auf das Intervall zu warten.
             if (visible)
+            {
                 m_TransitUpdateCounter = TRANSIT_UPDATE_INTERVAL;
+                // V443.22: Sofort-Push (funktioniert auch bei Pause — IO-Muster V426.92/B7-1).
+                // Ohne dies zeigt das Panel bei pausiertem Spiel die Daten vom VORHERIGEN Save.
+                m_VehicleStatsBinding?.Update();
+                m_TransitDataBinding?.Update();
+            }
         }
 
         /// <summary>
@@ -93,9 +99,9 @@ namespace C2VM.TrafficToolEssentials.Systems.UI
         public void ResetTransitCaches()
         {
             m_CachedTransitDataJson = "{}";
-            m_LastTransitDataHash = 0;
+            m_LastTransitDataHash = int.MinValue; // V443.22: nie int.MinValue aus HashCode.Combine (D3-Muster)
             m_CachedVehicleStatsJson = "{}";
-            m_LastVehicleStatsHash = 0;
+            m_LastVehicleStatsHash = int.MinValue;
             m_CachedLinesJson.Clear();
             m_CachedLinesHash.Clear();
             m_DebugPushCounter = 0; // V426.112 DEBUG
@@ -322,9 +328,15 @@ namespace C2VM.TrafficToolEssentials.Systems.UI
             int vehHistLen = summary.VehicleHistory?.Length ?? 0;
             int vehHistLast = (vehHistLen > 0) ? summary.VehicleHistory[vehHistLen - 1] : 0;
 
+            // V443.22: TTE-Status-Counts VOR den Hash (sonst frieren die Kacheln in OEPNV-losen Staedten ein)
+            int tteIntersectionCount = m_TTEIntersectionQuery.CalculateEntityCount();
+            int greenWaveGroupCount = m_SyncGroupSystem?.GetGroupCount() ?? 0;
+            int depotZoneCount = m_DepotZoneSystem?.GetZoneCount() ?? 0;
+
             int hash = HashCode.Combine(
                 HashCode.Combine(summary.TotalLines, summary.TotalVehicles, summary.TotalPassengers, summary.TotalCapacity),
-                paxHistLen, paxHistLast, vehHistLen, vehHistLast
+                HashCode.Combine(paxHistLen, paxHistLast, vehHistLen, vehHistLast),
+                HashCode.Combine(tteIntersectionCount, greenWaveGroupCount, depotZoneCount)
             );
 
             if (hash == m_LastTransitDataHash)
@@ -363,10 +375,7 @@ namespace C2VM.TrafficToolEssentials.Systems.UI
             m_TransitJsonBuilder.Append(',');
             AppendHistoryArray(m_TransitJsonBuilder, "vehicleHistory", summary.VehicleHistory);
 
-            // V422.18: TTE Status Counts für Übersicht-Tab
-            int tteIntersectionCount = m_TTEIntersectionQuery.CalculateEntityCount();
-            int greenWaveGroupCount = m_SyncGroupSystem?.GetGroupCount() ?? 0;
-            int depotZoneCount = m_DepotZoneSystem?.GetZoneCount() ?? 0;
+            // V422.18: TTE Status Counts (berechnet VOR dem Hash, s. V443.22 oben)
             m_TransitJsonBuilder.Append($",\"tteIntersections\":{tteIntersectionCount}");
             m_TransitJsonBuilder.Append($",\"greenWaveGroups\":{greenWaveGroupCount}");
             m_TransitJsonBuilder.Append($",\"depotZones\":{depotZoneCount}");
@@ -392,7 +401,9 @@ namespace C2VM.TrafficToolEssentials.Systems.UI
                 HashCode.Combine(stats.ParkedVehicles, stats.ParkedPersonalCars, stats.TrucksImport, stats.TrucksExport),
                 HashCode.Combine(stats.TrucksIntern, stats.PassengersEnRoute, stats.CargoLoad, stats.RoadCondition),
                 HashCode.Combine(stats.AmbulanceFleet, stats.HearseFleet, stats.PoliceFleet, stats.FireFleet),
-                HashCode.Combine(stats.GarbageFleet, stats.MaintenanceFleet, stats.PostFleet, stats.ActiveBicycles)
+                HashCode.Combine(stats.GarbageFleet, stats.MaintenanceFleet, stats.PostFleet, stats.ActiveBicycles),
+                // V443.18: Traffic Flow + Prefab-Range im Hash (sonst Stale-Cache!)
+                HashCode.Combine(stats.TrafficFlow, stats.TrafficFlowRangeMin.GetHashCode(), stats.TrafficFlowRangeMax.GetHashCode())
             );
 
             // V426.112 DEBUG
@@ -483,6 +494,15 @@ namespace C2VM.TrafficToolEssentials.Systems.UI
             // V418.48: Road Condition
             m_VehicleStatsJsonBuilder.Append(",\"roadCondition\":");
             m_VehicleStatsJsonBuilder.Append(stats.RoadCondition);
+
+            // V443.18: Traffic Flow (-1 = keine Daten, 0-100 = Prozent)
+            m_VehicleStatsJsonBuilder.Append(",\"trafficFlow\":");
+            m_VehicleStatsJsonBuilder.Append(stats.TrafficFlow);
+            // V443.18: Prefab-basierte Schwellen (Vanilla-Kalibrierung)
+            m_VehicleStatsJsonBuilder.Append(",\"trafficFlowRangeMin\":");
+            m_VehicleStatsJsonBuilder.AppendFormat(System.Globalization.CultureInfo.InvariantCulture, "{0:F3}", stats.TrafficFlowRangeMin);
+            m_VehicleStatsJsonBuilder.Append(",\"trafficFlowRangeMax\":");
+            m_VehicleStatsJsonBuilder.AppendFormat(System.Globalization.CultureInfo.InvariantCulture, "{0:F3}", stats.TrafficFlowRangeMax);
 
             // V418.93: Bicycles + E-Scooters
             m_VehicleStatsJsonBuilder.Append(",\"activeBicycles\":");

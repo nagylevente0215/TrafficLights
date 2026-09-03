@@ -263,19 +263,18 @@ const ZoneCardHeader = styled.div`
   cursor: pointer;
 `;
 
+// V443.20: cursor/hover/transition ENTFERNT — der Dot ist reine Farbanzeige, kein Button.
+// Der onClick am Render war seit V401.56 leer (Color-Picker kam nie) und stoppte per
+// stopPropagation sogar die Karten-Expansion: Klick-Affordanz ohne Funktion ist
+// irrefuehrend (C5-Checkup "tote onClick-Handler"). Klicks fallen jetzt zum
+// ZoneCardHeader durch (Expansion); Farbe aendern laeuft weiter ueber das Edit-Panel.
 const ColorDot = styled.div<{ $color: string }>`
   width: 10rem;
   height: 10rem;
   border-radius: 0;
   flex-shrink: 0;
   margin-right: 10rem;
-  cursor: pointer;
   background: ${(p: { $color: string }) => p.$color};
-  transition: transform 0.15s, box-shadow 0.15s;
-  &:hover {
-    transform: scale(1.15);
-    box-shadow: 0 0 0 2rem rgba(255, 255, 255, 0.4);
-  }
 `;
 
 const ExpandButton = styled.div`
@@ -461,6 +460,35 @@ const ZoneOption = styled.div<{ $selected?: boolean }>`
   }
 `;
 
+// V400.100: Konsistent mit Edit Panel Button (war Inline-Style S.assignSubmitBtn)
+// V443.20: In styled-component gewandelt fuer &:hover nach SaveButton-Muster — der
+// wichtigste CTA des Assign-Tabs war der einzige Button ohne Hover-Feedback.
+// Zustands-Optik exakt wie der alte Inline-Merge (disabled: grau/0.4, busy: 0.6,
+// disabled gewinnt vor busy); Hover hellt NUR im klickbaren Zustand auf —
+// disabled/busy bekommen bewusst kein Feedback (C5: keine tote Affordanz).
+// Zwei Boolean-Props = max 4 CSS-Klassen, kein C2-Stylesheet-Leak.
+const AssignSubmitButton = styled.div<{ $disabled?: boolean; $busy?: boolean }>`
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 12rem 16rem;
+  background: ${(p: { $disabled?: boolean }) => p.$disabled ? 'rgba(100, 100, 100, 0.3)' : TEAL};
+  border-radius: 0;
+  font-size: 11rem;
+  font-weight: 600;
+  color: white;
+  cursor: ${(p: { $disabled?: boolean; $busy?: boolean }) => (p.$disabled || p.$busy) ? 'default' : 'pointer'};
+  text-transform: uppercase;
+  letter-spacing: 0.5rem;
+  border: none;
+  margin-top: 16rem;
+  opacity: ${(p: { $disabled?: boolean; $busy?: boolean }) => p.$disabled ? 0.4 : p.$busy ? 0.6 : 1};
+  transition: background 0.15s;
+  &:hover {
+    background: ${(p: { $disabled?: boolean; $busy?: boolean }) => p.$disabled ? 'rgba(100, 100, 100, 0.3)' : p.$busy ? TEAL : TEAL_LIGHT};
+  }
+`;
+
 // =============================================================================
 // STYLES
 // =============================================================================
@@ -472,8 +500,8 @@ const S: Record<string, CSSProperties> = {
     minWidth: '380rem',
     maxWidth: '480rem',
     maxHeight: '70vh',
-    backgroundColor: 'var(--panelColorNormal)',
-    backdropFilter: 'var(--panelBlur)',
+    backgroundColor: 'var(--ttePanelBg)',
+    backdropFilter: 'var(--ttePanelBlur)',
     borderRadius: '0',
     border: `1rem solid ${BORDER}`,
     color: TEXT_PRIMARY,
@@ -993,23 +1021,8 @@ const S: Record<string, CSSProperties> = {
     alignItems: 'center',
   },
 
-  // V400.100: Konsistent mit Edit Panel Button
-  assignSubmitBtn: {
-    display: 'flex',
-    alignItems: 'center',
-    justifyContent: 'center',
-    padding: '12rem 16rem',
-    background: TEAL,
-    borderRadius: '0',
-    fontSize: '11rem',
-    fontWeight: 600,
-    color: 'white',
-    cursor: 'pointer',
-    textTransform: 'uppercase',
-    letterSpacing: '0.5rem',
-    border: 'none',
-    marginTop: '16rem',
-  },
+  // V443.20: assignSubmitBtn (V400.100) zu styled-component AssignSubmitButton gewandelt
+  // (Hover-Faehigkeit) — Definition s. oben bei den styled-components.
 
   // V400.100: Empty State als Card
   emptyState: {
@@ -1913,38 +1926,51 @@ const PlusIcon = () => (
 // Mixed Icon Libraries: MDI, Iconoir, Lucide, Tabler
 // ============================================
 
-// MDI bus (filled) - Apache 2.0
-// Source: https://pictogrammers.com/library/mdi/icon/bus/
+// V443.23: Bus/Tram/Metro durch TTE-eigene Icons ersetzt (konsistent mit transit-operations).
+// Alle rects mit rx durch path+Q ersetzt (Cohtml ignoriert rx auf rect).
 const BusIcon = () => (
-  <svg width="24" height="24" viewBox="0 0 24 24" fill="#ffffff">
-    <path d="M18,11H6V6H18M16.5,17A1.5,1.5 0 0,1 15,15.5A1.5,1.5 0 0,1 16.5,14A1.5,1.5 0 0,1 18,15.5A1.5,1.5 0 0,1 16.5,17M7.5,17A1.5,1.5 0 0,1 6,15.5A1.5,1.5 0 0,1 7.5,14A1.5,1.5 0 0,1 9,15.5A1.5,1.5 0 0,1 7.5,17M4,16C4,16.88 4.39,17.67 5,18.22V20A1,1 0 0,0 6,21H7A1,1 0 0,0 8,20V19H16V20A1,1 0 0,0 17,21H18A1,1 0 0,0 19,20V18.22C19.61,17.67 20,16.88 20,16V6C20,2.5 16.42,2 12,2C7.58,2 4,2.5 4,6V16Z" />
+  <svg width="24" height="24" viewBox="0 0 64 64" fill="none"
+    stroke="#ffffff" strokeWidth="4" strokeLinecap="round" strokeLinejoin="round">
+    <path d="M21 6 L43 6 Q52 6 52 15 L52 41 Q52 50 43 50 L21 50 Q12 50 12 41 L12 15 Q12 6 21 6 Z" />
+    <path d="M26 12 H38" />
+    <path d="M22 17 L42 17 Q45 17 45 20 L45 29 Q45 32 42 32 L22 32 Q19 32 19 29 L19 20 Q19 17 22 17 Z" />
+    <circle cx="21" cy="41" r="2" fill="#ffffff" stroke="none" />
+    <circle cx="43" cy="41" r="2" fill="#ffffff" stroke="none" />
+    <path d="M12 21 a4 4 0 0 0 0 8" />
+    <path d="M52 21 a4 4 0 0 1 0 8" />
+    <path d="M16 50 v3 a4.5 4.5 0 0 0 9 0 v-3" />
+    <path d="M39 50 v3 a4.5 4.5 0 0 0 9 0 v-3" />
   </svg>
 );
 
-// Iconoir tram (stroke) - MIT License
-// Source: https://iconoir.com - Frontal view with pantograph
 const TramIcon = () => (
-  <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="#ffffff" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round">
-    <path d="M9.609 3H14.39C17.535 3 19.107 3 20.054 3.986C21 4.971 21 6.602 21 9.863V21H3V9.863C3 6.602 3 4.971 3.946 3.986C4.893 3 6.465 3 9.609 3Z" />
-    <path d="M3 13L21 13" />
-    <path d="M7.5 17.5L7.509 17.5" />
-    <path d="M16.5 17.5L16.509 17.5" />
-    <path d="M10 3V1M14 3V1" />
-    <path d="M12 1H14M10 1H12" />
+  <svg width="24" height="24" viewBox="0 0 64 64" fill="none"
+    stroke="#ffffff" strokeWidth="4" strokeLinecap="round" strokeLinejoin="round">
+    <path d="M20 14 Q22 9 27 9 H37 Q42 9 44 14" />
+    <path d="M28 9 H36 L35 18 H29 Z" />
+    <path d="M24 18 L40 18 Q49 18 49 27 L49 45 Q49 54 40 54 L24 54 Q15 54 15 45 L15 27 Q15 18 24 18 Z" />
+    <path d="M25 25 L39 25 Q42 25 42 28 L42 35 Q42 38 39 38 L25 38 Q22 38 22 35 L22 28 Q22 25 25 25 Z" />
+    <circle cx="23" cy="46" r="2" fill="#ffffff" stroke="none" />
+    <circle cx="41" cy="46" r="2" fill="#ffffff" stroke="none" />
+    <path d="M22 54 L18 61" />
+    <path d="M42 54 L46 61" />
   </svg>
 );
 
-// Lucide tram-front (stroke) - ISC License
-// Source: https://lucide.dev - Frontal view WITHOUT pantograph = Metro/Subway
+// V443.23: Metro aus transit-operations (Tunnelbogen + Kapselfront + Kupplung)
 const MetroIcon = () => (
-  <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="#ffffff" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-    <rect width="16" height="16" x="4" y="3" rx="2" fill="none" />
-    <path d="M4 11h16" />
-    <path d="M12 3v8" />
-    <path d="m8 19-2 3" />
-    <path d="m18 22-2-3" />
-    <path d="M8 15h.01" />
-    <path d="M16 15h.01" />
+  <svg width="24" height="24" viewBox="0 0 18 18" fill="none">
+    <path d="M2 14.5 L2 9 C2 4.8 5 2.5 9 2.5 C13 2.5 16 4.8 16 9 L16 14.5" stroke="#ffffff" strokeWidth="1.1" strokeLinecap="round" opacity="0.4" />
+    <path d="M4.8 14.2 L4.8 7.8 C4.8 5.8 6.4 4.8 9 4.8 C11.6 4.8 13.2 5.8 13.2 7.8 L13.2 14.2" stroke="#ffffff" strokeWidth="1.35" strokeLinecap="round" strokeLinejoin="round" />
+    <path d="M5.4 9 L12.6 9" stroke="#ffffff" strokeWidth="1.1" strokeLinecap="round" />
+    <path d="M7.6 5 L7.6 9" stroke="#ffffff" strokeWidth="0.85" strokeLinecap="round" opacity="0.35" />
+    <path d="M10.4 5 L10.4 9" stroke="#ffffff" strokeWidth="0.85" strokeLinecap="round" opacity="0.35" />
+    <circle cx="6.6" cy="11.5" r="1" fill="#ffffff" />
+    <circle cx="11.4" cy="11.5" r="1" fill="#ffffff" />
+    <path d="M8.3 14.2 L8.3 15 M9.7 14.2 L9.7 15" stroke="#ffffff" strokeWidth="1.1" strokeLinecap="round" />
+    <path d="M7.8 15 L10.2 15" stroke="#ffffff" strokeWidth="1.1" strokeLinecap="round" />
+    <path d="M2.5 16 L15.5 16" stroke="#ffffff" strokeWidth="1.0" strokeLinecap="round" />
+    <path d="M4 15.4 L4 16.6 M7 15.4 L7 16.6 M10 15.4 L10 16.6 M13 15.4 L13 16.6" stroke="#ffffff" strokeWidth="0.9" strokeLinecap="round" opacity="0.5" />
   </svg>
 );
 
@@ -2880,10 +2906,9 @@ export default function DepotZonesPanel({ onClose, selectedLineId, selectedLineN
                       >
                         {/* Zone Card Header */}
                         <ZoneCardHeader onClick={() => handleToggleExpand(zone.id)}>
-                          <ColorDot
-                            $color={zone.color}
-                            onClick={(e) => { e.stopPropagation(); /* V401.56: Color picker hier */ }}
-                          />
+                          {/* V443.20: leerer V401.56-onClick (+stopPropagation) entfernt —
+                              Klick faellt zur Karten-Expansion durch, s. ColorDot-Definition */}
+                          <ColorDot $color={zone.color} />
                           <div style={S.zcInfo}>
                             <div style={S.zcName}>{zone.name}</div>
                             <div style={S.zcStatsContainer}>
@@ -3245,22 +3270,17 @@ export default function DepotZonesPanel({ onClose, selectedLineId, selectedLineN
                     })}
                   </div>
 
-                  {/* Submit button */}
-                  <div
-                    style={
-                      selectedZoneId === null
-                        ? m(S.assignSubmitBtn, { opacity: 0.4, cursor: 'default', background: 'rgba(100, 100, 100, 0.3)' })
-                        : isAssigning
-                          ? m(S.assignSubmitBtn, { opacity: 0.6, cursor: 'default' })
-                          : S.assignSubmitBtn
-                    }
+                  {/* Submit button — V443.20: styled-component mit Hover (Zustands-Optik unveraendert) */}
+                  <AssignSubmitButton
+                    $disabled={selectedZoneId === null}
+                    $busy={isAssigning}
                     onClick={selectedZoneId !== null && !isAssigning ? handleAssignZone : undefined}
                   >
                     {isAssigning
                       ? t('DEPOT_ZONES_Assigning', 'Wird zugewiesen...')
                       : t('DEPOT_ZONES_AssignAction', 'Zuweisen')
                     }
-                  </div>
+                  </AssignSubmitButton>
                 </>
               ) : (
                 <div style={S.emptyState}>

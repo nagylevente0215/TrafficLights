@@ -58,15 +58,17 @@
   LdtRetirementNotice: "Lane Direction Tool has now been retired and succeeded by Traffic mod from krzychu124. Thank you for using LDT.",
   
   // Custom Phase Optionen
+  PriorityFor: "Vorrang für",
   PrioritiseTrack: "Individualverkehr priorisieren",
   PrioritisePublicCar: "ÖPNV priorisieren",
   PrioritisePedestrian: "Fußgänger priorisieren",
   PrioritiseBicycle: "Radfahrer priorisieren",
   
-  // Custom Phase Optionen - Tooltips
-  PrioritiseTrackTooltip: "Gibt Fahrspuren für normale Fahrzeuge (Autos, LKW) während dieser Ampelphase Vorrang",
-  PrioritisePublicCarTooltip: "Gibt ÖPNV-Fahrspuren (Busse, Straßenbahnen) während dieser Ampelphase Vorrang",
-  PrioritisePedestrianTooltip: "Gibt Fußgängerüberwegen während dieser Ampelphase Vorrang",
+  // V443.19: Tooltips korrigiert (Jens [2c]: Auto = Strassenverkehr, nicht Tram-fokussiert;
+  // [2c1]: sequential = kein Einfluss, am Code belegt CSM:1270 prueft nur m_Priority>0).
+  PrioritiseTrackTooltip: "Standard: Normaler Straßenverkehr. Straßenbahnen behalten dabei ihre reguläre Vorrangstellung. Im sequentiellen Modus ohne Einfluss.",
+  PrioritisePublicCarTooltip: "ÖPNV-Busspuren erhalten Vorrang bei der Phasenauswahl. Im sequentiellen Modus ohne Einfluss.",
+  PrioritisePedestrianTooltip: "Fußgängerüberwege erhalten Vorrang bei der Phasenauswahl. Im sequentiellen Modus ohne Einfluss.",
   PrioritiseBicycleTooltip: "Gibt Radwegen während dieser Ampelphase Vorrang",
   
   // Custom Phase Anpassungen
@@ -86,7 +88,9 @@
   GreenWaveSlidersIgnored: "Bei aktiver Grüner Welle werden diese Werte durch Standardwerte ersetzt, um vorhersagbares Timing zu gewährleisten.",
   SequentialSlidersIgnored: "Im Sequentiellen Modus ist die Phasenreihenfolge fest — diese Einstellung beeinflusst nur die Phasenauswahl.",
   UnassignedLanesWarning: "{0} Spur(en) / Übergang(e) keiner Phase zugewiesen — immer Rot.",
-  InfoBannerDefault: "Fahre mit der Maus über die Info-Icons für detaillierte Beschreibungen.",
+  InfoBannerDefault: "Fahre mit der Maus über Elemente für Beschreibungen.",
+  AddPhaseHover: "Neue Phase hinzufügen (max. 16 pro Kreuzung).",
+  SelectAllHover: "Alle Phasen für Kopieren/Löschen aus- oder abwählen.",
 
   // Custom Phase Statistiken
   Statistics: "Statistiken",
@@ -328,7 +332,8 @@
   OnApproachShort: "Zufahrt",
   OnApproachTooltip: "Fahrzeuge auf den Zufahrtsstraßen zu dieser Kreuzung",
   // V420.27.16: Traffic Panel fehlende Keys
-  CustomPhaseDesc: "Volle manuelle Kontrolle",
+  // V443.23: Fokus auf manuelles Phasendesign (Jens: "Kern-Feature, nicht DynPhase")
+  CustomPhaseDesc: "Ampelphasen frei gestalten — Grundlage für Grüne Welle und selbstjustierende Phasen.",
   FlowHigh: "Hoher Durchfluss",
   FlowLow: "Wenig Durchfluss",
   FlowMedium: "Normaler Durchfluss",
@@ -363,9 +368,15 @@
   DynPhase_ActiveDetail: "Justiert die Phasendauern nach jedem abgeschlossenen Messfenster.",
   DynPhase_WindowHover: "Das Messfenster: Jedes Segment ist ein Phasenstart. Sobald jede Phase ihre Umläufe hatte, werden die Dauern angepasst.",
   DynPhase_ResetHover: "Neue Erhebung starten: Verwirft die gelernten Dauern und die Kalibrierung dieser Kreuzung und misst von vorn.",
+  DynPhase_Tuning: "Feinjustierung läuft",
   DynPhase_ResetShort: "Neu starten",
   DynPhase_ActivityHover: "Letzte Anpassungen, neueste links. Grün = Phase verlängert, Orange = verkürzt, Grau = Runde ohne Änderung.",
-  DynPhase_CalibrationHover: "Kalibrierung: Die ersten 3 Runden beobachten je einen Umlauf und justieren schnell — danach bestimmt der gewählte Modus das Tempo.",
+  DynPhase_CalibrationHover: "Kalibrierung: Die ersten Runden beobachten je einen Umlauf und justieren schnell — danach bestimmt der gewählte Modus das Tempo.",
+  DynPhase_LockHover: "Phase ausnehmen: Deine Min/Max/Ziel-Werte bleiben aktiv, die Automatik überspringt diese Phase.",
+  DynPhase_UnlockHover: "Phase wieder der Automatik übergeben.",
+  DynPhase_AllOnFloorHint: "Alle Phasen auf Mindestdauer — bei wenig Verkehr verteilt die Automatik gleichmäßig.",
+  DynPhase_AllLockedHint: "Alle Phasen ausgenommen — die Automatik hat nichts mehr zu regeln.",
+  DynPhase_PhaseLockedHint: "Von der Automatik ausgenommen — deine Min/Max/Ziel-Werte gelten.",
   DynPhaseForcesSequential: "Selbstjustierende Phasen laufen während der Aktivierung in fester Reihenfolge",
   DynPhase_StandardLockedHover: "Nicht wählbar: Die Automatik braucht für saubere Messungen eine feste Reihenfolge. Nach dem Deaktivieren gilt deine Wahl wieder.",
   DynPhase_FlowShort: "Durchsatz",

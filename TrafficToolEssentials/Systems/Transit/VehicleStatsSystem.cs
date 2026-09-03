@@ -49,7 +49,7 @@ namespace C2VM.TrafficToolEssentials.Systems.Transit
         [ReadOnly] public ComponentLookup<Game.Objects.OutsideConnection> OutsideConnectionLookup;
 
         [ReadOnly] public BufferLookup<Game.Vehicles.Passenger> PassengerLookup;
-        [ReadOnly] public BufferLookup<Game.Economy.Resources> ResourcesLookup;
+        // V443.22: ResourcesLookup ENTFERNT (write-only, nie in Execute gelesen — CS0414 schweigt bei non-const)
 
         [WriteOnly] public NativeArray<VehicleStatsRawData> Results;
 
@@ -244,7 +244,6 @@ namespace C2VM.TrafficToolEssentials.Systems.Transit
         private ComponentLookup<Game.Common.Owner> m_OwnerLookup;  // V418.43
         private ComponentLookup<Game.Objects.OutsideConnection> m_OutsideConnectionLookup;
         private BufferLookup<Game.Vehicles.Passenger> m_PassengerLookup;
-        private BufferLookup<Game.Economy.Resources> m_ResourcesLookup;
         // V422.25b: OwnedVehicle/Car Lookups entfernt
 
         // V418.32: Combined query for all active vehicles (PKW + LKW + Taxi)
@@ -262,6 +261,16 @@ namespace C2VM.TrafficToolEssentials.Systems.Transit
         private int m_RoadConditionPartialCount = 0;
         private bool m_RoadConditionInProgress = false;
 
+        // V443.18: Traffic Flow (gewichtetes Tagesmittel ueber alle Roads)
+        private EntityQuery m_TrafficFlowQuery;
+        private float m_LastTrafficFlowTime = 0f;
+        private int m_CachedTrafficFlow = -1; // -1 = keine Daten (ehrlicher No-Data-Zustand)
+        private ComponentLookup<Road> m_RoadLookup;
+        // V443.18: Prefab-basierte Schwellen (aus InfoviewNetStatusData, wie FlowRiversSystem)
+        private EntityQuery m_NetStatusQuery;
+        private float m_TrafficFlowRangeMin = -1f; // -1 = noch nicht geladen
+        private float m_TrafficFlowRangeMax = -1f;
+
         // V418.35: Removed Two-Phase fields (caused memory leak with TempJob + 2s interval)
         // Now using Schedule().Complete() in same frame - Burst makes this fast enough
 
@@ -275,6 +284,7 @@ namespace C2VM.TrafficToolEssentials.Systems.Transit
         private VehicleStats m_Stats = new VehicleStats();
         private float m_LastUpdateTime = 0f;
         private const float UPDATE_INTERVAL = 2.0f; // Update every 2 seconds
+        private float m_LastFleetUpdateTime = 0f; // V443.22: Fleet-Drossel (Gebaeude-Queries alle ~10s statt 2s)
 
         // V418.49: Road Condition Round Robin
         private const int ROAD_CONDITION_BATCH_SIZE = 2000;
@@ -587,6 +597,28 @@ namespace C2VM.TrafficToolEssentials.Systems.Transit
             // V418.48: Initialize lookup
             m_NetConditionLookup = GetComponentLookup<NetCondition>(true);
 
+            // V443.18: Traffic Flow Query — Road + Edge + Aggregated, Exclude Native/Deleted/Temp
+            // Native-Ausschluss haelt Map-Rand-Autobahnen raus (gleiche Grundgesamtheit wie Vanilla)
+            m_TrafficFlowQuery = GetEntityQuery(new EntityQueryDesc
+            {
+                All = new ComponentType[]
+                {
+                    ComponentType.ReadOnly<Road>(),
+                    ComponentType.ReadOnly<Edge>(),
+                    ComponentType.ReadOnly<Game.Net.Aggregated>()
+                },
+                None = new ComponentType[]
+                {
+                    ComponentType.ReadOnly<Deleted>(),
+                    ComponentType.ReadOnly<Temp>(),
+                    ComponentType.ReadOnly<Game.Common.Native>()
+                }
+            });
+            m_RoadLookup = GetComponentLookup<Road>(true);
+
+            // V443.18: Prefab-Query fuer Traffic Flow Schwellen (InfoviewNetStatusData)
+            m_NetStatusQuery = GetEntityQuery(ComponentType.ReadOnly<Game.Prefabs.InfoviewNetStatusData>());
+
             // V418.51: History-Komponente Query + TimeSystem
             m_HistoryQuery = GetEntityQuery(ComponentType.ReadWrite<VehicleStatsHistoryComponent>());
             m_TimeSystem = World.GetOrCreateSystemManaged<TimeSystem>();
@@ -600,7 +632,6 @@ namespace C2VM.TrafficToolEssentials.Systems.Transit
             m_OwnerLookup = GetComponentLookup<Game.Common.Owner>(true);  // V418.43
             m_OutsideConnectionLookup = GetComponentLookup<Game.Objects.OutsideConnection>(true);
             m_PassengerLookup = GetBufferLookup<Game.Vehicles.Passenger>(true);
-            m_ResourcesLookup = GetBufferLookup<Game.Economy.Resources>(true);
             // V422.25b: OwnedVehicle/Car Init entfernt
 
             // V418.34: Persistent array for Burst aggregation (8 counters)
@@ -655,11 +686,18 @@ namespace C2VM.TrafficToolEssentials.Systems.Transit
             m_LastRoadConditionTime = 0f;  // Allow immediate recalc
             m_CachedRoadCondition = 100;   // Safe default
 
+            // V443.18: Traffic Flow reset
+            m_LastTrafficFlowTime = 0f;
+            m_CachedTrafficFlow = -1;
+            m_TrafficFlowRangeMin = -1f; // erzwingt Neuladen der Prefab-Schwellen
+            m_TrafficFlowRangeMax = -1f;
+
             // ═══════════════════════════════════════════════════════════════
             // Fleet Update State — Reset timers only, NOT validity flags!
             // V418.90: m_FleetQueriesValid/m_ServiceQueriesValid NICHT resetten!
             // ═══════════════════════════════════════════════════════════════
-            // V422.27: m_FleetUpdatePhase/m_LastFleetUpdateTime entfernt (V422.25)
+            // V422.27: m_FleetUpdatePhase entfernt (V422.25)
+            m_LastFleetUpdateTime = 0f; // V443.22: Fleet-Drossel nach Load sofort ausfuehren
 
             // ═══════════════════════════════════════════════════════════════
             // History Entity — DESTROY old entity to prevent bleeding between saves!
@@ -684,6 +722,18 @@ namespace C2VM.TrafficToolEssentials.Systems.Transit
             m_HistoryEntity = Entity.Null;
             m_LastHistoryCount = 0;
 
+            // V443.35 (M-3, Persistierungs-Audit): ZOMBIE-SELF-HEALING fuer die History-Singleton-Entity —
+            // dieselbe Klasse wie der V442.96-Manager-Fund ("8 manager entities found"): Saves aus der Zeit
+            // VOR dem V422.15-Preload-Destroy koennen je Session eine weitere History-Entity akkumuliert
+            // haben; Preload (:654) und der V418.92-Block oben raeumen nur die EIGENE Runtime-Referenz ab,
+            // nie deserialisierte Alt-Bestaende. EnsureHistoryEntity nimmt entities[0] — Query-Reihenfolge-
+            // abhaengig, d.h. der Chart konnte zwischen Loads zwischen verschiedenen Historien springen.
+            // Zeitpunkt bewusst HIER und nicht im Preload: onGamePreload feuert VOR dem Deserialize (Decomp
+            // GameManager.cs:1023, dort existieren die Zombies noch nicht), onGameLoadingComplete danach (:1126);
+            // die Runtime-Referenz ist hier bereits Entity.Null, EnsureHistoryEntity findet danach nur den
+            // Ueberlebenden. Kein Schema-Bump (reine Runtime-Bereinigung, Save wird beim naechsten Speichern sauber).
+            HealHistoryZombies();
+
             // Reset cached history arrays
             m_CachedTotalHistory = System.Array.Empty<int>();
             m_CachedCarHistory = System.Array.Empty<int>();
@@ -695,6 +745,8 @@ namespace C2VM.TrafficToolEssentials.Systems.Transit
             // General State
             // ═══════════════════════════════════════════════════════════════
             m_Stats = new VehicleStats();
+            m_Stats.RoadCondition = m_CachedRoadCondition; // V443.22: Cached Default (100) sofort uebernehmen — sonst zeigt Frontend 0% rot bis zur ersten FinalizeRoadCondition
+            m_Stats.TrafficFlow = -1; // V443.18: -1 = "keine Daten" (sonst zeigt Frontend 0% statt --)
             m_LastUpdateTime = 0f;
 
             Mod.LogDebug($"[VehicleStats] V418.90: State reset for savegame load (Purpose={purpose}, Mode={mode})"); // V442.41: DEBUG (Load-Spur)
@@ -747,7 +799,6 @@ namespace C2VM.TrafficToolEssentials.Systems.Transit
             m_OwnerLookup.Update(this);  // V418.43
             m_OutsideConnectionLookup.Update(this);
             m_PassengerLookup.Update(this);
-            m_ResourcesLookup.Update(this);
             // V422.25b: OwnedVehicle/Car Update entfernt
 
             // V418.35: Single-frame execution - Schedule().Complete() with immediate Dispose
@@ -778,7 +829,6 @@ namespace C2VM.TrafficToolEssentials.Systems.Transit
                     OwnerLookup = m_OwnerLookup,  // V418.43
                     OutsideConnectionLookup = m_OutsideConnectionLookup,
                     PassengerLookup = m_PassengerLookup,
-                    ResourcesLookup = m_ResourcesLookup,
                     Results = results
                 };
 
@@ -793,6 +843,9 @@ namespace C2VM.TrafficToolEssentials.Systems.Transit
 
                 // V418.49: Update Road Condition (Round Robin)
                 UpdateRoadConditionRoundRobin(currentTime);
+
+                // V443.18: Update Traffic Flow (10s-Kadenz, managed)
+                UpdateTrafficFlow(currentTime);
             }
             catch (Exception ex)
             {
@@ -834,6 +887,11 @@ namespace C2VM.TrafficToolEssentials.Systems.Transit
         private void UpdateFleetSizes()
         {
             if (!m_FleetQueriesValid) return;
+            // V443.22: Drossel — Fleet-Werte aendern sich nur bei Gebaeudebau/-upgrade,
+            // 7x ToEntityArray + rekursive TryGetCombinedComponent alle 2s war unnoetig.
+            float currentTime = (float)SystemAPI.Time.ElapsedTime;
+            if (currentTime - m_LastFleetUpdateTime < 10f) return;
+            m_LastFleetUpdateTime = currentTime;
 
             try
             {
@@ -937,6 +995,7 @@ namespace C2VM.TrafficToolEssentials.Systems.Transit
         }
 
         // V418.76/V426.109: Generic fleet calculation — managed, runs every ~10s
+        // (V443.22: 10s-Drossel in UpdateFleetSizes, da Fleet-Werte sich nur bei Gebaeudebau aendern)
         private int CalculateFleetSize<T>(EntityQuery query, EntityManager em, Func<T, float, int> capacityCalculator)
             where T : unmanaged, IComponentData, Game.Prefabs.ICombineData<T>
         {
@@ -1174,6 +1233,8 @@ namespace C2VM.TrafficToolEssentials.Systems.Transit
                 using var entities = m_HistoryQuery.ToEntityArray(Allocator.Temp);
                 if (entities.Length > 0)
                 {
+                    // V443.35: Nach HealHistoryZombies (OnGameLoadingComplete) ist hoechstens EINE Entity in
+                    // der Query — entities[0] ist damit eindeutig, nicht mehr Query-Reihenfolge-abhaengig.
                     m_HistoryEntity = entities[0];
 
                     // V418.91: Stelle sicher dass auch der Marker-Buffer existiert
@@ -1192,6 +1253,46 @@ namespace C2VM.TrafficToolEssentials.Systems.Transit
             EntityManager.AddComponentData(m_HistoryEntity, new VehicleStatsHistoryComponent());
             EntityManager.AddBuffer<VehicleStatsHistoryMarker>(m_HistoryEntity);
             Mod.LogDebug("[VehicleStats] Created history entity with marker buffer");
+        }
+
+        /// <summary>
+        /// V443.35 (M-3): Self-Healing nach dem V442.96-Muster (SyncGroupSystem.CreateOrFindManagerEntity):
+        /// tragen Alt-Saves mehrere History-Entities, ueberlebt die mit den MEISTEN Samples (Count), alle
+        /// anderen werden zerstoert — einmalig, danach ist der Save dauerhaft sauber. Aufruf s. OnGameLoadingComplete.
+        /// Die Temp-Kopie der Query ist von den DestroyEntity-Strukturaenderungen unabhaengig (V442.96-Praezedenz).
+        /// </summary>
+        private void HealHistoryZombies()
+        {
+            if (m_HistoryQuery.IsEmpty)
+                return;
+
+            using var entities = m_HistoryQuery.ToEntityArray(Allocator.Temp);
+            if (entities.Length <= 1)
+                return;
+
+            Entity survivor = Entity.Null;
+            int bestCount = -1;
+            foreach (var candidate in entities)
+            {
+                int count = EntityManager.GetComponentData<VehicleStatsHistoryComponent>(candidate).Count;
+                if (count > bestCount)
+                {
+                    bestCount = count;
+                    survivor = candidate;
+                }
+            }
+
+            int destroyed = 0;
+            foreach (var candidate in entities)
+            {
+                if (candidate != survivor)
+                {
+                    EntityManager.DestroyEntity(candidate);
+                    destroyed++;
+                }
+            }
+
+            Mod.LogWarn($"[VehicleStats] {entities.Length} history entities found (legacy accumulation) — kept Index={survivor.Index} ({bestCount} sample(s)), destroyed {destroyed} zombie history entities");
         }
 
         /// <summary>
@@ -1259,7 +1360,7 @@ namespace C2VM.TrafficToolEssentials.Systems.Transit
         }
 
         // V418.49: Road Condition mit Round Robin
-        // Verteilt ~12.000 Entities auf mehrere Frames (~2000/Frame)
+        // Verarbeitet ~12.000 Entities in Batches a 2000, ein Batch pro 2s-Aggregationszyklus
         private void UpdateRoadConditionRoundRobin(float currentTime)
         {
             // === Phase 1: Keine Berechnung läuft — prüfe ob Zeit für neue Runde ===
@@ -1360,9 +1461,6 @@ namespace C2VM.TrafficToolEssentials.Systems.Transit
 
         /// <summary>
         /// V418.49: Finalize Round Robin — berechne Ergebnis und cleanup
-        /// </summary>
-        /// <summary>
-        /// V418.49: Finalize Round Robin — berechne Ergebnis und cleanup
         /// V418.77: Timer am Ende zurücksetzen für Ruhephase zwischen Runden
         /// </summary>
         private void FinalizeRoadCondition(float currentTime)
@@ -1373,10 +1471,13 @@ namespace C2VM.TrafficToolEssentials.Systems.Transit
             }
             else
             {
-                // Wear in Condition% umrechnen
-                // 0 wear = 100%, 1 wear = 75%, 3 wear = 25%, 4+ wear = 0%
+                // V443.17: Wear in Condition% umrechnen — Decomp-belegt:
+                // NetDeteriorationSystem clampt m_Wear auf [0, 10] (math.min(..., 10f)),
+                // Vanilla GetMaintenancePriority normalisiert via cmax(wear) / 10f * 100f.
+                // Alte Formel (100 - wear*25) skalierte auf [0,4] statt [0,10] und clampte
+                // alles ab wear>=4 auf 0% — die oberen 60% des Bereichs waren unsichtbar.
                 float avgWearTotal = (float)(m_RoadConditionPartialWear / m_RoadConditionPartialCount);
-                float conditionPercent = 100f - (avgWearTotal * 25f);
+                float conditionPercent = 100f * (1f - avgWearTotal / 10f);
                 m_CachedRoadCondition = (int)math.clamp(conditionPercent, 0f, 100f);
             }
 
@@ -1389,6 +1490,110 @@ namespace C2VM.TrafficToolEssentials.Systems.Transit
             // V418.77: Timer am ENDE zurücksetzen — garantiert 10s Pause nach jeder Runde
             m_LastRoadConditionTime = currentTime;
             m_RoadConditionInProgress = false;
+        }
+
+        /// <summary>
+        /// V443.18: Laedt die Vanilla Traffic-Flow-Schwellen aus dem Prefab (einmalig).
+        /// Muster: FlowRiversSystem.EnsureVanillaVolumeNorm (Decomp-belegt).
+        /// </summary>
+        private void EnsureTrafficFlowRange()
+        {
+            if (m_TrafficFlowRangeMin >= 0f) return; // bereits geladen
+            if (m_NetStatusQuery.IsEmptyIgnoreFilter) return; // Prefabs noch nicht da
+
+            m_TrafficFlowRangeMin = 0f;
+            m_TrafficFlowRangeMax = 1f; // Fallback
+            var stats = m_NetStatusQuery.ToComponentDataArray<Game.Prefabs.InfoviewNetStatusData>(Unity.Collections.Allocator.Temp);
+            for (int i = 0; i < stats.Length; i++)
+            {
+                if (stats[i].m_Type != Game.Prefabs.NetStatusType.TrafficFlow)
+                    continue;
+                float rMin = stats[i].m_Range.min;
+                float rMax = stats[i].m_Range.max;
+                if (math.isfinite(rMin) && math.isfinite(rMax) && rMax > rMin + 0.001f)
+                {
+                    m_TrafficFlowRangeMin = rMin;
+                    m_TrafficFlowRangeMax = rMax;
+                    Mod.LogDebug($"[TrafficFlow] Vanilla range loaded: [{rMin:F3}, {rMax:F3}]");
+                }
+                break;
+            }
+            stats.Dispose();
+
+            // Ans Frontend geben (fuer Farbschwellen-Kalibrierung)
+            m_Stats.TrafficFlowRangeMin = m_TrafficFlowRangeMin;
+            m_Stats.TrafficFlowRangeMax = m_TrafficFlowRangeMax;
+        }
+
+        /// <summary>
+        /// V443.18: Traffic Flow — gewichtetes Tagesmittel ueber alle Roads.
+        /// Formel: Sigma(flowSpeed_i * weight_i) / Sigma(weight_i) * 100.
+        /// flowSpeed = saturate((dist0+dist1) / (dur0+dur1)) per Road (Decomp NetUtils.cs:760-762).
+        /// weight = csum(dist0+dist1) = tageskumulierte Fahrleistung.
+        /// Ergebnis: 0-100% (100 = alle Fahrzeuge am Tempolimit), -1 = keine Daten.
+        /// </summary>
+        private void UpdateTrafficFlow(float currentTime)
+        {
+            if (currentTime - m_LastTrafficFlowTime < 10f) return;
+            m_LastTrafficFlowTime = currentTime;
+
+            // V443.18: Prefab-Schwellen einmalig laden
+            EnsureTrafficFlowRange();
+
+            try
+            {
+                m_RoadLookup.Update(this);
+                var entities = m_TrafficFlowQuery.ToEntityArray(Unity.Collections.Allocator.Temp);
+
+                if (entities.Length == 0)
+                {
+                    m_CachedTrafficFlow = -1;
+                    m_Stats.TrafficFlow = m_CachedTrafficFlow;
+                    entities.Dispose();
+                    return;
+                }
+
+                double sumWeightedFlow = 0;
+                double sumWeight = 0;
+
+                for (int i = 0; i < entities.Length; i++)
+                {
+                    if (!m_RoadLookup.TryGetComponent(entities[i], out var road))
+                        continue;
+
+                    // Decomp NetUtils.cs:757: dur = dur0 + dur1, dist = dist0 + dist1
+                    float4 dur = road.m_TrafficFlowDuration0 + road.m_TrafficFlowDuration1;
+                    float4 dist = road.m_TrafficFlowDistance0 + road.m_TrafficFlowDistance1;
+
+                    // Gewicht = tageskumulierte Fahrleistung (leere Strassen fallen raus)
+                    float w = math.csum(dist);
+                    if (w < 0.001f) continue;
+
+                    // Decomp NetUtils.cs:760-762: flowSpeed = saturate(dist / dur)
+                    // Guard: dur <= 0 => flowSpeed = 0 (kein Verkehr = kein Fluss)
+                    float4 flowSpeed = math.select(float4.zero, math.saturate(dist / dur), dur > 0.001f);
+
+                    // Tagesmittel (csum / 4 Buckets)
+                    float avgFlow = math.csum(flowSpeed) / 4f;
+                    sumWeightedFlow += avgFlow * w;
+                    sumWeight += w;
+                }
+
+                entities.Dispose();
+
+                if (sumWeight > 0.001)
+                    m_CachedTrafficFlow = (int)math.round((float)(sumWeightedFlow / sumWeight) * 100f);
+                else
+                    m_CachedTrafficFlow = -1;
+
+                m_Stats.TrafficFlow = m_CachedTrafficFlow;
+            }
+            catch (Exception ex)
+            {
+                Mod.LogError($"[TrafficFlow] Calculation failed: {ex.Message}");
+                m_CachedTrafficFlow = -1;
+                m_Stats.TrafficFlow = m_CachedTrafficFlow;
+            }
         }
 
         // Public API
@@ -1439,6 +1644,11 @@ namespace C2VM.TrafficToolEssentials.Systems.Transit
 
         // V418.48: Road Condition (0-100%)
         public int RoadCondition;
+
+        // V443.18: Traffic Flow (0-100%, -1 = keine Daten)
+        public int TrafficFlow;
+        public float TrafficFlowRangeMin;
+        public float TrafficFlowRangeMax;
 
         // V397: Per-category history for separate charts
         public int[] History;

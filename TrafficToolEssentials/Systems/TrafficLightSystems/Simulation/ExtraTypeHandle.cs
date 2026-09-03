@@ -51,6 +51,13 @@ public struct ExtraTypeHandle
     [ReadOnly]
     public ComponentLookup<SecondaryLane> m_SecondaryLane;
 
+    // V443.28 (GC-1-Abschluss): Track-Overlap-Erkennung fuer Tram-Crosswalks in
+    // CustomStateMachine.CalculatePriority — dieselbe Formel-Quelle wie Init und Panel
+    // (NodeUtils.IsConfigurableCrosswalk). Read-only: LaneOverlap wird nur vom
+    // LaneOverlapSystem (Modification-Phase) geschrieben, nie in der Simulation.
+    [ReadOnly]
+    public BufferLookup<LaneOverlap> m_LaneOverlap;
+
     /// <summary>V426.60: Filter für Trailer-Entities (Controller = wird von anderem Fahrzeug gesteuert)</summary>
     [ReadOnly]
     public ComponentLookup<Controller> m_VehicleController;
@@ -69,6 +76,7 @@ public struct ExtraTypeHandle
         m_TrackLane = state.GetComponentLookup<TrackLane>(isReadOnly: true);
         m_PedestrianLane = state.GetComponentLookup<PedestrianLane>(isReadOnly: true);
         m_SecondaryLane = state.GetComponentLookup<SecondaryLane>(isReadOnly: true);
+        m_LaneOverlap = state.GetBufferLookup<LaneOverlap>(isReadOnly: true); // V443.28
         m_VehicleController = state.GetComponentLookup<Controller>(isReadOnly: true); // V426.60
     }
 
@@ -86,6 +94,7 @@ public struct ExtraTypeHandle
         m_TrackLane.Update(ref state);
         m_PedestrianLane.Update(ref state);
         m_SecondaryLane.Update(ref state);
+        m_LaneOverlap.Update(ref state); // V443.28
         m_VehicleController.Update(ref state); // V426.60
         return this;
     }

@@ -63,7 +63,7 @@ public class PredefinedPatternsProcessor
 
     public static void SetupSplitPhasing(ref InitializeTrafficLightsJob job, DynamicBuffer<ConnectedEdge> connectedEdges, DynamicBuffer<SubLane> subLanes, out int groupCount, ref TrafficLights trafficLights)
     {
-        NativeHashMap<Entity, NodeUtils.LaneConnection> laneConnectionMap = NodeUtils.GetLaneConnectionMap(Allocator.Temp, subLanes, connectedEdges, job.m_ExtraTypeHandle.m_SubLane, job.m_ExtraTypeHandle.m_Lane);
+        NativeHashMap<Entity, NodeUtils.LaneConnection> laneConnectionMap = NodeUtils.GetLaneConnectionMap(Allocator.Temp, subLanes, connectedEdges, job.m_ExtraTypeHandle.m_SubLane, job.m_ExtraTypeHandle.m_Lane, job.m_PedestrianLaneData); // V443.24: Ped-Lookup fuer Middle-Anker-Stufe (2-Arm-Crosswalks), Logik hier unveraendert
         groupCount = 0;
 
         for (int i = 0; i < subLanes.Length; i++)
@@ -154,7 +154,7 @@ public class PredefinedPatternsProcessor
 
     public static void SetupProtectedCentreTurn(ref InitializeTrafficLightsJob job, DynamicBuffer<ConnectedEdge> connectedEdges, DynamicBuffer<SubLane> subLanes, out int groupCount, ref TrafficLights trafficLights)
     {
-        NativeHashMap<Entity, NodeUtils.LaneConnection> laneConnectionMap = NodeUtils.GetLaneConnectionMap(Allocator.Temp, subLanes, connectedEdges, job.m_ExtraTypeHandle.m_SubLane, job.m_ExtraTypeHandle.m_Lane);
+        NativeHashMap<Entity, NodeUtils.LaneConnection> laneConnectionMap = NodeUtils.GetLaneConnectionMap(Allocator.Temp, subLanes, connectedEdges, job.m_ExtraTypeHandle.m_SubLane, job.m_ExtraTypeHandle.m_Lane, job.m_PedestrianLaneData); // V443.24: Ped-Lookup fuer Middle-Anker-Stufe (2-Arm-Crosswalks), Logik hier unveraendert
         groupCount = 0;
 
         NativeHashMap<Entity, Entity> straightEdgeMap = new(connectedEdges.Length, Allocator.Temp);

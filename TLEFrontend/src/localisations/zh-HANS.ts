@@ -50,14 +50,15 @@ export default {
   LdtMigrationNotice: "Lane Direction Tool已被krzychu124的Traffic模组取代。请安装Traffic模组以自动转移您的设置。",
   LdtRetirementNotice: "Lane Direction Tool已被krzychu124的Traffic模组取代。感谢您使用LDT。",
   
+  PriorityFor: "Priority for",
   PrioritiseTrack: "优先车辆",
   PrioritisePublicCar: "优先公共交通",
   PrioritisePedestrian: "优先行人",
   PrioritiseBicycle: "优先自行车",
   
-  PrioritiseTrackTooltip: "在此相位期间优先普通车辆车道（汽车、卡车）",
-  PrioritisePublicCarTooltip: "在此相位期间优先公共交通车道（公交车、有轨电车）",
-  PrioritisePedestrianTooltip: "在此相位期间优先人行横道",
+  PrioritiseTrackTooltip: "默认：正常道路交通。有轨电车保持标准优先级。在顺序模式下无影响。",
+  PrioritisePublicCarTooltip: "公交专用道在相位选择中获得优先。在顺序模式下无影响。",
+  PrioritisePedestrianTooltip: "人行横道在相位选择中获得优先。在顺序模式下无影响。",
   PrioritiseBicycleTooltip: "在此相位期间优先自行车道",
   
   Adjustments: "调整",
@@ -500,7 +501,7 @@ export default {
   Cancel: "取消",
   CancelButton: "取消",
   ClipboardCount: "剪贴板中有{0}个",
-  CustomPhaseDesc: "完全手动控制",
+  CustomPhaseDesc: "自由设计信号相位 — 绿波协调和自调整相位的基础。",
   Delete: "删除",
   DeletePhaseConfirmButton: "删除",
   DeletePhaseConfirmMessage: "{0}个相位将被永久删除。",
@@ -705,9 +706,15 @@ export default {
   DynPhase_ActiveDetail: "每完成一个观测窗口后调整相位时长。",
   DynPhase_WindowHover: "观测窗口：每个片段代表一次相位启动。当每个相位都完成其周期后，时长将被调整。",
   DynPhase_ResetHover: "开始新测量：丢弃此路口已学习的时长和校准，从头开始观测。",
+  DynPhase_Tuning: "Fine-tuning active",
   DynPhase_ResetShort: "重置",
   DynPhase_ActivityHover: "最近的调整，最新在左。绿色 = 相位延长，橙色 = 缩短，灰色 = 无变化。",
-  DynPhase_CalibrationHover: "校准：前 3 轮各观测一个周期并快速调整——之后由所选模式决定节奏。",
+  DynPhase_CalibrationHover: "校准：前几轮各观测一个周期并快速调整——之后由所选模式决定节奏。",
+  DynPhase_LockHover: "Exclude this phase: your min/max/target stay active, automation skips it.",
+  DynPhase_UnlockHover: "Hand this phase back to the automation.",
+  DynPhase_AllOnFloorHint: "All phases at minimum duration — the automation distributes evenly at low traffic.",
+  DynPhase_AllLockedHint: "All phases excluded — the automation has nothing left to adjust.",
+  DynPhase_PhaseLockedHint: "Excluded from automation — your min/max/target values apply.",
   DynPhaseForcesSequential: "自动调整相位在启用期间按固定顺序运行",
   DynPhase_StandardLockedHover: "不可选择：自动调整需要固定顺序以确保测量准确。停用后将恢复您保存的选择。",
   DynPhase_FlowShort: "吞吐量",
@@ -922,4 +929,8 @@ export default {
   TCZ_Instruction2: "在地图上放置点（至少 3 个）",
   TCZ_Instruction3: "点击起始点关闭区域",
   TCZ_Instruction4: "在区域编辑器中设置规则",
+
+  // V443.18: Fehlende Keys
+  AddPhaseHover: "添加新相位（每个路口最多16个）。",
+  SelectAllHover: "全选或取消选择所有相位，用于复制/删除。",
 };

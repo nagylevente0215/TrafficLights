@@ -58,15 +58,17 @@
   LdtRetirementNotice: "Lane Direction Tool has now been retired and succeeded by Traffic mod from krzychu124. Thank you for using LDT.",
   
   // Custom Phase Options
+  PriorityFor: "Priority for",
   PrioritiseTrack: "Prioritize Vehicles",
   PrioritisePublicCar: "Prioritize Public Transit",
   PrioritisePedestrian: "Prioritize Pedestrians",
   PrioritiseBicycle: "Prioritize Cyclists",
   
-  // Custom Phase Options - Tooltips
-  PrioritiseTrackTooltip: "Gives priority to regular vehicle lanes (cars, trucks) during this traffic light phase",
-  PrioritisePublicCarTooltip: "Gives priority to public transit lanes (buses, trams) during this traffic light phase",
-  PrioritisePedestrianTooltip: "Gives priority to pedestrian crossings during this traffic light phase",
+  // V443.19: Tooltips corrected (Jens [2c]: Auto = road traffic, not tram-focused;
+  // [2c1]: sequential = no effect, proven at CSM:1270 checks only m_Priority>0).
+  PrioritiseTrackTooltip: "Default: Normal road traffic. Trams keep their standard elevated priority. No effect in sequential mode.",
+  PrioritisePublicCarTooltip: "Transit bus lanes get elevated priority for phase selection. No effect in sequential mode.",
+  PrioritisePedestrianTooltip: "Pedestrian crosswalks get elevated priority for phase selection. No effect in sequential mode.",
   PrioritiseBicycleTooltip: "Gives priority to bicycle lanes during this traffic light phase",
   
   // Custom Phase Adjustments
@@ -86,7 +88,9 @@
   GreenWaveSlidersIgnored: "With Green Wave active, these values are replaced by defaults to ensure predictable timing.",
   SequentialSlidersIgnored: "In Sequential mode, phase order is fixed — this setting only affects phase selection.",
   UnassignedLanesWarning: "{0} lane(s) / crosswalk(s) not assigned to any phase — always red.",
-  InfoBannerDefault: "Hover over info icons for detailed descriptions.",
+  InfoBannerDefault: "Hover over elements for descriptions.",
+  AddPhaseHover: "Add a new phase (max. 16 per intersection).",
+  SelectAllHover: "Select or deselect all phases for copy/delete.",
 
   // Custom Phase Statistics
   Statistics: "Statistics",
@@ -328,7 +332,8 @@
   OnApproachShort: "Approach",
   OnApproachTooltip: "Vehicles on approach roads to this intersection",
   // V420.27.16: Traffic Panel missing keys
-  CustomPhaseDesc: "Full manual control",
+  // V443.23: Focus on manual phase design (Jens: core feature, not DynPhase)
+  CustomPhaseDesc: "Freely design signal phases — the foundation for Green Wave and self-adjusting phases.",
   FlowHigh: "High Flow",
   FlowLow: "Low Flow",
   FlowMedium: "Normal Flow",
@@ -363,8 +368,14 @@
   DynPhase_WindowHover: "The observation window: each segment is one phase start. Once every phase completed its cycles, the durations are adjusted.",
   DynPhase_ResetHover: "Start a fresh measurement: discards the learned durations and calibration of this intersection and observes from scratch.",
   DynPhase_ResetShort: "Reset",
+  DynPhase_Tuning: "Fine-tuning active",
   DynPhase_ActivityHover: "Recent adjustments, newest on the left. Green = phase extended, amber = shortened, grey = round without change.",
-  DynPhase_CalibrationHover: "Calibration: the first 3 rounds observe one cycle each and adjust quickly — after that the chosen mode sets the pace.",
+  DynPhase_CalibrationHover: "Calibration: the first rounds observe one cycle each and adjust quickly — after that the chosen mode sets the pace.",
+  DynPhase_LockHover: "Exclude this phase: your min/max/target stay active, automation skips it.",
+  DynPhase_UnlockHover: "Hand this phase back to the automation.",
+  DynPhase_AllOnFloorHint: "All phases at minimum duration — the automation distributes evenly at low traffic.",
+  DynPhase_AllLockedHint: "All phases excluded — the automation has nothing left to adjust.",
+  DynPhase_PhaseLockedHint: "Excluded from automation — your min/max/target values apply.",
   DynPhaseForcesSequential: "Self-adjusting phases run in sequential order while active",
   DynPhase_StandardLockedHover: "Not selectable: the automation needs a fixed phase order for clean measurements. Your saved choice applies again after deactivation.",
   DynPhase_FlowShort: "Rate",

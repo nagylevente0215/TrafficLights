@@ -27,6 +27,14 @@ public struct CustomPhaseData : IBufferElementData, ISerializable
         // the already-serialized Options uint — old saves read bit 0 = no snapshot,
         // no migration needed for the flag itself.
         HasDynPhaseSnapshot = 1 << 6,
+
+        // V443.15 PHASEN-LOCK (Zessons-User-Wunsch): excludes this phase from the
+        // self-adjusting distribution. A locked phase keeps the user's Min/Max/Target
+        // and is skipped by Takeover, Budget calculation, and the 2-pass distribution.
+        // Its sliders are active while the mode runs (the lock IS the exception to the
+        // slider-lock). Lives in the already-serialized Options uint — old saves read
+        // bit 0 = unlocked, no migration needed (HasDynPhaseSnapshot precedent).
+        ExcludeFromDynPhase = 1 << 7,
     }
 
     private ushort m_SchemaVersion;
@@ -92,6 +100,13 @@ public struct CustomPhaseData : IBufferElementData, ISerializable
     /// not serialized.
     /// </summary>
     public ushort m_QueueVehicles;
+
+    /// <summary>
+    /// V443.16: Vehicles found on CHAIN segments (topologically unique predecessors
+    /// behind the direct approach segment). Runtime-only, not serialized — diagnostic
+    /// for testrunde (log: q=direct(+Yc)). Added by the inline chain-trace in CountApproachQueues.
+    /// </summary>
+    public ushort m_ChainVehicles;
 
     /// <summary>
     /// V443.0: Queue-term share of m_DemandAccum — accumulated separately for
@@ -289,6 +304,7 @@ public struct CustomPhaseData : IBufferElementData, ISerializable
         m_FlowAccum = 0;
         m_GreenTicks = 0;
         m_QueueVehicles = 0; // V442.96
+        m_ChainVehicles = 0; // V443.16: chain diagnostic — deliberately NOT serialized
         m_QueueDemandAccum = 0; // V443.0 DIAG
         m_LastCalcDelta = 0;
         m_LastFlowRate = 0;  // V442.77

@@ -402,7 +402,7 @@ public partial class PathfindCostModifierSystem : GameSystemBase
     /// V442.61: Wird nur bei !hasConflict aufgerufen (Watchdog bei Conflict deaktiviert) —
     /// daher IMMER alle Dimensionen pruefen (kein Pro-Slider-Guard mehr noetig).
     /// </summary>
-    private bool AreValuesAsExpected(Settings settings)
+    private bool AreValuesAsExpected(TrafficToolEssentialsSettings settings)
     {
         float cwScale = Math.Clamp(settings.m_UnsafeCrosswalkCostScale, 0, 500) / 100f;
         float utScale = Math.Clamp(settings.m_UnsafeUTurnCostScale, 0, 500) / 100f;

@@ -287,11 +287,9 @@ const PhaseCard = styled.div<{ $isActive: boolean; $isEditing: boolean }>`
     : p.$isActive
       ? 'rgba(80, 160, 220, 0.4)'
       : BORDER};
-  border-left: ${p => p.$isEditing
-    ? '4rem solid rgba(50, 180, 110, 1)'
-    : p.$isActive
-      ? '4rem solid rgba(100, 180, 240, 1)'
-      : `2rem solid ${BORDER}`};
+  /* V443.15: border-left ENTFERNT (V442.55 Konventionsfehler: farbige Seitenraender sind
+     das bekannteste AI-UI-Muster und in TTE verboten). Zustandsfarbe wandert ins C4-Nummern-Badge
+     im PhaseHeader — sichtbar auch bei zugeklappter Karte, zentriert statt am Rand. */
   margin-bottom: 8rem;
   cursor: pointer;
   &:hover {
@@ -309,13 +307,21 @@ const PhaseHeader = styled.div`
   justify-content: space-between;
 `;
 
+// V443.15 C3: Timer-Badge mit fester Breite (kein Breiten-Zappeln mehr bei
+// wechselnden Sekundenwerten) + Stoppuhr-SVG. Monospace fuer stabile Ziffern.
+// V443.16 [1b]: Icon LINKS fixiert (flexShrink:0), Text RECHTS (marginLeft:auto).
+// V443.19: space-between — Icon links, Zeiten rechts. Ersetzt flex-start + marginLeft:auto
+// (Cohtml ignorierte das auto-Margin, beides klebte links; Jens-Befund [3]).
 const TimerBadge = styled.div`
   display: flex;
-  flex-direction: row; /* explicit — Cohtml default is column (V442.87: single text node again, kept for safety) */
+  flex-direction: row;
   align-items: center;
+  justify-content: space-between;
+  width: 96rem;
   padding: 4rem 8rem;
   background: rgba(0, 0, 0, 0.25);
-  font-size: 11rem;
+  font-size: 10.5rem;
+  font-family: monospace;
   color: ${TEXT_SECONDARY};
   font-weight: 500;
   white-space: nowrap;
@@ -404,6 +410,7 @@ const ToolbarDivider = styled.div`
   margin-bottom: 4rem;
 `;
 
+// V443.19 (F7): Hover ergaenzt
 const ToolbarCheckbox = styled.div<{ $checked: boolean; $indeterminate?: boolean }>`
   width: 18rem;
   height: 18rem;
@@ -414,6 +421,10 @@ const ToolbarCheckbox = styled.div<{ $checked: boolean; $indeterminate?: boolean
   background: ${p => p.$checked ? 'rgba(80, 160, 220, 0.4)' : 'transparent'};
   border: 2rem solid ${p => p.$checked || p.$indeterminate ? 'rgba(80, 170, 220, 0.8)' : 'rgba(255, 255, 255, 0.5)'};
   margin-right: 8rem;
+  &:hover {
+    border-color: rgba(80, 170, 220, 1);
+    background: ${p => p.$checked ? 'rgba(80, 160, 220, 0.5)' : 'rgba(80, 160, 220, 0.12)'};
+  }
 `;
 
 const ToolbarLabel = styled.div`
@@ -460,6 +471,7 @@ const ClipboardBadge = styled.div`
   white-space: nowrap;
 `;
 
+// V443.19 (F3): Hover ergaenzt
 const PhaseCheckbox = styled.div<{ $checked: boolean }>`
   width: 16rem;
   height: 16rem;
@@ -472,19 +484,13 @@ const PhaseCheckbox = styled.div<{ $checked: boolean }>`
   background: ${p => p.$checked ? 'rgba(80, 160, 220, 0.4)' : 'transparent'};
   border: 2rem solid ${p => p.$checked ? 'rgba(80, 170, 220, 0.8)' : 'rgba(255, 255, 255, 0.4)'};
   margin-right: 8rem;
+  &:hover {
+    border-color: rgba(80, 170, 220, 1);
+    background: ${p => p.$checked ? 'rgba(80, 160, 220, 0.5)' : 'rgba(80, 160, 220, 0.12)'};
+  }
 `;
 
-const PhaseTitle = styled.div<{ $isActive: boolean }>`
-  flex: 1 1 0%;
-  min-width: 0;
-  font-weight: 600;
-  font-size: 12rem;
-  color: ${p => p.$isActive ? 'rgba(120, 200, 255, 1)' : TEXT_PRIMARY};
-  display: flex;
-  flex-direction: row;
-  align-items: center;
-  white-space: nowrap;
-`;
+// V443.15: PhaseTitle ENTFERNT — durch C4-Nummern-Badge ersetzt (sprachneutral, Zustandsfarbe).
 
 
 const BulkDeleteOverlay = styled.div`
@@ -601,53 +607,21 @@ const LayersIcon = () => (
 );
 
 // V420.37: Info-Icon für Grüne Welle Hinweis (Ketten-Symbol = verlinkt)
-const GreenWaveInfoIcon = () => (
-  <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="rgba(255, 255, 255, 0.9)" strokeWidth="2.5">
-    <path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71" strokeLinecap="round" strokeLinejoin="round" />
-    <path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71" strokeLinecap="round" strokeLinejoin="round" />
+// V443.15 B: Einheitliches GW-Icon (Welle + 3 Punkte auf den Nulldurchgaengen =
+// Kreuzungen die die Welle synchron passiert). Ersetzt das alte Ketten-Glied-Motiv
+// und vereinheitlicht mit den GW-Icons in GreenWavePanel/flow-rivers/transit-ops.
+const GreenWaveInfoIcon = ({ size = 16, color = 'rgba(255, 255, 255, 0.9)' }: { size?: number; color?: string }) => (
+  <svg width={size} height={size} viewBox="0 0 18 18" fill="none" style={{ flexShrink: 0 }}>
+    <path d="M2 9 C 4.4 4.4, 6.6 4.4, 9 9 C 11.4 13.6, 13.6 13.6, 16 9"
+      stroke={color} strokeWidth="1.5" strokeLinecap="round" fill="none" />
+    <circle cx="2" cy="9" r="1.5" fill={color} />
+    <circle cx="9" cy="9" r="1.5" fill={color} />
+    <circle cx="16" cy="9" r="1.5" fill={color} />
   </svg>
 );
 
-const PhaseStats = styled.div`
-  display: flex;
-  align-items: stretch;
-  justify-content: center;
-  margin-top: 8rem;
-  padding-top: 8rem;
-  border-top: 1rem solid ${BORDER};
-`;
-
-const PhaseStat = styled.div`
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  justify-content: center;
-  padding: 4rem 10rem;
-  flex: 1 1 0%;
-  min-width: 0;
-`;
-
-const PhaseStatDivider = styled.div`
-  width: 1rem;
-  align-self: stretch;
-  background: ${BORDER};
-  margin: 4rem 0;
-`;
-
-const PhaseStatValue = styled.div`
-  font-size: 13rem;
-  font-weight: 600;
-  color: ${TEXT_PRIMARY};
-  white-space: nowrap;
-`;
-
-const PhaseStatLabel = styled.div`
-  font-size: 8rem;
-  color: ${TEXT_SECONDARY};
-  text-transform: uppercase;
-  white-space: nowrap;
-  margin-top: 2rem;
-`;
+// V443.15 C2: PhaseStats/Stat/Divider/Value/Label ENTFERNT, durch Chip-Reihe ersetzt.
+// V443.32: DynPhase-Diagnose-Reihe (Rate/Demand/Change) ebenfalls entfernt.
 
 const NoPhaseHint = styled.div`
   padding: 20rem;
@@ -719,38 +693,8 @@ const PhaseControlsTitle = styled.div`
   margin-bottom: 10rem;
 `;
 
-const PhaseCheckboxRow = styled.div`
-  display: flex;
-  align-items: center;
-  padding: 6rem 0;
-  cursor: pointer;
-  &:hover {
-    background: rgba(255, 255, 255, 0.03);
-  }
-`;
-
-const PhaseCheckboxBox = styled.div<{ $checked: boolean }>`
-  width: 16rem;
-  height: 16rem;
-  border: 2rem solid ${p => p.$checked ? WERDER_GREEN_LIGHT : 'rgba(255, 255, 255, 0.4)'};
-  background: ${p => p.$checked ? WERDER_GREEN : 'transparent'};
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  margin-right: 10rem;
-  flex-shrink: 0;
-`;
-
-const PhaseCheckboxCheck = styled.div`
-  width: 10rem;
-  height: 10rem;
-  background: white;
-`;
-
-const PhaseCheckboxLabel = styled.div`
-  font-size: 11rem;
-  color: ${TEXT_PRIMARY};
-`;
+// V443.15: PhaseCheckboxRow/Box/Check/Label ENTFERNT — die Priority-Optionen sind
+// jetzt 3 Radio-Kacheln mit SVG-Icons (C1, Semantik-Fix: Radio statt Checkbox).
 
 const PhaseSliderRow = styled.div`
   padding: 8rem 0;
@@ -788,6 +732,41 @@ const PhaseSliderValue = styled.div`
   }
 `;
 
+// V443.16: Lock toggle with hover effect
+const PhaseLockToggle = styled.div<{ $locked: boolean }>`
+  width: 20rem;
+  height: 20rem;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  flex-shrink: 0;
+  margin-right: 6rem;
+  background: ${p => p.$locked ? 'rgba(245, 158, 11, 0.12)' : 'rgba(255, 255, 255, 0.04)'};
+  border: 1rem solid ${p => p.$locked ? 'rgba(245, 158, 11, 0.35)' : 'rgba(255, 255, 255, 0.10)'};
+  &:hover {
+    background: ${p => p.$locked ? 'rgba(245, 158, 11, 0.22)' : 'rgba(255, 255, 255, 0.10)'};
+    border-color: ${p => p.$locked ? 'rgba(245, 158, 11, 0.55)' : 'rgba(255, 255, 255, 0.25)'};
+  }
+`;
+
+// V443.19: Priority radio tile — visuell aufgewertet (Jens-Befund [2b]: "matschig").
+// Groesseres Padding, kraeftigerer aktiver Zustand, deutlicherer Inaktiv-Rahmen.
+const PrioRadioTile = styled.div<{ $active: boolean }>`
+  flex: 1 1 0%;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 8rem 6rem;
+  cursor: pointer;
+  background: ${p => p.$active ? 'rgba(50, 180, 110, 0.20)' : 'rgba(0, 0, 0, 0.18)'};
+  border: 1rem solid ${p => p.$active ? 'rgba(50, 180, 110, 0.55)' : 'rgba(255, 255, 255, 0.12)'};
+  &:hover {
+    background: ${p => p.$active ? 'rgba(50, 180, 110, 0.30)' : 'rgba(255, 255, 255, 0.10)'};
+    border-color: ${p => p.$active ? 'rgba(50, 180, 110, 0.7)' : 'rgba(255, 255, 255, 0.25)'};
+  }
+`;
+
 // V421.04: Input für numerische Eingabe (Cohtml-safe: kein :focus)
 const PhaseSliderInput = styled.input`
   font-size: 11rem;
@@ -808,19 +787,19 @@ const PhaseSliderTrack = styled.div`
   cursor: pointer;
 `;
 
-const PhaseSliderFill = styled.div<{ $percent: number }>`
+// V443.34 (M2): $percent aus styled-props entfernt (CSS-Leak-Bugklasse V443.19 P1/P2).
+// Dynamische Position als inline-style, statische Eigenschaften als CSS-Klasse (1 Klasse statt ~500).
+const PhaseSliderFill = styled.div`
   position: absolute;
   top: 0;
   left: 0;
   height: 100%;
-  width: ${p => p.$percent}%;
   background: ${WERDER_GREEN};
 `;
 
-const PhaseSliderThumb = styled.div<{ $percent: number }>`
+const PhaseSliderThumb = styled.div`
   position: absolute;
   top: -5rem;
-  left: ${p => p.$percent}%;
   width: 16rem;
   height: 16rem;
   margin-left: -8rem;
@@ -863,6 +842,7 @@ const PatternTile = styled.div<{ $isActive: boolean }>`
 // V442.72: DYNPHASE — Styled Components (Flow-Rivers-Konvention, eckig, Werder-Gruen)
 // =============================================================================
 
+// V443.19 (F1): Hover ergaenzt — Vorbilder FlowRivers MasterCard + depot FeatureCard
 const DynPhaseMasterCard = styled.div<{ $active: boolean; $disabled: boolean }>`
   display: flex;
   flex-direction: column;
@@ -874,8 +854,18 @@ const DynPhaseMasterCard = styled.div<{ $active: boolean; $disabled: boolean }>`
   margin-bottom: 10rem;
   cursor: ${p => p.$disabled ? 'not-allowed' : 'pointer'};
   opacity: ${p => p.$disabled ? 0.5 : 1};
+  transition: background 0.15s, border-color 0.15s;
+  &:hover {
+    background: ${p => p.$disabled
+      ? 'rgba(0, 0, 0, 0.15)'
+      : p.$active ? 'rgba(50, 180, 110, 0.18)' : 'rgba(255, 255, 255, 0.06)'};
+    border-color: ${p => p.$disabled ? BORDER
+      : p.$active ? 'rgba(50, 180, 110, 0.45)' : 'rgba(255, 255, 255, 0.2)'};
+  }
 `;
 
+// V443.19 (F2): Transitions ergaenzt — Knob GLEITET jetzt wie alle anderen Toggles
+// (FlowRivers MasterToggle, depot FeatureToggle, ToolToggle, IOChartToggle)
 const DynPhaseToggleTrack = styled.div<{ $active: boolean }>`
   width: 44rem;
   height: 24rem;
@@ -883,6 +873,7 @@ const DynPhaseToggleTrack = styled.div<{ $active: boolean }>`
   flex-shrink: 0;
   margin-right: 12rem;
   background: ${p => p.$active ? 'rgba(30, 144, 83, 1)' : 'rgba(255, 255, 255, 0.12)'};
+  transition: background 0.2s;
 `;
 
 const DynPhaseToggleKnob = styled.div<{ $active: boolean }>`
@@ -892,6 +883,7 @@ const DynPhaseToggleKnob = styled.div<{ $active: boolean }>`
   width: 18rem;
   height: 18rem;
   background: ${p => p.$active ? 'white' : 'rgba(255, 255, 255, 0.9)'};
+  transition: left 0.2s, background 0.2s;
 `;
 
 // V442.74: Mode-Button für 3-nebeneinander-Layout (33.3% Breite, Jens-Anforderung [1])
@@ -1240,8 +1232,8 @@ const S: Record<string, CSSProperties> = {
     position: 'relative',
     width: '420rem',
     maxHeight: '800rem',
-    backgroundColor: 'var(--panelColorNormal)',
-    backdropFilter: 'var(--panelBlur)',
+    backgroundColor: 'var(--ttePanelBg)',
+    backdropFilter: 'var(--ttePanelBlur)',
     border: `1rem solid ${BORDER}`,
     color: TEXT_PRIMARY,
     fontSize: '12rem',
@@ -1676,7 +1668,7 @@ const TTEIcon = () => (
     <circle cx="78" cy="22" r="7" fill="rgba(255,255,255,1)"/>
     <circle cx="22" cy="78" r="7" fill="rgba(255,255,255,1)"/>
     <circle cx="78" cy="78" r="7" fill="rgba(255,255,255,1)"/>
-    <rect x="38" y="30" width="24" height="40" rx="6" fill="rgba(255,255,255,1)"/>
+    <rect x="38" y="30" width="24" height="40" fill="rgba(255,255,255,1)"/>
     <circle cx="50" cy="40" r="5" fill="#EF4444"/>
     <circle cx="50" cy="50" r="5" fill="#F59E0B"/>
     <circle cx="50" cy="60" r="5" fill="#22C55E"/>
@@ -2011,14 +2003,14 @@ function PhaseSlider({ index, label, value, min, max, step, keyName, suffix = ''
   // V422.04: Disabled State — reduzierte Opacity, kein Cursor-Interaktion
   const disabledStyle = disabled ? { opacity: 0.4, cursor: 'not-allowed' } : undefined;
 
+  // V443.16: Hover auf dem GANZEN Slider-Bereich statt nur dem Label —
+  // so erscheint der Info-Text auch beim Anfassen des Slider-Buttons (Zessons [2c]).
   return (
-    <PhaseSliderRow style={disabledStyle}>
+    <PhaseSliderRow style={disabledStyle}
+      onMouseEnter={() => tooltipContent && onInfoHover?.(tooltipContent)}
+      onMouseLeave={() => onInfoLeave?.()}>
       <PhaseSliderHeader>
-        <PhaseSliderLabelRow
-          onMouseEnter={() => tooltipContent && onInfoHover?.(tooltipContent)}
-          onMouseLeave={() => onInfoLeave?.()}
-          style={tooltipContent ? { cursor: 'help' } : undefined}
-        >
+        <PhaseSliderLabelRow>
           <PhaseSliderLabel>{t(label, label)}</PhaseSliderLabel>
         </PhaseSliderLabelRow>
         {/* V421.04: Klickbarer Wert oder Input-Feld */}
@@ -2038,8 +2030,8 @@ function PhaseSlider({ index, label, value, min, max, step, keyName, suffix = ''
         )}
       </PhaseSliderHeader>
       <PhaseSliderTrack ref={trackRef} onMouseDown={handleMouseDown}>
-        <PhaseSliderFill $percent={percent} />
-        <PhaseSliderThumb $percent={percent} />
+        <PhaseSliderFill style={{ width: `${percent}%` }} />
+        <PhaseSliderThumb style={{ left: `${percent}%` }} />
       </PhaseSliderTrack>
     </PhaseSliderRow>
   );
@@ -2658,11 +2650,11 @@ export default function TrafficPanel({ items, onOpenGreenWave }: TrafficPanelPro
               36rem Innenhöhe); die DynPhase-/GW-Hover sind auf ≤~135 gekürzt und
               landen bei 10-11rem. Kein Mitwachsen mehr = kein Hover-Flackern. */}
           <div style={m(S.infoBannerText, {
-            fontSize: (hoveredInfo || t('InfoBannerDefault', 'Hover over info icons for detailed descriptions.')).length > 190 ? '9rem'
-              : (hoveredInfo || t('InfoBannerDefault', 'Hover over info icons for detailed descriptions.')).length > 130 ? '10rem'
-              : (hoveredInfo || t('InfoBannerDefault', 'Hover over info icons for detailed descriptions.')).length > 80 ? '11rem' : '13rem'
+            fontSize: (hoveredInfo || t('InfoBannerDefault', 'Hover over elements for descriptions.')).length > 190 ? '9rem'
+              : (hoveredInfo || t('InfoBannerDefault', 'Hover over elements for descriptions.')).length > 130 ? '10rem'
+              : (hoveredInfo || t('InfoBannerDefault', 'Hover over elements for descriptions.')).length > 80 ? '11rem' : '13rem'
           })}>
-            {hoveredInfo || t('InfoBannerDefault', 'Hover over info icons for detailed descriptions.')}
+            {hoveredInfo || t('InfoBannerDefault', 'Hover over elements for descriptions.')}
           </div>
         </div>
 
@@ -2796,7 +2788,15 @@ export default function TrafficPanel({ items, onOpenGreenWave }: TrafficPanelPro
                         onMouseLeave={handleInfoLeave}
                         style={m({ flex: '1 1 0%', minWidth: 0 }, (isGreenWaveForced || isDynPhaseActive) && { opacity: 0.5, cursor: 'not-allowed' })}
                       >
-                        <span style={m(S.patternLabel, !useSequentialPhases && S.patternLabelActive)}>
+                        {/* V443.15 A1: Standard-Icon — Verzweigung mit gewaehltem Ast */}
+                        <svg width="24" height="24" viewBox="0 0 18 18" fill="none" style={{ marginBottom: '3rem' }}>
+                          <path d="M2 9.5 L6.5 9.5" stroke={!useSequentialPhases ? 'rgba(120, 230, 170, 1)' : 'rgba(255, 255, 255, 0.6)'} strokeWidth="1.5" strokeLinecap="round" />
+                          <path d="M6.5 9.5 C 9 9.5, 9.5 5, 12 5 L13.6 5" stroke={!useSequentialPhases ? 'rgba(120, 230, 170, 1)' : 'rgba(255, 255, 255, 0.6)'} strokeWidth="1.5" strokeLinecap="round" />
+                          <path d="M12 3.4 L14.2 5 L12 6.6" stroke={!useSequentialPhases ? 'rgba(120, 230, 170, 1)' : 'rgba(255, 255, 255, 0.6)'} strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" />
+                          <path d="M6.5 9.5 L11.5 9.5" stroke={!useSequentialPhases ? 'rgba(120, 230, 170, 1)' : 'rgba(255, 255, 255, 0.6)'} strokeWidth="1.3" strokeLinecap="round" opacity="0.4" />
+                          <path d="M6.5 9.5 C 9 9.5, 9.5 14, 12 14" stroke={!useSequentialPhases ? 'rgba(120, 230, 170, 1)' : 'rgba(255, 255, 255, 0.6)'} strokeWidth="1.3" strokeLinecap="round" opacity="0.4" />
+                        </svg>
+                        <span style={m(S.patternLabel, { fontSize: '9rem', fontWeight: 500 }, !useSequentialPhases && S.patternLabelActive)}>
                           {t('PhaseModeStandard', 'Standard')}
                         </span>
                         {!useSequentialPhases && <div style={S.patternIndicator} />}
@@ -2808,7 +2808,19 @@ export default function TrafficPanel({ items, onOpenGreenWave }: TrafficPanelPro
                         onMouseLeave={handleInfoLeave}
                         style={m({ flex: '1 1 0%', minWidth: 0 }, (isGreenWaveForced || isDynPhaseActive) && { opacity: 0.5, cursor: 'not-allowed' })}
                       >
-                        <span style={m(S.patternLabel, useSequentialPhases && S.patternLabelActive)}>
+                        {/* V443.15 A2: Sequential-Icon — Ring mit 4 Stationen */}
+                        <svg width="24" height="24" viewBox="0 0 18 18" fill="none" style={{ marginBottom: '3rem' }}>
+                          <path d="M11.25 3.44 A 6 6 0 0 1 14.56 6.75" stroke={useSequentialPhases ? 'rgba(120, 230, 170, 1)' : 'rgba(255, 255, 255, 0.6)'} strokeWidth="1.4" strokeLinecap="round" />
+                          <path d="M14.56 11.25 A 6 6 0 0 1 11.25 14.56" stroke={useSequentialPhases ? 'rgba(120, 230, 170, 1)' : 'rgba(255, 255, 255, 0.6)'} strokeWidth="1.4" strokeLinecap="round" />
+                          <path d="M6.75 14.56 A 6 6 0 0 1 3.44 11.25" stroke={useSequentialPhases ? 'rgba(120, 230, 170, 1)' : 'rgba(255, 255, 255, 0.6)'} strokeWidth="1.4" strokeLinecap="round" />
+                          <path d="M3.44 6.75 A 6 6 0 0 1 6.75 3.44" stroke={useSequentialPhases ? 'rgba(120, 230, 170, 1)' : 'rgba(255, 255, 255, 0.6)'} strokeWidth="1.4" strokeLinecap="round" />
+                          <path d="M5.33 5.31 L6.75 3.44 L4.45 3.07" stroke={useSequentialPhases ? 'rgba(120, 230, 170, 1)' : 'rgba(255, 255, 255, 0.6)'} strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round" />
+                          <circle cx="9" cy="3" r="1.3" fill={useSequentialPhases ? 'rgba(120, 230, 170, 1)' : 'rgba(255, 255, 255, 0.6)'} />
+                          <circle cx="15" cy="9" r="1.3" fill={useSequentialPhases ? 'rgba(120, 230, 170, 1)' : 'rgba(255, 255, 255, 0.6)'} />
+                          <circle cx="9" cy="15" r="1.3" fill={useSequentialPhases ? 'rgba(120, 230, 170, 1)' : 'rgba(255, 255, 255, 0.6)'} />
+                          <circle cx="3" cy="9" r="1.3" fill={useSequentialPhases ? 'rgba(120, 230, 170, 1)' : 'rgba(255, 255, 255, 0.6)'} />
+                        </svg>
+                        <span style={m(S.patternLabel, { fontSize: '9rem', fontWeight: 500 }, useSequentialPhases && S.patternLabelActive)}>
                           {t('PhaseModeSequential', 'Sequential')}
                         </span>
                         {useSequentialPhases && <div style={S.patternIndicator} />}
@@ -3290,18 +3302,8 @@ export default function TrafficPanel({ items, onOpenGreenWave }: TrafficPanelPro
                                     : `${t('DynPhase_Progress', 'Calibration')} ${Math.min(dynPhaseData.round + 1, dynPhaseData.calibrationRounds)}/${dynPhaseData.calibrationRounds}`}
                                 </div>
                               </div>
-                              <div style={{ display: 'flex', flexDirection: 'row' as const, alignItems: 'center', flex: '1 1 0%', minWidth: 0 }}
-                                onMouseEnter={() => handleInfoHover(t('DynPhase_WindowHover', 'The observation window: each segment is one phase start. Once every phase completed its cycles, the durations are adjusted.'))}
-                                onMouseLeave={handleInfoLeave}>
-                                {/* V442.96: Auge-SVG ersetzt den "Beobachtet"-Loca-Key (Zessons [3]) */}
-                                <svg width="14" height="14" viewBox="0 0 18 18" fill="none" style={{ marginRight: '6rem', flexShrink: 0 } as React.CSSProperties}>
-                                  <path d="M1.5 9 C 4.5 4.8, 13.5 4.8, 16.5 9 C 13.5 13.2, 4.5 13.2, 1.5 9 Z" stroke="rgba(255,255,255,0.55)" strokeWidth="1.3" fill="none" />
-                                  <circle cx="9" cy="9" r="2.4" fill="rgba(120,230,170,0.9)" />
-                                </svg>
-                                <div style={{ flexShrink: 0 }}>
-                                  {`${t('DynPhase_Cycle', 'Cycle')} ${dynPhaseWindow.currentCycle}/${dynPhaseWindow.cycles}`}
-                                </div>
-                              </div>
+                              {/* V443.16 [6]: Auge+Zyklus-Text nach unten links verschoben — hier nur Spacer */}
+                              <div style={{ flex: '1 1 0%' }} />
                               <div style={{ flexShrink: 0, fontSize: '9rem', color: TEXT_DIM }}>
                                 {`${dynPhaseWindow.changes}/${dynPhaseWindow.changesNeeded}`}
                               </div>
@@ -3329,14 +3331,34 @@ export default function TrafficPanel({ items, onOpenGreenWave }: TrafficPanelPro
                             Text, die Slider sind waehrend aktiv gesperrt (V442.91 Fallback-Fix).
                             Ehrliche Degradation sichtbar machen, statt dass die Automatik "tot"
                             wirkt. Ein Text-Node (Cohtml-Regel). */}
-                        {dynPhaseData.allClamped && (
-                          <div style={{
-                            marginBottom: '6rem', fontSize: '9.5rem', lineHeight: 1.35,
-                            color: 'rgba(245, 158, 11, 0.9)'
-                          }}>
-                            {t('DynPhase_LimitedHint', 'No room to adjust: all phase durations sit at the automation band limits.')}
-                          </div>
-                        )}
+                        {/* V443.15: AllClamped-Hint differenziert — drei Ursachen:
+                            (a) All phases locked (flexCount==0) — die Automatik hat nichts zu verteilen
+                            (b) PED_FLOOR bindet bei wenig Verkehr (I-2) — alle auf Mindestdauer
+                            (c) User-Limits binden (Bestand) — Band-Grenzen erreicht
+                            Das Frontend kann (a) erkennen (excludeFromDynPhase pro Phase). (b)/(c) sind
+                            am Backend unterscheidbar, aber das Flag ist ein einzelnes bool — generischer
+                            Text fuer (b)+(c) ist ehrlicher als ein Spezialfall ohne Backend-Signal. */}
+                        {dynPhaseData.allClamped && (() => {
+                          const lockedCount = isDynPhaseActive
+                            ? customPhases.filter(p => (p as any).excludeFromDynPhase).length : 0;
+                          const allLocked = lockedCount === customPhases.length && customPhases.length > 0;
+                          // V443.15 F-A FIX (Fable-Audit): eigener Key fuer All-Locked —
+                          // AllOnFloorHint existiert in allen 15 Sprachen, der Fallback-Text
+                          // "All phases excluded" wurde nie angezeigt (t() findet den Key).
+                          const hint = allLocked
+                            ? t('DynPhase_AllLockedHint', 'All phases excluded — the automation has nothing left to adjust.')
+                            : lockedCount > 0
+                              ? t('DynPhase_LimitedHint', 'No room to adjust: the remaining phases sit at the automation band limits.')
+                              : t('DynPhase_AllOnFloorHint', 'All phases at minimum duration — the automation distributes evenly at low traffic.');
+                          return (
+                            <div style={{
+                              marginBottom: '6rem', fontSize: '9.5rem', lineHeight: 1.35,
+                              color: 'rgba(245, 158, 11, 0.9)'
+                            }}>
+                              {hint}
+                            </div>
+                          );
+                        })()}
 
                         {/* V442.96 (Zessons [3]): Anpassungs-HISTORIE als Kachel-Reihe — feste
                             Kachelgröße, neue Runden schieben links hinein, ältere verblassen
@@ -3354,9 +3376,8 @@ export default function TrafficPanel({ items, onOpenGreenWave }: TrafficPanelPro
                           }}
                             onMouseEnter={() => handleInfoHover(t('DynPhase_ActivityHover', 'Recent adjustments, newest on the left. Green = phase extended, amber = shortened, grey = round without change.'))}
                             onMouseLeave={handleInfoLeave}>
-                            <svg width="14" height="14" viewBox="0 0 18 18" fill="none" style={{ marginRight: '6rem', flexShrink: 0 } as React.CSSProperties}>
-                              <path d="M1.5 9 L5 9 L7 4 L11 14 L13 9 L16.5 9" stroke="rgba(255,255,255,0.55)" strokeWidth="1.4" fill="none" strokeLinecap="round" strokeLinejoin="round" />
-                            </svg>
+                            {/* V443.16: Impuls-SVG ENTFERNT (Zessons: verschiebt nur visuell,
+                                Chips sollen bündig an der Kante stehen wie die anderen Elemente). */}
                             {dynPhaseChipHistory.map((c) => (
                               <div key={c.key} style={{
                                 flexShrink: 0, width: '52rem', marginRight: '4rem',
@@ -3379,7 +3400,28 @@ export default function TrafficPanel({ items, onOpenGreenWave }: TrafficPanelPro
                             Jetzt mit Hover-Indikator (hellerer Hintergrund + Icon-Farbe)
                             und Click-Indikator (opacity-Absenkung). Kein CSS-transition
                             (Cohtml-Konvention). TTE-Konvention: eckig, uniform border. */}
-                        <div style={{ display: 'flex', flexDirection: 'row' as const, justifyContent: 'flex-end' }}>
+                        <div style={{ display: 'flex', flexDirection: 'row' as const, justifyContent: 'space-between', alignItems: 'center' }}>
+                          {/* V443.16 [6]+[6b]: Justier-Icon + "Feinjustierung läuft" unten links */}
+                          <div style={{ display: 'flex', flexDirection: 'row' as const, alignItems: 'center', minWidth: 0 }}
+                            onMouseEnter={() => handleInfoHover(t('DynPhase_WindowHover', 'The observation window: each segment is one phase start. Once every phase completed its cycles, the durations are adjusted.'))}
+                            onMouseLeave={handleInfoLeave}>
+                            {/* Justier-Slider Icon (3 Bahnen + Werder-Punkte) */}
+                            <svg width="20" height="20" viewBox="0 0 18 18" fill="none" style={{ marginRight: '6rem', flexShrink: 0 }}>
+                              <path d="M2.5 4.5 L15.5 4.5" stroke="rgba(255,255,255,0.35)" strokeWidth="1.3" strokeLinecap="round" />
+                              <path d="M2.5 9 L15.5 9" stroke="rgba(255,255,255,0.35)" strokeWidth="1.3" strokeLinecap="round" />
+                              <path d="M2.5 13.5 L15.5 13.5" stroke="rgba(255,255,255,0.35)" strokeWidth="1.3" strokeLinecap="round" />
+                              <circle cx="11.5" cy="4.5" r="2" fill="rgba(120,230,170,1)" />
+                              <circle cx="5.5" cy="9" r="2" fill="rgba(120,230,170,1)" />
+                              <circle cx="12.5" cy="13.5" r="2" fill="rgba(120,230,170,1)" />
+                            </svg>
+                            <div style={{ fontSize: '9.5rem', color: TEXT_SECONDARY, whiteSpace: 'nowrap' as const }}>
+                              {dynPhaseWindow.cycles > 1
+                                ? `${t('DynPhase_Cycle', 'Zyklus')} ${dynPhaseWindow.currentCycle}/${dynPhaseWindow.cycles}`
+                                : (dynPhaseCalibrated
+                                    ? t('DynPhase_Tuning', 'Feinjustierung läuft')
+                                    : `${t('DynPhase_Cycle', 'Zyklus')} ${dynPhaseWindow.currentCycle}/${dynPhaseWindow.cycles}`)}
+                            </div>
+                          </div>
                           <div style={{
                             display: 'flex', flexDirection: 'row' as const, alignItems: 'center',
                             padding: '4rem 10rem', flexShrink: 0, cursor: 'pointer',
@@ -3417,7 +3459,9 @@ export default function TrafficPanel({ items, onOpenGreenWave }: TrafficPanelPro
                 {/* V420.27: Copy/Paste Toolbar — V421.03: Immer sichtbar für Paste-Funktion */}
                 {isCustomPhase && (
                   <PhaseToolbar>
-                    <ToolbarCheckbox $checked={allPhasesSelected} $indeterminate={somePhasesSelected} onClick={handleSelectAllPhases}>
+                    <ToolbarCheckbox $checked={allPhasesSelected} $indeterminate={somePhasesSelected} onClick={handleSelectAllPhases}
+                      onMouseEnter={() => handleInfoHover(t('SelectAllHover', 'Select or deselect all phases for copy/delete.'))}
+                      onMouseLeave={handleInfoLeave}>
                       {allPhasesSelected && <CheckmarkIcon />}
                       {somePhasesSelected && <MinusIcon />}
                     </ToolbarCheckbox>
@@ -3482,7 +3526,10 @@ export default function TrafficPanel({ items, onOpenGreenWave }: TrafficPanelPro
                   // V442.87: rendered as a standalone value chip left of the badge (abs
                   // BEFORE round — Math.round(-0.5) is 0, would read "-0s").
                   const phaseTrend = isDynPhaseToggleOn ? ((phase as any).targetDelta ?? 0) : 0;
-                  const trendChip = Math.abs(phaseTrend) >= 1
+                  const isPhaseLockedFromDynPhase = isDynPhaseActive && ((phase as any).excludeFromDynPhase ?? false);
+                  // V443.15: locked phases have no automation trend — showing a stale delta
+                  // from before the lock would be misleading (V-3 ghost chip prevention).
+                  const trendChip = !isPhaseLockedFromDynPhase && Math.abs(phaseTrend) >= 1
                     ? <TrendChip $up={phaseTrend > 0}>{`${phaseTrend > 0 ? '+' : '-'}${Math.round(Math.abs(phaseTrend))}s`}</TrendChip>
                     : null;
 
@@ -3500,94 +3547,168 @@ export default function TrafficPanel({ items, onOpenGreenWave }: TrafficPanelPro
                         >
                           {selectedPhases.has(idx) && <CheckmarkIcon />}
                         </PhaseCheckbox>
-                        <PhaseTitle $isActive={isActive}>
-                          {t('Phase', 'Phase')} #{idx + 1}
-                        </PhaseTitle>
+                        {/* V443.15 C4: Phase-Nummer als eckiges farbiges Badge statt "Phase #X" Text.
+                            Traegt die Zustandsfarbe die vorher am verbotenen border-left hing (C5.1).
+                            Sprachneutral (nur Zahl), stabil bei #10-#16, sichtbar auch zugeklappt. */}
+                        <div style={{
+                          width: '22rem', height: '22rem', display: 'flex', alignItems: 'center',
+                          justifyContent: 'center', flexShrink: 0, marginRight: '8rem',
+                          fontSize: '11rem', fontWeight: 700,
+                          background: isEditing ? 'rgba(30, 144, 83, 0.3)' : isActive ? 'rgba(80, 160, 220, 0.25)' : 'rgba(255, 255, 255, 0.06)',
+                          border: `1rem solid ${isEditing ? 'rgba(50, 180, 110, 0.7)' : isActive ? 'rgba(100, 180, 240, 0.6)' : 'rgba(255, 255, 255, 0.15)'}`,
+                          color: isEditing ? 'rgba(120, 230, 170, 1)' : isActive ? 'rgba(180, 220, 255, 1)' : 'rgba(255, 255, 255, 0.9)',
+                        }}>{idx + 1}</div>
+                        {/* V443.15: Lock toggle — visible only when DynPhase is active. Sits between
+                            title and trend/badge group (V442.87-konform: badges stay right-aligned).
+                            Amber = TTE tone for deliberate automation special state. */}
+                        {isDynPhaseActive && (
+                          <PhaseLockToggle
+                            $locked={isPhaseLockedFromDynPhase}
+                            onClick={(e) => { e.stopPropagation(); handlePhaseParameterChange(idx, 'ExcludeFromDynPhase', 0); }}
+                            onMouseEnter={() => handleInfoHover(isPhaseLockedFromDynPhase
+                              ? t('DynPhase_UnlockHover', 'Hand this phase back to the automation.')
+                              : t('DynPhase_LockHover', 'Exclude this phase: your min/max/target stay active, automation skips it.'))}
+                            onMouseLeave={handleInfoLeave}
+                          >
+                            {isPhaseLockedFromDynPhase ? (
+                              <svg width="13" height="13" viewBox="0 0 18 18" fill="none">
+                                <rect x="3.5" y="8" width="11" height="7.5" stroke="rgba(245, 180, 60, 1)" strokeWidth="1.5" fill="none" />
+                                <path d="M6 8 V5.5 A3 3 0 0 1 12 5.5 V8" stroke="rgba(245, 180, 60, 1)" strokeWidth="1.5" fill="none" strokeLinecap="round" />
+                                <circle cx="9" cy="11.7" r="1.3" fill="rgba(245, 180, 60, 1)" />
+                              </svg>
+                            ) : (
+                              <svg width="13" height="13" viewBox="0 0 18 18" fill="none">
+                                <rect x="3.5" y="8" width="11" height="7.5" stroke="rgba(255, 255, 255, 0.40)" strokeWidth="1.5" fill="none" />
+                                <path d="M6 8 V4.5 A3 3 0 0 1 12 4.5 V5.6" stroke="rgba(255, 255, 255, 0.40)" strokeWidth="1.5" fill="none" strokeLinecap="round" />
+                              </svg>
+                            )}
+                          </PhaseLockToggle>
+                        )}
+                        {/* V443.15: Spacer — PhaseTitle (flex:1) ist weg, ohne Spacer verteilt
+                            space-between die Elemente ueber die volle Breite mit Luecken. */}
+                        <div style={{ flex: '1 1 0%' }} />
                         {trendChip}
+                        {/* V443.15 C3: Stoppuhr-SVG + monospace Text, feste Badge-Breite */}
                         {isActive ? (
-                          <TimerBadgeActive>{`${timerData.phaseTimers?.[idx] ?? 0}s / ${Math.round(effectiveTarget)}s`}</TimerBadgeActive>
+                          <TimerBadgeActive>
+                            <svg width="15" height="15" viewBox="0 0 18 18" fill="none" style={{ flexShrink: 0 }}>
+                              <circle cx="9" cy="10" r="5.6" stroke="rgba(180, 220, 255, 1)" strokeWidth="1.4" />
+                              <path d="M9 7 L9 10 L11.4 11.4" stroke="rgba(180, 220, 255, 1)" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round" />
+                              <path d="M7.2 2.2 L10.8 2.2" stroke="rgba(180, 220, 255, 1)" strokeWidth="1.4" strokeLinecap="round" />
+                              <path d="M9 2.2 L9 4.4" stroke="rgba(180, 220, 255, 1)" strokeWidth="1.4" strokeLinecap="round" />
+                            </svg>
+                            <div>{`${timerData.phaseTimers?.[idx] ?? 0}s / ${Math.round(effectiveTarget)}s`}</div>
+                          </TimerBadgeActive>
                         ) : (
-                          <TimerBadge>{`-- / ${Math.round(effectiveTarget)}s`}</TimerBadge>
+                          <TimerBadge>
+                            <svg width="15" height="15" viewBox="0 0 18 18" fill="none" style={{ flexShrink: 0 }}>
+                              <circle cx="9" cy="10" r="5.6" stroke="rgba(255, 255, 255, 0.45)" strokeWidth="1.4" />
+                              <path d="M9 7 L9 10 L11.4 11.4" stroke="rgba(255, 255, 255, 0.45)" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round" />
+                              <path d="M7.2 2.2 L10.8 2.2" stroke="rgba(255, 255, 255, 0.45)" strokeWidth="1.4" strokeLinecap="round" />
+                              <path d="M9 2.2 L9 4.4" stroke="rgba(255, 255, 255, 0.45)" strokeWidth="1.4" strokeLinecap="round" />
+                            </svg>
+                            <div>{`-- / ${Math.round(effectiveTarget)}s`}</div>
+                          </TimerBadge>
                         )}
                       </PhaseHeader>
 
                       {isExpanded && (
                         <>
-                          <PhaseStats>
-                            <PhaseStat>
-                              <PhaseStatValue>{phase.priority}</PhaseStatValue>
-                              <PhaseStatLabel>{t('PriorityShort', 'Prio')}</PhaseStatLabel>
-                            </PhaseStat>
-                            <PhaseStatDivider />
-                            <PhaseStat>
-                              <PhaseStatValue>{phase.turnsSinceLastRun}</PhaseStatValue>
-                              <PhaseStatLabel>{t('SkippedShort', 'Skip')}</PhaseStatLabel>
-                            </PhaseStat>
-                            <PhaseStatDivider />
-                            <PhaseStat>
-                              <PhaseStatValue>{phase.carFlow.toFixed(1)}</PhaseStatValue>
-                              <PhaseStatLabel>{t('FlowShort', 'Flow')}</PhaseStatLabel>
-                            </PhaseStat>
-                            <PhaseStatDivider />
-                            <PhaseStat>
-                              <PhaseStatValue>{phase.carLaneOccupied}</PhaseStatValue>
-                              <PhaseStatLabel>{t('OccupiedShort', 'Lanes\nOcc.')}</PhaseStatLabel>
-                            </PhaseStat>
-                          </PhaseStats>
-
-                          {/* V442.77: DynPhase-Kalibrierungs-Diagnose (Zessons [3]) — die
-                              Fenster-Integrale der letzten Berechnungsrunde. Fluss = Meter
-                              Fahrleistung pro Gruen-Tick, Andrang = mittlere gewichtete
-                              Warteschlangen-Belegung, Delta = letzte Anpassung in Sekunden. */}
-                          {isDynPhaseToggleOn && (
-                            <PhaseStats>
-                              <PhaseStat>
-                                <PhaseStatValue>{((phase as any).dynFlowRate ?? 0).toFixed(1)}</PhaseStatValue>
-                                <PhaseStatLabel>{t('DynPhase_FlowShort', 'Rate')}</PhaseStatLabel>
-                              </PhaseStat>
-                              <PhaseStatDivider />
-                              <PhaseStat>
-                                <PhaseStatValue>{((phase as any).dynAvgDemand ?? 0).toFixed(1)}</PhaseStatValue>
-                                <PhaseStatLabel>{t('DynPhase_DemandShort', 'Demand')}</PhaseStatLabel>
-                              </PhaseStat>
-                              <PhaseStatDivider />
-                              <PhaseStat>
-                                <PhaseStatValue>{`${phaseTrend > 0 ? '+' : ''}${Math.round(phaseTrend)}s`}</PhaseStatValue>
-                                <PhaseStatLabel>{t('DynPhase_DeltaShort', 'Change')}</PhaseStatLabel>
-                              </PhaseStat>
-                            </PhaseStats>
+                          {/* V443.15 C2: Stats als kompakte 4-Spalten-Chip-Reihe (Label ueber Wert).
+                              ZWEI div-Kinder pro Chip (Cohtml V442.31-Regel: kein Misch-Text).
+                              V443.32: DynPhase-Diagnose-Reihe 2 entfernt (Zessons-Befund). */}
+                          <div style={{ display: 'flex', flexDirection: 'row',
+                            marginTop: '8rem', paddingTop: '8rem', borderTop: `1rem solid ${BORDER}` }}>
+                            {[
+                              { label: t('PriorityShort', 'Prio'), value: String(phase.priority) },
+                              { label: t('SkippedShort', 'Skip'), value: String(phase.turnsSinceLastRun) },
+                              { label: t('FlowShort', 'Flow'), value: phase.carFlow.toFixed(1) },
+                              { label: t('OccupiedShort', 'Lanes'), value: String(phase.carLaneOccupied) },
+                            ].map((chip, ci) => (
+                              <div key={ci} style={{ flex: '1 1 0%', minWidth: 0, display: 'flex', flexDirection: 'column' as const,
+                                alignItems: 'center', padding: '4rem 3rem', marginRight: ci < 3 ? '4rem' : '0rem',
+                                background: 'rgba(255, 255, 255, 0.04)', border: `1rem solid ${BORDER}` }}>
+                                <div style={{ fontSize: '8rem', textTransform: 'uppercase' as const, letterSpacing: '0.3rem',
+                                  color: 'rgba(255, 255, 255, 0.35)', whiteSpace: 'nowrap' as const }}>{chip.label}</div>
+                                <div style={{ fontSize: '10.5rem', fontWeight: 600, fontFamily: 'monospace',
+                                  color: 'rgba(255, 255, 255, 0.9)', marginTop: '2rem' }}>{chip.value}</div>
+                              </div>
+                            ))}
+                          </div>
+                          {/* Lock-Hint für gelockte Phasen */}
+                          {isDynPhaseToggleOn && isPhaseLockedFromDynPhase && (
+                            <div style={{ marginTop: '4rem', padding: '6rem 8rem',
+                              fontSize: '9.5rem', lineHeight: 1.35,
+                              color: 'rgba(245, 180, 60, 0.9)',
+                              background: 'rgba(245, 158, 11, 0.06)',
+                              border: `1rem solid rgba(245, 158, 11, 0.15)` }}>
+                              {t('DynPhase_PhaseLockedHint', 'Excluded from automation — your min/max/target values apply.')}
+                            </div>
                           )}
+                          {/* V443.32: DynPhase-Diagnose-Reihe (Rate/Demand/Change) ENTFERNT
+                              (Zessons-Ingame-Befund: Diagnose-Werte gehoeren nicht in die
+                              ausgeklappte Phase; hoechstes der Gefuehle bei aktiver Automatik
+                              ist das Lock-Banner oben). Backend-Felder (m_LastFlowRate etc.)
+                              bleiben — sie speisen das Debug-Log und die Sim-Berechnung. */}
 
-                          {/* V420.24: OPTIONS */}
+                          {/* V443.15 C1: Priority als 3 Radio-Kacheln mit SVG-Icons (Semantik-Fix:
+                              die 3 Flags sind mutually exclusive im Backend — Radio statt Checkbox
+                              macht die Semantik erstmals sichtbar). Nur Icons, Hover erklaert. */}
                           <PhaseControlsSection onClick={e => e.stopPropagation()}>
-                            <PhaseControlsTitle>{t('Options', 'Options')}</PhaseControlsTitle>
-
-                            <PhaseCheckboxRow onClick={() => handlePhaseOptionToggle(idx, 'PrioritiseTrack')}
-                              onMouseEnter={() => handleInfoHover(t('PrioritiseTrackTooltip', 'Trams keep elevated signal priority. Trains unaffected.'))}
-                              onMouseLeave={handleInfoLeave}>
-                              <PhaseCheckboxBox $checked={phase.prioritiseTrack}>
-                                {phase.prioritiseTrack && <PhaseCheckboxCheck />}
-                              </PhaseCheckboxBox>
-                              <PhaseCheckboxLabel>{t('PrioritiseTrack', 'Prioritize Vehicles')}</PhaseCheckboxLabel>
-                            </PhaseCheckboxRow>
-
-                            <PhaseCheckboxRow onClick={() => handlePhaseOptionToggle(idx, 'PrioritisePublicCar')}
-                              onMouseEnter={() => handleInfoHover(t('PrioritisePublicCarTooltip', 'Buses on transit lanes receive elevated signal priority.'))}
-                              onMouseLeave={handleInfoLeave}>
-                              <PhaseCheckboxBox $checked={phase.prioritisePublicCar}>
-                                {phase.prioritisePublicCar && <PhaseCheckboxCheck />}
-                              </PhaseCheckboxBox>
-                              <PhaseCheckboxLabel>{t('PrioritisePublicCar', 'Prioritize Public Transit')}</PhaseCheckboxLabel>
-                            </PhaseCheckboxRow>
-
-                            <PhaseCheckboxRow onClick={() => handlePhaseOptionToggle(idx, 'PrioritisePedestrian')}
-                              onMouseEnter={() => handleInfoHover(t('PrioritisePedestrianTooltip', 'Pedestrians at crosswalks receive elevated signal priority.'))}
-                              onMouseLeave={handleInfoLeave}>
-                              <PhaseCheckboxBox $checked={phase.prioritisePedestrian}>
-                                {phase.prioritisePedestrian && <PhaseCheckboxCheck />}
-                              </PhaseCheckboxBox>
-                              <PhaseCheckboxLabel>{t('PrioritisePedestrian', 'Prioritize Pedestrians')}</PhaseCheckboxLabel>
-                            </PhaseCheckboxRow>
+                            <PhaseControlsTitle>{t('PriorityFor', 'Priority for')}</PhaseControlsTitle>
+                            <div style={{ display: 'flex', flexDirection: 'row' }}>
+                              {/* V443.19: Prio-Icons 16->22px (Jens [2]: "winzig und unkenntlich").
+                                  Bus-rect ohne rx (Cohtml). Farb-Shortcut ueber Variablen. */}
+                              {/* Auto/Standard */}
+                              <PrioRadioTile $active={phase.prioritiseTrack}
+                                style={{ marginRight: '4rem' }}
+                                onClick={() => handlePhaseOptionToggle(idx, 'PrioritiseTrack')}
+                                 onMouseEnter={() => handleInfoHover(t('PrioritiseTrackTooltip', 'Default: Normal road traffic. Trams keep their standard elevated priority. No effect in sequential mode.'))}
+                                 onMouseLeave={handleInfoLeave}>
+                                <svg width="22" height="22" viewBox="0 0 18 18" fill="none" style={{ flexShrink: 0 }}>
+                                  <path d="M2.2 12 L2.2 10.2 C2.2 9.5 2.7 8.9 3.4 8.8 L5.6 8.5 L7.3 6.3 C7.6 5.9 8.1 5.7 8.6 5.7 L11 5.7 C11.5 5.7 12 5.9 12.3 6.3 L14 8.5 L15 8.8 C15.5 9 15.8 9.4 15.8 9.9 L15.8 12"
+                                    stroke={phase.prioritiseTrack ? 'rgba(120, 230, 170, 1)' : 'rgba(255, 255, 255, 0.55)'} strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round" />
+                                  <circle cx="5.3" cy="12" r="1.6" stroke={phase.prioritiseTrack ? 'rgba(120, 230, 170, 1)' : 'rgba(255, 255, 255, 0.55)'} strokeWidth="1.3" />
+                                  <circle cx="12.7" cy="12" r="1.6" stroke={phase.prioritiseTrack ? 'rgba(120, 230, 170, 1)' : 'rgba(255, 255, 255, 0.55)'} strokeWidth="1.3" />
+                                  <path d="M6.9 12 L11.1 12" stroke={phase.prioritiseTrack ? 'rgba(120, 230, 170, 1)' : 'rgba(255, 255, 255, 0.55)'} strokeWidth="1.3" strokeLinecap="round" />
+                                </svg>
+                              </PrioRadioTile>
+                              {/* OEPNV */}
+                              <PrioRadioTile $active={phase.prioritisePublicCar}
+                                style={{ marginRight: '4rem' }}
+                                onClick={() => handlePhaseOptionToggle(idx, 'PrioritisePublicCar')}
+                                 onMouseEnter={() => handleInfoHover(t('PrioritisePublicCarTooltip', 'Transit bus lanes get elevated priority for phase selection. No effect in sequential mode.'))}
+                                 onMouseLeave={handleInfoLeave}>
+                                {/* V443.23: Fable-5.1-Bus (konsistent mit transit-operations BusIcon) */}
+                                <svg width="22" height="22" viewBox="0 0 64 64" fill="none"
+                                  stroke={phase.prioritisePublicCar ? 'rgba(120, 230, 170, 1)' : 'rgba(255, 255, 255, 0.55)'}
+                                  strokeWidth="4" strokeLinecap="round" strokeLinejoin="round" style={{ flexShrink: 0 }}>
+                                  <path d="M21 6 L43 6 Q52 6 52 15 L52 41 Q52 50 43 50 L21 50 Q12 50 12 41 L12 15 Q12 6 21 6 Z" />
+                                  <path d="M26 12 H38" />
+                                  <path d="M22 17 L42 17 Q45 17 45 20 L45 29 Q45 32 42 32 L22 32 Q19 32 19 29 L19 20 Q19 17 22 17 Z" />
+                                  <circle cx="21" cy="41" r="2" fill={phase.prioritisePublicCar ? 'rgba(120, 230, 170, 1)' : 'rgba(255, 255, 255, 0.55)'} stroke="none" />
+                                  <circle cx="43" cy="41" r="2" fill={phase.prioritisePublicCar ? 'rgba(120, 230, 170, 1)' : 'rgba(255, 255, 255, 0.55)'} stroke="none" />
+                                  <path d="M12 21 a4 4 0 0 0 0 8" />
+                                  <path d="M52 21 a4 4 0 0 1 0 8" />
+                                  <path d="M16 50 v3 a4.5 4.5 0 0 0 9 0 v-3" />
+                                  <path d="M39 50 v3 a4.5 4.5 0 0 0 9 0 v-3" />
+                                </svg>
+                              </PrioRadioTile>
+                              {/* Fussgaenger */}
+                              <PrioRadioTile $active={phase.prioritisePedestrian}
+                                onClick={() => handlePhaseOptionToggle(idx, 'PrioritisePedestrian')}
+                                 onMouseEnter={() => handleInfoHover(t('PrioritisePedestrianTooltip', 'Pedestrian crosswalks get elevated priority for phase selection. No effect in sequential mode.'))}
+                                 onMouseLeave={handleInfoLeave}>
+                                <svg width="22" height="22" viewBox="0 0 18 18" fill="none" style={{ flexShrink: 0 }}>
+                                  <circle cx="9.6" cy="3.4" r="1.6" stroke={phase.prioritisePedestrian ? 'rgba(120, 230, 170, 1)' : 'rgba(255, 255, 255, 0.55)'} strokeWidth="1.3" />
+                                  <path d="M9.3 5.6 L8.7 9.6" stroke={phase.prioritisePedestrian ? 'rgba(120, 230, 170, 1)' : 'rgba(255, 255, 255, 0.55)'} strokeWidth="1.4" strokeLinecap="round" />
+                                  <path d="M8.7 9.6 L6.6 14.4" stroke={phase.prioritisePedestrian ? 'rgba(120, 230, 170, 1)' : 'rgba(255, 255, 255, 0.55)'} strokeWidth="1.4" strokeLinecap="round" />
+                                  <path d="M8.7 9.6 L10.6 12.4 L10.9 14.6" stroke={phase.prioritisePedestrian ? 'rgba(120, 230, 170, 1)' : 'rgba(255, 255, 255, 0.55)'} strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round" />
+                                  <path d="M9.2 6.4 L6.6 8.4" stroke={phase.prioritisePedestrian ? 'rgba(120, 230, 170, 1)' : 'rgba(255, 255, 255, 0.55)'} strokeWidth="1.3" strokeLinecap="round" />
+                                  <path d="M9.2 6.4 L11.8 8" stroke={phase.prioritisePedestrian ? 'rgba(120, 230, 170, 1)' : 'rgba(255, 255, 255, 0.55)'} strokeWidth="1.3" strokeLinecap="round" />
+                                </svg>
+                              </PrioRadioTile>
+                            </div>
                           </PhaseControlsSection>
 
                           {/* V420.24: ADJUSTMENTS */}
@@ -3607,10 +3728,12 @@ export default function TrafficPanel({ items, onOpenGreenWave }: TrafficPanelPro
                                 deckungsgleich mit dem Backend-Guard in CallUpdateCustomPhaseData —
                                 sonst waeren die Slider bei GW-pausierter DynPhase bedienbar,
                                 aber das Backend lehnte still ab. */}
-                            <PhaseSlider index={idx} label="MinimumDuration" value={phase.minimumDuration} min={0} max={90} step={1} keyName="MinimumDuration" suffix="s" tooltip={t('MinimumDurationTooltip', '')} onChange={handlePhaseParameterChange} t={t} disabled={isDynPhaseActive} disabledReason={isDynPhaseActive ? t('DynPhase_SlidersManaged', 'Self-adjusting phases active — the automation manages this value (your setting is restored when you deactivate).') : undefined} onInfoHover={handleInfoHover} onInfoLeave={handleInfoLeave} />
-                            <PhaseSlider index={idx} label="MaximumDuration" value={phase.maximumDuration} min={5} max={300} step={5} keyName="MaximumDuration" suffix="s" tooltip={t('MaximumDurationTooltip', '')} onChange={handlePhaseParameterChange} t={t} disabled={isDynPhaseActive} disabledReason={isDynPhaseActive ? t('DynPhase_SlidersManaged', 'Self-adjusting phases active — the automation manages this value (your setting is restored when you deactivate).') : undefined} onInfoHover={handleInfoHover} onInfoLeave={handleInfoLeave} />
+                            {/* V443.15: Locked phases get their sliders BACK (the lock IS the exception).
+                                N-2: deckungsgleich mit dem Backend-Guard (CallUpdateCustomPhaseData). */}
+                            <PhaseSlider index={idx} label="MinimumDuration" value={phase.minimumDuration} min={0} max={90} step={1} keyName="MinimumDuration" suffix="s" tooltip={t('MinimumDurationTooltip', '')} onChange={handlePhaseParameterChange} t={t} disabled={isDynPhaseActive && !isPhaseLockedFromDynPhase} disabledReason={(isDynPhaseActive && !isPhaseLockedFromDynPhase) ? t('DynPhase_SlidersManaged', 'Self-adjusting phases active — the automation manages this value (your setting is restored when you deactivate).') : undefined} onInfoHover={handleInfoHover} onInfoLeave={handleInfoLeave} />
+                            <PhaseSlider index={idx} label="MaximumDuration" value={phase.maximumDuration} min={5} max={300} step={5} keyName="MaximumDuration" suffix="s" tooltip={t('MaximumDurationTooltip', '')} onChange={handlePhaseParameterChange} t={t} disabled={isDynPhaseActive && !isPhaseLockedFromDynPhase} disabledReason={(isDynPhaseActive && !isPhaseLockedFromDynPhase) ? t('DynPhase_SlidersManaged', 'Self-adjusting phases active — the automation manages this value (your setting is restored when you deactivate).') : undefined} onInfoHover={handleInfoHover} onInfoLeave={handleInfoLeave} />
                             {/* V420.57b: Diese 3 Slider werden von GreenWave überschrieben */}
-                            <PhaseSlider index={idx} label="TargetDurationMultiplier" value={phase.targetDurationMultiplier} min={0.1} max={10} step={0.1} keyName="TargetDurationMultiplier" suffix="x" tooltip={t('TargetDurationMultiplierTooltip', '')} onChange={handlePhaseParameterChange} t={t} disabled={isGreenWaveForced || isDynPhaseActive} disabledReason={isGreenWaveForced ? t('GreenWaveSlidersIgnored', 'With Green Wave active, this value is replaced by defaults.') : isDynPhaseActive ? t('DynPhase_SlidersManaged', 'Self-adjusting phases active — the automation manages this value (your setting is restored when you deactivate).') : undefined} onInfoHover={handleInfoHover} onInfoLeave={handleInfoLeave} />
+                            <PhaseSlider index={idx} label="TargetDurationMultiplier" value={phase.targetDurationMultiplier} min={0.1} max={10} step={0.1} keyName="TargetDurationMultiplier" suffix="x" tooltip={t('TargetDurationMultiplierTooltip', '')} onChange={handlePhaseParameterChange} t={t} disabled={isGreenWaveForced || (isDynPhaseActive && !isPhaseLockedFromDynPhase)} disabledReason={isGreenWaveForced ? t('GreenWaveSlidersIgnored', 'With Green Wave active, this value is replaced by defaults.') : (isDynPhaseActive && !isPhaseLockedFromDynPhase) ? t('DynPhase_SlidersManaged', 'Self-adjusting phases active — the automation manages this value (your setting is restored when you deactivate).') : undefined} onInfoHover={handleInfoHover} onInfoLeave={handleInfoLeave} />
                             <PhaseSlider index={idx} label="LaneOccupiedMultiplier" value={phase.laneOccupiedMultiplier} min={0.1} max={10} step={0.1} keyName="LaneOccupiedMultiplier" suffix="x" tooltip={t('LaneOccupiedMultiplierTooltip', '')} onChange={handlePhaseParameterChange} t={t} disabled={isGreenWaveForced || useSequentialPhases} disabledReason={isGreenWaveForced ? t('GreenWaveSlidersIgnored', 'With Green Wave active, this value is replaced by defaults.') : useSequentialPhases ? t('SequentialSlidersIgnored', 'In Sequential mode, phase order is fixed — this setting only affects phase selection.') : undefined} onInfoHover={handleInfoHover} onInfoLeave={handleInfoLeave} />
                             <PhaseSlider index={idx} label="IntervalExponent" value={phase.intervalExponent} min={0.1} max={10} step={0.1} keyName="IntervalExponent" suffix="" tooltip={t('IntervalExponentTooltip', '')} onChange={handlePhaseParameterChange} t={t} disabled={isGreenWaveForced || useSequentialPhases} disabledReason={isGreenWaveForced ? t('GreenWaveSlidersIgnored', 'With Green Wave active, this value is replaced by defaults.') : useSequentialPhases ? t('SequentialSlidersIgnored', 'In Sequential mode, phase order is fixed — this setting only affects phase selection.') : undefined} onInfoHover={handleInfoHover} onInfoLeave={handleInfoLeave} />
                           </PhaseControlsSection>
@@ -3683,8 +3806,14 @@ export default function TrafficPanel({ items, onOpenGreenWave }: TrafficPanelPro
                     16 Bit) — vorher blockte nur das Backend still (LogWarn), der Klick
                     wirkte fuer den User kaputt. */}
                 {isCustomPhase && customPhases.length < 16 && (
-                  <AddPhaseButton onClick={handleAddPhase}>
-                    <span style={{ fontSize: '16rem', fontWeight: 700, marginRight: '6rem' }}>+</span>
+                  <AddPhaseButton onClick={handleAddPhase}
+                    onMouseEnter={() => handleInfoHover(t('AddPhaseHover', 'Add a new phase (max. 16 per intersection).'))}
+                    onMouseLeave={handleInfoLeave}>
+                    {/* V443.15 C5.2: SVG-Plus statt Text-"+" — letzter Icon-Fremdkoerper */}
+                    <svg width="14" height="14" viewBox="0 0 18 18" fill="none" style={{ marginRight: '6rem', flexShrink: 0 }}>
+                      <path d="M9 3.5 L9 14.5" stroke="rgba(255, 255, 255, 0.9)" strokeWidth="1.5" strokeLinecap="round" />
+                      <path d="M3.5 9 L14.5 9" stroke="rgba(255, 255, 255, 0.9)" strokeWidth="1.5" strokeLinecap="round" />
+                    </svg>
                     {t('AddPhase', 'Add Phase')}
                   </AddPhaseButton>
                 )}

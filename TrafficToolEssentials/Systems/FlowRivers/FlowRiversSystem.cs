@@ -2412,7 +2412,7 @@ public partial class FlowRiversSystem : GameSystemBase
         // Properties aus Loader-Gruenden deklariert, s. Settings.cs).
         Enabled = false;
         if (Mod.m_Settings != null)
-            Mod.m_Settings.m_FlowRivers = false; // Backing-Feld direkt (der EnabledOption-Setter wuerde nur dasselbe System-Enabled setzen)
+            Mod.m_Settings.m_FlowRivers = false; // Backing-Property direkt (der EnabledOption-Setter wuerde nur dasselbe System-Enabled setzen) — dieser Schreiber ist der Grund fuer `internal set` (V443.26, s. Settings.cs)
         UpdateSampleSystemEnabled(); // V427.7: Sampling-Zustand an den neuen Enabled-Stand koppeln
         if (mode == GameMode.Game && Mod.m_Settings != null)
         {

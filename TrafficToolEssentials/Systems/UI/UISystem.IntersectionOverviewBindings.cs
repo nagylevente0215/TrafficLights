@@ -204,12 +204,8 @@ namespace C2VM.TrafficToolEssentials.Systems.UI
                         if (isGreenWave)
                         {
                             // JSON-Escape: User-definierte Gruppennamen können Sonderzeichen enthalten
-                            gwGroupName = ctl.m_SyncGroupName.ToString()
-                                .Replace("\\", "\\\\")
-                                .Replace("\"", "\\\"")
-                                .Replace("\n", "\\n")
-                                .Replace("\r", "\\r")
-                                .Replace("\t", "\\t");
+                            // V443.22: EscapeJson (konsistent, spart Replace-Allokationskette)
+                            gwGroupName = EscapeJson(ctl.m_SyncGroupName.ToString());
                             gwOffsetSeconds = ctl.m_CycleOffsetSeconds;
                         }
 
@@ -263,8 +259,10 @@ namespace C2VM.TrafficToolEssentials.Systems.UI
                         var labelStr = customLabel.GetLabel();
                         if (labelStr != null)
                         {
+                            // V443.22: EscapeJson statt manueller Replace-Kette (N4 — konsistent
+                            // mit TransitOperationsBindings; deckt auch \n/\t/Control-Chars ab)
                             m_IntersectionOverviewJsonBuilder.Append(",\"il\":\"");
-                            m_IntersectionOverviewJsonBuilder.Append(labelStr.Replace("\\", "\\\\").Replace("\"", "\\\""));
+                            m_IntersectionOverviewJsonBuilder.Append(EscapeJson(labelStr));
                             m_IntersectionOverviewJsonBuilder.Append("\"");
                         }
                     }

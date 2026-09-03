@@ -166,8 +166,8 @@ const PanelContainer = styled.div`
   width: 400rem; /* V427.6: 320 war gequetscht (Zessons-Ingame-Feedback) */
   display: flex; /* V442.2: expliziter Column-Flex (CS2-Konvention) — erst damit greifen die flex-shrink-Wachen von Header/Banner */
   flex-direction: column;
-  background-color: var(--panelColorNormal);
-  backdrop-filter: var(--panelBlur);
+  background-color: var(--ttePanelBg);
+  backdrop-filter: var(--ttePanelBlur);
   border-radius: 0;
   box-shadow: 0 8rem 32rem rgba(0, 0, 0, 0.6), 0 0 1rem rgba(255, 255, 255, 0.05);
   border: 1rem solid rgba(255, 255, 255, 0.1);
@@ -622,13 +622,21 @@ const DropdownMenu = styled.div`
   overflow: hidden;
 `;
 
-const DropdownItemRow = styled.div`
+// V443.19 (F4, KORRIGIERT nach Fable-Audit F1): Background als styled-Prop statt inline-style,
+// damit &:hover die Kaskade gewinnt. $selected ist Boolean (2 Klassen, kein C2-Leak).
+const DropdownItemRow = styled.div<{ $selected?: boolean }>`
   display: flex;
   flex-direction: row;
   align-items: center;
   padding: 9rem 12rem;
   cursor: pointer;
   font-size: 12rem;
+  background: ${p => p.$selected ? 'rgba(50, 180, 110, 0.22)' : 'transparent'};
+  color: ${p => p.$selected ? 'rgba(120, 230, 170, 1)' : 'rgba(255, 255, 255, 0.85)'};
+  font-weight: ${p => p.$selected ? 600 : 'normal'};
+  &:hover {
+    background: ${p => p.$selected ? 'rgba(50, 180, 110, 0.28)' : 'rgba(50, 180, 110, 0.10)'};
+  }
 `;
 
 const dropdownButtonOpenStyle: CSSProperties = {
@@ -641,16 +649,9 @@ const dropdownButtonClosedStyle: CSSProperties = {
   border: '1rem solid rgba(50, 180, 110, 0.4)',
 };
 
-const dropdownItemSelectedStyle: CSSProperties = {
-  background: 'rgba(50, 180, 110, 0.22)',
-  color: 'rgba(120, 230, 170, 1)',
-  fontWeight: 600,
-};
-
-const dropdownItemNormalStyle: CSSProperties = {
-  background: 'transparent',
-  color: 'rgba(255, 255, 255, 0.85)',
-};
+// V443.19: dropdownItemSelectedStyle/dropdownItemNormalStyle ENTFERNT —
+// Background/Color/FontWeight jetzt in DropdownItemRow via $selected-Prop
+// (inline-style ueberschrieb &:hover, Fable-Audit F1).
 
 // Kleiner Farbpunkt je Modus im Dropdown (visualisiert die dominante Skala des Modus)
 const ModeDot = styled.div<{ $color: string }>`
@@ -775,19 +776,19 @@ const SliderTrack = styled.div`
   cursor: pointer;
 `;
 
-const SliderFill = styled.div<{ $percent: number; $dimmed?: boolean }>`
+// V443.34 (M2): $percent aus styled-props entfernt (CSS-Leak-Bugklasse V443.19 P1/P2).
+// $dimmed bleibt (boolean, max 2 Klassen). Position als inline-style.
+const SliderFill = styled.div<{ $dimmed?: boolean }>`
   position: absolute;
   top: 0;
   left: 0;
   height: 100%;
-  width: ${p => p.$percent}%;
   background: ${p => p.$dimmed ? 'rgba(255, 255, 255, 0.3)' : 'rgba(30, 144, 83, 1)'};
 `;
 
-const SliderThumb = styled.div<{ $percent: number; $dimmed?: boolean }>`
+const SliderThumb = styled.div<{ $dimmed?: boolean }>`
   position: absolute;
   top: -5rem;
-  left: ${p => p.$percent}%;
   width: 16rem;
   height: 16rem;
   margin-left: -8rem;
@@ -1252,7 +1253,7 @@ export default function FlowRiversPanel({ onClose }: FlowRiversPanelProps) {
                 {modeOptions.map(option => (
                   <DropdownItemRow
                     key={option.value}
-                    style={option.value === state.colorMode ? dropdownItemSelectedStyle : dropdownItemNormalStyle}
+                    $selected={option.value === state.colorMode}
                     onClick={() => {
                       trigger('C2VM.TLE', 'tle.setFlowRiversColorMode', option.value);
                       setModeDropdownOpen(false);
@@ -1320,8 +1321,8 @@ export default function FlowRiversPanel({ onClose }: FlowRiversPanelProps) {
               ref={sliderTrackRef}
               onMouseDown={handleSliderMouseDown}
             >
-              <SliderFill $percent={(displayQuarter / 96) * 100} $dimmed={!sliderIsActive && !isSliderDragging} />
-              <SliderThumb $percent={(displayQuarter / 96) * 100} $dimmed={!sliderIsActive && !isSliderDragging} />
+              <SliderFill $dimmed={!sliderIsActive && !isSliderDragging} style={{ width: `${(displayQuarter / 96) * 100}%` }} />
+              <SliderThumb $dimmed={!sliderIsActive && !isSliderDragging} style={{ left: `${(displayQuarter / 96) * 100}%` }} />
             </SliderTrack>
             <TimeTickRow>
               <TimeTick $align="flex-start">0:00</TimeTick>
@@ -1435,8 +1436,8 @@ export default function FlowRiversPanel({ onClose }: FlowRiversPanelProps) {
                       </LimitValue>
                     </SliderHeader>
                     <SliderTrack ref={limitTrackRef} onMouseDown={handleLimitMouseDown}>
-                      <SliderFill $percent={limitPercent} />
-                      <SliderThumb $percent={limitPercent} />
+                      <SliderFill style={{ width: `${limitPercent}%` }} />
+                      <SliderThumb style={{ left: `${limitPercent}%` }} />
                     </SliderTrack>
                     {/* V442.31 (Eigen-Runde): Skala wie beim Tageszeit-Slider (Drei-Zellen-Konstruktion) —
                         ohne Marker ist ein 1..32-Track eine Blackbox. Mitte = gerundetes Maximum/2. */}

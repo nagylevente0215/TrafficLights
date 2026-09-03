@@ -36,8 +36,8 @@ const CLOSE_HOVER = 'rgba(239, 68, 68, 0.25)';
 
 const Panel = styled.div`
   width: 340rem;
-  background-color: var(--panelColorNormal);
-  backdrop-filter: var(--panelBlur);
+  background-color: var(--ttePanelBg);
+  backdrop-filter: var(--ttePanelBlur);
   border-radius: 0;
   border: 1rem solid ${BORDER};
   color: ${TEXT_PRIMARY};

@@ -18,7 +18,7 @@ public class Mod : IMod
     // Log file will now be: TrafficToolEssentials.log
     public static readonly ILog m_Log = LogManager.GetLogger("TrafficToolEssentials").SetShowsErrorsInUI(false);
 
-    public static C2VM.TrafficToolEssentials.Settings m_Settings;
+    public static C2VM.TrafficToolEssentials.TrafficToolEssentialsSettings m_Settings; // V443.29
 
     public static World m_World;
 
@@ -256,7 +256,7 @@ public class Mod : IMod
         // V442.53: Pathfinding-Kosten-Modifikation (Simulationseinstellungen)
         m_World.GetOrCreateSystemManaged<C2VM.TrafficToolEssentials.Systems.PathfindCostModifierSystem>();
 
-        m_Settings = new Settings(this);
+        m_Settings = new TrafficToolEssentialsSettings(this); // V443.29
         m_Settings.LogSettingsDiffIfChanged(); // V442.48 (N2): Boot-Zeile — Settings einmal loggen
 
         SystemSetup(updateSystem);
@@ -268,6 +268,12 @@ public class Mod : IMod
     public void OnDispose()
     {
         LogInfo(nameof(OnDispose));
+        // V443.26 (F-11): Options-Seite abmelden (OptionsUISystem.pages.Remove + Binding-Refresh,
+        // Decomp OptionsUISystem.cs:650-659) — Gegenstueck zu RegisterInOptionsUI im Settings-Konstruktor.
+        // Relevant fuer Dev-Hot-Reload (sonst doppelte/verwaiste Seite); beim regulaeren Quit lebt die
+        // World hier noch (GameManager: ModManager.Dispose VOR DestroyWorld). m_Settings bewusst NICHT
+        // auf null setzen: statische Leser in System-OnDestroy-Pfaden sind nicht alle null-gesichert.
+        m_Settings?.UnregisterInOptionsUI();
     }
 
     /// <summary>

@@ -33,8 +33,8 @@ const Container = styled.div`
 const LeftPanelContainer = styled.div`
   width: 15em;
   max-width: 15em;
-  background-color: var(--panelColorNormal);
-  backdrop-filter: var(--panelBlur);
+  background-color: var(--ttePanelBg);
+  backdrop-filter: var(--ttePanelBlur);
   color: var(--textColor);
   flex: 1;
   position: relative;
@@ -44,8 +44,9 @@ const LeftPanelContainer = styled.div`
 const RightPanelContainer = styled.div`
   width: 17em;
   max-width: 17em;
-  background-color: var(--sectionBackgroundColor);
-  backdrop-filter: var(--panelBlur);
+  // V443.18: auf TTE-Variablen umgestellt (war Vanilla-Mix, Fable F2)
+  background-color: var(--ttePanelBg);
+  backdrop-filter: var(--ttePanelBlur);
   flex: 1;
   position: relative;
   padding: 0.25em;
@@ -147,7 +148,7 @@ const DialogOverlay = styled.div`
 `;
 
 const DialogBox = styled.div`
-  background: var(--panelColorNormal);
+  background: var(--ttePanelBg);
   border: 1px solid rgba(255, 255, 255, 0.15);
   border-radius: 0.5em;
   padding: 1.2em;

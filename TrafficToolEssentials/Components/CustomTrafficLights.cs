@@ -341,7 +341,11 @@ public struct CustomTrafficLights : IComponentData, IQueryTypeParameter, ISerial
         if (m_SchemaVersion >= 6)
         {
             reader.Read(out byte syncPhaseIndex);
-            m_SyncPhaseIndex = syncPhaseIndex;
+            // V443.13 HOTFIX: non-zero SyncPhaseIndex heilen — die V426.83 Swap/Delete-Remaps
+            // konnten den Wert auf !=0 setzen, was einen GW-Deadlock verursacht (Kreuzung
+            // wartet in der falschen Phase). Sync-Phase ist IMMER P1 (Index 0).
+            // Kein Schema-Bump noetig: der Wert wird beim naechsten Save als 0 geschrieben.
+            m_SyncPhaseIndex = 0;
         }
         if (m_SchemaVersion >= 7)
         {

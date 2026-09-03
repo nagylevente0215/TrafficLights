@@ -34,11 +34,10 @@ const IconContainer = styled.div`
   height: 30rem;
 `;
 
-// V130: Combined icon container for Car+Bicycle (shows bicycles follow car signals)
-// V421.06: gap entfernt (Cohtml-Inkompatibilität) - marginRight wird inline gesetzt
+// V443.23: Auto+Fahrrad VERTIKAL gestapelt (oben Auto, unten Fahrrad, dezenter Trenner)
 const CombinedIconContainer = styled.div`
   display: flex;
-  flex-direction: row;
+  flex-direction: column;
   justify-content: center;
   align-items: center;
   width: 30rem;
@@ -46,8 +45,8 @@ const CombinedIconContainer = styled.div`
 `;
 
 const HalfIcon = styled.div`
-  width: 14rem;
-  height: 14rem;
+  width: 28rem;
+  height: 13rem;
 `;
 
 const Box = (props: {state?: CustomPhaseSignalState, children?: React.ReactNode}) => {
@@ -110,9 +109,11 @@ export default function Lane(props: {
             Bicycles automatically follow car signals (hardcoded in game).
             This combined icon clearly shows users that bicycle timing = car timing. */}
         {/* V421.06: marginRight inline statt gap (Cohtml-Inkompatibilität) */}
+        {/* V443.23: Auto oben, Fahrrad unten, dezenter horizontaler Trenner */}
         {props.data.type == "carLane" && props.showIcon && <Box>
           <CombinedIconContainer>
-            <HalfIcon style={{marginRight: '2rem'}}><Car style={{color: "var(--textColor)"}} /></HalfIcon>
+            <HalfIcon><Car style={{color: "var(--textColor)"}} /></HalfIcon>
+            <div style={{ width: '20rem', height: '1rem', background: 'rgba(255,255,255,0.15)', margin: '1rem 0' }} />
             <HalfIcon><Bicycle style={{color: "var(--textColor)"}} /></HalfIcon>
           </CombinedIconContainer>
         </Box>}

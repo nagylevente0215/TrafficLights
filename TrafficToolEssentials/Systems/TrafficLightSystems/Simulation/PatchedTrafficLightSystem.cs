@@ -165,7 +165,7 @@ public partial class PatchedTrafficLightSystem : GameSystemBase
                     // V442.96: Approach-queue vehicle count (per phase, deduplicated per
                     // source lane) — internally gated on active mode; feeds the QUEUE_WEIGHT
                     // term in AccumulateDynPhaseDemand below.
-                    CustomStateMachine.CountApproachQueues(this, in customTrafficLights, subLanes, customPhaseDataBuffer);
+                    CustomStateMachine.CountApproachQueues(this, nativeArray[i], in customTrafficLights, subLanes, customPhaseDataBuffer);
 
                     // V442.76: DynPhase demand integration — EVERY tick, after CalculatePriority
                     // (fresh occupancy counters) + CalculateFlow (fresh m_CarFlow.x for the

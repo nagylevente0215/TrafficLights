@@ -692,6 +692,14 @@ namespace C2VM.TrafficToolEssentials.Systems.Transit
             }
             m_TransitHistoryEntity = Entity.Null;
             m_LastTransitHistoryCount = 0;
+
+            // V443.35 (M-3, Persistierungs-Audit): Zombie-Self-Healing fuer die Transit-History-Singleton-Entity —
+            // Muster und Begruendung identisch zu VehicleStatsSystem.OnGameLoadingComplete (V442.96-Klasse:
+            // Alt-Saves aus der Zeit vor dem V422.15-Preload-Destroy koennen mehrere History-Entities tragen;
+            // entities[0] in EnsureTransitHistoryEntity war Query-Reihenfolge-abhaengig). Zeitpunkt HIER, weil
+            // onGamePreload VOR dem Deserialize feuert (Decomp GameManager.cs:1023 vs. :1126). Kein Schema-Bump.
+            HealTransitHistoryZombies();
+
             m_CachedPassengerHistory = System.Array.Empty<int>();
             m_CachedVehicleHistory = System.Array.Empty<int>();
 
@@ -1130,6 +1138,8 @@ namespace C2VM.TrafficToolEssentials.Systems.Transit
                 using var entities = m_TransitHistoryQuery.ToEntityArray(Unity.Collections.Allocator.Temp);
                 if (entities.Length > 0)
                 {
+                    // V443.35: Nach HealTransitHistoryZombies (OnGameLoadingComplete) ist hoechstens EINE Entity
+                    // in der Query — entities[0] ist damit eindeutig, nicht mehr Query-Reihenfolge-abhaengig.
                     m_TransitHistoryEntity = entities[0];
 
                     // Stelle sicher dass auch der Marker-Buffer existiert
@@ -1147,6 +1157,45 @@ namespace C2VM.TrafficToolEssentials.Systems.Transit
             EntityManager.AddComponentData(m_TransitHistoryEntity, new TransitStatsHistoryComponent());
             EntityManager.AddBuffer<TransitStatsHistoryMarker>(m_TransitHistoryEntity);
             Mod.LogDebug("[TransitOps] Created transit history entity");
+        }
+
+        /// <summary>
+        /// V443.35 (M-3): Self-Healing nach dem V442.96-Muster (SyncGroupSystem.CreateOrFindManagerEntity),
+        /// identisch zu VehicleStatsSystem.HealHistoryZombies: die Entity mit den MEISTEN Samples (Count)
+        /// ueberlebt, alle anderen werden zerstoert — einmalig. Aufruf s. OnGameLoadingComplete.
+        /// </summary>
+        private void HealTransitHistoryZombies()
+        {
+            if (m_TransitHistoryQuery.IsEmpty)
+                return;
+
+            using var entities = m_TransitHistoryQuery.ToEntityArray(Unity.Collections.Allocator.Temp);
+            if (entities.Length <= 1)
+                return;
+
+            Entity survivor = Entity.Null;
+            int bestCount = -1;
+            foreach (var candidate in entities)
+            {
+                int count = EntityManager.GetComponentData<TransitStatsHistoryComponent>(candidate).Count;
+                if (count > bestCount)
+                {
+                    bestCount = count;
+                    survivor = candidate;
+                }
+            }
+
+            int destroyed = 0;
+            foreach (var candidate in entities)
+            {
+                if (candidate != survivor)
+                {
+                    EntityManager.DestroyEntity(candidate);
+                    destroyed++;
+                }
+            }
+
+            Mod.LogWarn($"[TransitOps] {entities.Length} transit history entities found (legacy accumulation) — kept Index={survivor.Index} ({bestCount} sample(s)), destroyed {destroyed} zombie history entities");
         }
 
         /// <summary>

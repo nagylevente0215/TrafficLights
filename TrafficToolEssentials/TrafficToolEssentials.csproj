@@ -8,7 +8,7 @@
 
         <AssemblyName>C2VM.TrafficToolEssentials</AssemblyName>
         <RootNamespace>C2VM.TrafficToolEssentials</RootNamespace>
-        <Version>3.2.0</Version>
+        <Version>3.2.1</Version>
 
         <!--The file where mod information which is required for publishing mod on PDX mods are stored-->
         <PublishConfigurationPath>Properties\PublishConfiguration.xml</PublishConfigurationPath>
@@ -40,6 +40,10 @@
             <Private>false</Private>
         </Reference>
         <Reference Include="Colossal.IO.AssetDatabase">
+            <Private>false</Private>
+        </Reference>
+        <!-- V443.29: Transitive Dependency von Colossal.IO.AssetDatabase (SettingAsset.Fragment) -->
+        <Reference Include="Colossal.AssetPipeline">
             <Private>false</Private>
         </Reference>
         <Reference Include="Colossal.Localization">
