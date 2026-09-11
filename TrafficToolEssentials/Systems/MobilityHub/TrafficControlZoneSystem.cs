@@ -218,7 +218,7 @@ public partial class TrafficControlZoneSystem : GameSystemBase
         // V426.108 (DZD-1): UTF-8 truncation guard (FixedString64Bytes max 61 UTF-8 bytes)
         string safeName = name?.Trim() ?? "";
         while (safeName.Length > 0 && System.Text.Encoding.UTF8.GetByteCount(safeName) > 61)
-            safeName = safeName.Substring(0, safeName.Length - 1);
+            safeName = C2VM.TrafficToolEssentials.Utils.StringUtils.TrimLastCodePoint(safeName); // V443.43: Surrogate-safe
         zoneData.m_ZoneName = new FixedString64Bytes(safeName);
         EntityManager.SetComponentData(zoneEntity, zoneData);
         return true;

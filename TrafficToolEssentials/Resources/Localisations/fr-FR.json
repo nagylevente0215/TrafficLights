@@ -107,5 +107,9 @@
     "PrioritisePublicCarTooltip": "Si activé, les bus sur les voies de transport en commun reçoivent une priorité de signal plus élevée. Si désactivé, les bus sur les voies de transport en commun sont traités comme des véhicules normaux.",
     "PrioritiseTrackTooltip": "Actif par défaut. Les tramways reçoivent une priorité de signal plus élevée que les véhicules. En cas de désactivation, les tramways sont classés comme des véhicules réguliers, ce qui peut donner plus de temps de vert aux autres usagers de la route. Les trains conservent leur priorité indépendamment de ce réglage.",
     "TRANSIT_Intersections": "Intersections",
-    "TimerTooltip": "Temps écoulé / durée cible de la phase en cours, en secondes. La durée cible est limitée par les réglages minimum et maximum."
+    "TimerTooltip": "Temps écoulé / durée cible de la phase en cours, en secondes. La durée cible est limitée par les réglages minimum et maximum.",
+    "ExtraClearTimeEnabledLabel": "Temps de dégagement",
+    "ExtraClearTimeEnabledDesc": "Prolonge la phase jaune à tous les feux de la ville. Les véhicules dégagent le carrefour, les nouveaux s'arrêtent. La vague verte reste synchronisée. Réglage global — s'applique à toutes les sauvegardes.",
+    "ExtraClearTimeTicksLabel": "Temps de dégagement supplémentaire",
+    "ExtraClearTimeTicksDesc": "Secondes supplémentaires sur la phase jaune vanilla (~2s) par changement de feu. Chaque point = env. +1 seconde. 0 = vanilla, 5 = env. 7 secondes."
 }

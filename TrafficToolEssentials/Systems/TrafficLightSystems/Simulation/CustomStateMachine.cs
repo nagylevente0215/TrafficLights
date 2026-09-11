@@ -426,14 +426,19 @@ namespace C2VM.TrafficToolEssentials.Systems.TrafficLightSystems.Simulation
             // STEP 1: Traffic load per phase from the WINDOW INTEGRALS (V442.76)
             // =====================================================================
             // load_i = flowRate + avgDemand, computed by DynPhaseLoad():
-            //   flowRate  = m_FlowAccum / m_GreenTicks   — throughput per green tick.
-            //               Self-regulating: a phase whose green time exceeds its demand
-            //               collects empty ticks, its rate drops, its share shrinks.
+            //   flowRate  = m_FlowAccum / m_GreenTicks   — dimensionsloser Durchfahrts-Anteil
+            //               pro Gruen-Tick. Vanilla LaneFlow.m_Distance ist NICHT in Metern —
+            //               CarNavigationSystem.cs:2171/2183 teilt durch die Spurlaenge, Ergebnis
+            //               ist ein Fortschritts-Anteil [0,1]. Pro gesaettigter Spur: ~0.07/Tick.
+            //               flowRate ist damit ein NEBENSIGNAL (1-6 % des totalLoad); die
+            //               eigentliche Steuerung kommt aus avgDemand.
             //   avgDemand = m_DemandAccum / windowTicks  — mean weighted queue occupancy
             //               (INCL. car lanes, the V442.75 blind spot) over the whole window.
-            // Both are in comparable units (~0-10 for busy phases): flowRate matches the
-            // vanilla AverageCarFlow scale (vanilla target = 10 * flow => flow ~4 for a 40s
-            // phase), avgDemand counts occupied approach lanes (0-6 typical).
+            //               Das ist das DOMINANTE Signal (~94-99 % des totalLoad bei Verkehr).
+            // V443.45 (DynPhase-Audit B-1): Die alte Behauptung „flowRate ~4 fuer eine 40s-Phase"
+            // war ein Zirkelschluss — real ist flowRate ~0.03-0.15; die Kalibrierung funktioniert
+            // weil avgDemand (0-6 typical) die Phase-Verteilung dominiert. DynPhase verteilt
+            // de facto nach ANDRANG (Petitionen bei Rot+Gruen + Queue-Term), nicht nach Durchsatz.
 
             const float LOAD_FLOOR = 0.1f;           // minimum load per phase (prevents zero division)
             const float PED_FLOOR = 12f;              // V442.75: minimum seconds for phases with ped demand
@@ -741,11 +746,11 @@ namespace C2VM.TrafficToolEssentials.Systems.TrafficLightSystems.Simulation
         /// <summary>
         /// V442.76: Per-phase traffic load from the window integrals (formula source for
         /// STEP 1 totalLoad AND both distribution passes — keep all call sites identical).
-        /// flowRate = throughput per green tick (meters driven per 64-frame tick, see
-        /// CalculateFlow: LaneFlow distance deltas x 64/diffFrame; unit chain [SICHER] am
-        /// Decomp: CarNavigationSystem.cs:2183-2188 enqueued driven meters into
-        /// LaneFlow.m_Next.y, TrafficFlowSystem.cs:72-74 lerpt sie in die Zeit-Buckets).
-        /// avgDemand = mean weighted queue occupancy over the window.
+        /// flowRate = dimensionsloser Durchfahrts-Anteil pro Gruen-Tick (NICHT Meter —
+        /// V443.45 DynPhase-Audit B-1: CarNavigationSystem.cs:2171/2183 teilt durch die
+        /// Spurlaenge, Ergebnis ist ein Fortschritts-Anteil [0,1]; TrafficFlowSystem.cs:72-74
+        /// lerpt in die Zeit-Buckets). Real ~0.03-0.15 bei Verkehr → NEBENSIGNAL (1-6 % Load).
+        /// avgDemand = mean weighted queue occupancy over the window — DOMINANTES Signal.
         /// </summary>
         private static float DynPhaseLoad(in CustomPhaseData phase, float windowTicks, float loadFloor)
         {
@@ -1146,7 +1151,11 @@ namespace C2VM.TrafficToolEssentials.Systems.TrafficLightSystems.Simulation
             }
         }
 
-        public static bool UpdateTrafficLightState(ref TrafficLights trafficLights, ref CustomTrafficLights customTrafficLights, DynamicBuffer<CustomPhaseData> customPhaseDataBuffer)
+        /// <summary>V443.48: extraClearTicks-Parameter — zusaetzliche Ending-Ticks (Gelb+SafeStop) pro Phasenwechsel.
+        /// Kommt aus ExtraData.m_ExtraClearTicks (Settings-Slider). 0 = kein Extra (Basis 2 Ticks = Vanilla, V443.49).
+        /// Nutzt trafficLights.m_Timer (im Custom-Pfad ansonsten NICHT gelesen — Vollgrep V443.48 bestaetigt).
+        /// V443.55: ECT wirkt jetzt AUCH bei GW-Kreuzungen (GW-bypass entfernt). Siehe Ending-Block.</summary>
+        public static bool UpdateTrafficLightState(ref TrafficLights trafficLights, ref CustomTrafficLights customTrafficLights, DynamicBuffer<CustomPhaseData> customPhaseDataBuffer, int extraClearTicks)
         {
             if (trafficLights.m_State == TrafficLightState.None || trafficLights.m_State == TrafficLightState.Extending || trafficLights.m_State == TrafficLightState.Extended)
             {
@@ -1166,6 +1175,8 @@ namespace C2VM.TrafficToolEssentials.Systems.TrafficLightSystems.Simulation
                 }
                 trafficLights.m_State = TrafficLightState.Ongoing;
                 trafficLights.m_CurrentSignalGroup = trafficLights.m_NextSignalGroup;
+                // V443.50 DIAG entfernt: Mod.LogDebug im Job-Pfad bricht Burst-AOT (BC1002).
+                // GW-Phase-Diagnose stattdessen in SGS.UpdateSync (Main-Thread, s. shouldLogDetailed).
                 trafficLights.m_NextSignalGroup = 0;
                 trafficLights.m_Timer = 0;
                 customTrafficLights.m_Timer = 0;
@@ -1259,6 +1270,24 @@ namespace C2VM.TrafficToolEssentials.Systems.TrafficLightSystems.Simulation
                     phase.m_LowFlowTimer = 0;
                     phase.m_LowPriorityTimer = 0;
                 }
+                // V443.51 GW-FESTZEIT: Gruene-Welle-Mitglieder enden deterministisch bei Min+1 —
+                // unabhaengig von Prioritaet, Verkehrsfluss (targetDuration) und MaximumDuration.
+                // Vorher (3.2.1-identisch): Prio>0 → Min+4 (3-Tick-LowFlow-Karenz, target bei GW
+                // ~1-5 Ticks = wirkungslos), Prio==0 → Min+1/Min+2, Tram → target+4. Ergebnis:
+                // verkehrsabhaengiger Jitter von 0-3 Ticks je Phase zwischen REF und Non-REF, der
+                // ueber die Zwischenphasen akkumulierte (Log 2026-09-08 G12: Eintritts-Versatz
+                // P2 2,7 → P3 4,9 → P4 6,9 Ticks; Endwerte REF 18 vs Non-REF 21 = Min+1 vs Min+4).
+                // Mit Festzeit: alle Mitglieder = Min+1 → Jitter = 0.
+                // Greift auch ausserhalb des Zeitfensters (Mitgliedschafts-basiert, konsistent mit
+                // V113-Multiplikator-Neutralisierung, selbe isGreenWaveActive-Bedingung).
+                // targetDuration-Write-back (Z1262) bleibt aktiv — Wert ohne Konsument bei GW,
+                // wird aber von der UI bei mode==0 gelesen.
+                else if (isGreenWaveActive)
+                {
+                    preferChange = true;
+                    phase.m_LowFlowTimer = 0;
+                    phase.m_LowPriorityTimer = 0;
+                }
                 // V422.10: In Sequential Mode bekommt jede Phase mit Verkehr (Priority > 0) den
                 // Extended-Duration-Pfad — unabhängig von der Priorität anderer Phasen.
                 // Ohne dies wird die Phase sofort abgewürgt sobald preferChange = true,
@@ -1340,24 +1369,13 @@ namespace C2VM.TrafficToolEssentials.Systems.TrafficLightSystems.Simulation
                 customPhaseDataBuffer[currentSignalIndex] = phase;
                 byte nextGroup = GetNextSignalGroup(trafficLights.m_CurrentSignalGroup, customPhaseDataBuffer, customTrafficLights, out var linked);
 
-                // V442.47: GW-Synchronwechsel — wenn Entity im GW-Sync an phaseBeforeSync steht
-                // und soeben fuer P1 freigegeben wurde (avoidPhase=0), SOFORT wechseln statt auf
-                // MaxDuration zu warten. Ohne dies entsteht P1-Eintritts-Versatz bei Offset-0-Gruppen:
-                // REF hat Timer >> MaxDuration (hat lange gewartet), Non-REFs die spaeter an
-                // phaseBeforeSync ankamen haben Timer < MaxDuration und warten noch bis zu
-                // (MaxDuration - MinDuration) TL-Ticks ≈ 25+ Sekunden. Das ist der "leichte Versatz"
-                // auf dem Dashboard den Zessons bei mehreren 0s-Kreuzungen beobachtet hat.
-                //
-                // Bedingung ist ENG:
-                // - isGreenWaveActive: nur GW-Kreuzungen betroffen (UseSyncedCycle && SyncGroupId > 0)
-                // - avoidPhase == 0: Entity wurde gerade freigegeben (nicht blockiert)
-                // - nextGroup != currentGroup: Entity steht nicht schon in der Ziel-Phase
-                // - nextGroup == syncPhase: NUR fuer den Wechsel IN die Sync-Phase (P1)
-                // - Timer >= MinDuration: Phase-Minimum respektiert (AllSameOffsetMinReady garantiert
-                //   dies fuer alle Offset-0-Entities wenn avoidPhase=0 gesetzt wird)
-                //
-                // Greift EXAKT im GO-Moment. Bei normalem Phasen-Durchlauf (Entity NICHT an
-                // phaseBeforeSync) ist nextGroup != syncPhase → kein Einfluss.
+                // V442.47: GW-Synchronwechsel — Entity an phaseBeforeSync, gerade fuer P1 freigegeben
+                // (avoidPhase=0): SOFORT wechseln (GO-Tick). Deckt Timer == MinDuration ab, wenn
+                // der V443.51-Festzeit-Zweig (oben) erst bei Timer > Min greift. Bei normalem
+                // Phasen-Durchlauf (nextGroup != syncPhase) kein Einfluss.
+                // V443.51: Mit GW-Festzeit (A1, oben) setzt preferChange=true bei Timer > Min
+                // fuer ALLE Zwischenphasen. Dieser Block hier bleibt fuer den GO-Tick (Timer == Min)
+                // relevant: die Festzeit greift erst bei Min+1, der GO-Tick bei Min.
                 if (!preferChange && isGreenWaveActive
                     && customTrafficLights.m_AvoidSignalGroup == 0
                     && nextGroup != trafficLights.m_CurrentSignalGroup
@@ -1377,6 +1395,14 @@ namespace C2VM.TrafficToolEssentials.Systems.TrafficLightSystems.Simulation
                 {
                     trafficLights.m_State = TrafficLightState.Ending;
                     trafficLights.m_NextSignalGroup = nextGroup;
+                    // V443.55: Timer-Reset fuer Extra Clear Time — ALLE Kreuzungen (auch GW).
+                    // V443.48/50 hatte den Reset fuer GW uebersprungen (GW-bypass machte den Timer
+                    // irrelevant). V443.55 entfernt den Bypass: GW nutzt jetzt denselben ECT-Timer
+                    // wie alle anderen. trafficLights.m_Timer ist beim Ending-Eintritt IMMER 0
+                    // (gesetzt bei Beginning→Ongoing Z1181, im Ongoing NICHT inkrementiert — nur
+                    // customTrafficLights.m_Timer wird dort hochgezaehlt). Der Reset ist EXPLIZIT
+                    // statt implizit, als Defense-in-Depth.
+                    trafficLights.m_Timer = 0;
                     if (linked)
                     {
                         for (int i = trafficLights.m_CurrentSignalGroup; i < trafficLights.m_NextSignalGroup - 1; i++)
@@ -1395,6 +1421,17 @@ namespace C2VM.TrafficToolEssentials.Systems.TrafficLightSystems.Simulation
             }
             else if (trafficLights.m_State == TrafficLightState.Ending)
             {
+                // V443.55: GW-Bypass ENTFERNT — GW-Kreuzungen nutzen jetzt denselben ECT-Timer
+                // wie alle anderen. Vorher (V443.50): 1-Tick-SOFORT-Ending fuer GW (3.2.1-Legacy).
+                // Jetzt: Ending-Basis 2 Ticks (Vanilla-Standard) + ECT (0-5 User-Slider).
+                // Uebergang = Ending(2+ECT) + Changing(1) + Beginning(1) = 4+ECT Ticks.
+                // Formel-Quelle: SGS.m_GwTransitionTicks (V443.55, dynamisch aus Settings).
+                // CSG bleibt waehrend des GESAMTEN Uebergangs auf der ALTEN Phase (CSG-Luege).
+                // Der SGS nutzt seit V443.51 IsOngoingInPhase statt CSG-only → die Spanne wird
+                // KOMPLETT ausgeblendet, unabhaengig von der Ending-Dauer [SICHER am Code].
+                // Bei ECT=0: 1 Tick LAENGER als der alte Bypass (4 statt 3) = Vanilla-Konformitaet.
+                if (++trafficLights.m_Timer < (2 + extraClearTicks))
+                    return false;
                 trafficLights.m_State = TrafficLightState.Changing;
                 return true;
             }
@@ -1460,10 +1497,6 @@ namespace C2VM.TrafficToolEssentials.Systems.TrafficLightSystems.Simulation
                     oldDuration = laneFlowHistory.m_Duration;
                     oldFrame = laneFlowHistory.m_Frame;
                 }
-                else
-                {
-                    job.m_CommandBuffer.AddComponent(unfilteredChunkIndex, subLaneEntity, laneFlowHistory);
-                }
 
                 diffDistance = newDistance - oldDistance;
                 diffDuration = newDuration - oldDuration;
@@ -1473,6 +1506,15 @@ namespace C2VM.TrafficToolEssentials.Systems.TrafficLightSystems.Simulation
                 laneFlowHistory.m_Duration = newDuration;
                 laneFlowHistory.m_Frame = newFrame;
 
+                // V443.50 REVERT (war V443.39 C-3): Zurueck auf ECB statt direktem Write.
+                // Der C-3-RW-Lookup war NICHT die Ursache des GW-Versatzes (Test 8 widerlegte es,
+                // s. ExtraTypeHandle.cs Revert-Kommentar). Revert ist konservativ und stellt die
+                // 3.2.1-ECB-Semantik und Dependency-Chain wieder her.
+                // Reihenfolge: CalculateFlow VOR UpdateFlowHistory (PTLS:166/169, 3.2.1-identisch).
+                if (!hasHistory)
+                {
+                    job.m_CommandBuffer.AddComponent(unfilteredChunkIndex, subLaneEntity, laneFlowHistory);
+                }
                 job.m_CommandBuffer.SetComponent(unfilteredChunkIndex, subLaneEntity, laneFlowHistory);
 
                 int group = trafficLights.m_CurrentSignalGroup - 1;
@@ -1480,7 +1522,15 @@ namespace C2VM.TrafficToolEssentials.Systems.TrafficLightSystems.Simulation
                 {
                     CustomPhaseData customPhaseData = customPhaseDataBuffer[group];
                     // V425.02: Nur Distance verwenden (Meter) — Duration (Sekunden) hat andere Einheit
-                    float totalDiff = math.abs(Max(diffDistance));
+                    // V443.44 (Risiko-Audit): max(..., 0) statt abs(...). Vanillas TrafficFlowSystem
+                    // (Decomp TrafficFlowSystem.cs:72-74, Intervall 512 x 16 UpdateFrame-Buckets) lerpt
+                    // m_Distance gegen m_Next.y und NULLT m_Next — unser lerp(Distance, Next.y, t) faellt
+                    // dabei von D' auf (1-t)*D' zurueck, d.h. ALLE vier Komponenten des Diffs sind <= 0.
+                    // abs() machte daraus einen positiven Phantom-Beitrag (Groesse t*D', 1 Tick je Lane
+                    // und Rotation); jetzt zaehlt dieser Tick 0 — der reale Zuwachs ist nach der Rotation
+                    // nicht rekonstruierbar (Next.y wurde geloescht). Schwesterstelle UpdateFlowHistory
+                    // klemmt seit V426.61 je Komponente (dd = max(cur - anchor, 0)).
+                    float totalDiff = math.max(Max(diffDistance), 0f);
                     customPhaseData.m_CarFlow.x += totalDiff * (64f / (float)diffFrame); // 64 frames per traffic light tick
                     customPhaseDataBuffer[group] = customPhaseData;
                 }
@@ -1571,18 +1621,12 @@ namespace C2VM.TrafficToolEssentials.Systems.TrafficLightSystems.Simulation
                     }
                     if (job.m_ExtraTypeHandle.m_PedestrianLane.TryGetComponent(subLaneEntity, out var pedestrianLane))
                     {
-                        // V442.52 GC-1: Entfernte Crosswalks (Unsafe) nicht als belegt zaehlen — Ghost-CWs
-                        // erhoehen sonst die Phasen-Prioritaet fuer unsichtbare Fussgaenger-Querungs-Lanes.
-                        // (Der Filter ist NOETIG, nicht nur Hygiene: HumanNavigationSystem.cs:1164-1166 traegt
-                        // den Petitioner fuer JEDE Lane mit LaneSignal ein, unabhaengig vom Signalzustand —
-                        // und die MaxValue-Maske eines Ghosts matcht in der GroupMask-Pruefung oben JEDE Phase.)
-                        // V443.28 (GC-1-Abschluss): Tram-Querungen (Crosswalk+Unsafe MIT Track-Overlap) sind
-                        // seit V422.13 echt signalisiert (Fussgaenger warten dort bei Stop, HumanNavigation
-                        // :699-705/:1167) und tragen seit V443.27 eine Phasen-Zuordnung — ihr Fussgaenger-Druck
-                        // muss hier ankommen, sonst bekommt die Phase mit der Tram-Querung weniger Gruen als ihr
-                        // zusteht. Gleiche Formel-Quelle wie Init (CustomPhaseProcessor) und Panel (NodeUtils):
-                        // IsConfigurableCrosswalk. Kosten: Overlap-Scan NUR bei Crosswalk+Unsafe (Kurzschluss),
-                        // also ausschliesslich fuer Ghost-/Tram-Lanes; regulaere Crosswalks bleiben Flag-only.
+                        // V443.37 (F2+M2): Nach M2 hat ein Ghost KEIN LaneSignal und erreicht diese Stelle
+                        // nicht (:1507 continue bei fehlendem LaneSignal). Die kontextlose IsConfigurableCrosswalk-
+                        // Ueberladung (ohne Edge-Zuordnung) bleibt als Defense-in-Depth gegen Alt-Signale.
+                        // V443.28 (GC-1-Abschluss): Tram-Querungen (Crosswalk+Unsafe MIT Track-Overlap) tragen
+                        // seit V443.37 ein regulaeres LaneSignal (Ghost-Block im Init hat sie NICHT entfernt,
+                        // weil RemoveCrosswalk dort nie gesetzt ist); ihr Fussgaenger-Druck kommt hier an.
                         if (C2VM.TrafficToolEssentials.Utils.NodeUtils.IsConfigurableCrosswalk(pedestrianLane, subLaneEntity, job.m_ExtraTypeHandle.m_LaneOverlap, job.m_ExtraTypeHandle.m_TrackLane))
                         {
                             customPhaseData.m_PedestrianLaneOccupied++;
@@ -1643,12 +1687,16 @@ namespace C2VM.TrafficToolEssentials.Systems.TrafficLightSystems.Simulation
             // Semantik, wenn Phasen uebersprungen/wiederholt werden. "Dauern
             // proportional verteilen" ist nur in fester Reihenfolge ehrlich.
             // Gleiche Mechanik wie die GW-avoidPhase-Erzwingung darunter.
+            // V443.51: GW IMMER Sequential — bei avoid==0 (SYNCED_FREE) koennte eine
+            // Kreuzung mit m_UseSequentialPhases=false (Legacy-Save/Paste) Phasen nach
+            // Prioritaet waehlen, ueberspringen oder wiederholen → kein Lockstep, Zyklusformel
+            // falsch. Die UI setzt das Flag beim Beitritt, aber alte Daten koennen es nicht haben.
+            // Die GW-Bedingung subsumiert die alte (avoid>0 && GW)-Bedingung (die nur bei
+            // avoid>0 griff — jetzt IMMER fuer GW-Mitglieder).
             bool useSequential = customTrafficLights.m_UseSequentialPhases
                 || (customTrafficLights.m_DynamicPhaseMode > 0
                     && !(customTrafficLights.m_UseSyncedCycle && customTrafficLights.m_SyncGroupId > 0))
-                || (customTrafficLights.m_AvoidSignalGroup > 0
-                    && customTrafficLights.m_UseSyncedCycle
-                    && customTrafficLights.m_SyncGroupId > 0);
+                || (customTrafficLights.m_UseSyncedCycle && customTrafficLights.m_SyncGroupId > 0);
             if (useSequential)
             {
                 int phaseCount = customPhaseDataBuffer.Length;
@@ -1892,8 +1940,11 @@ namespace C2VM.TrafficToolEssentials.Systems.TrafficLightSystems.Simulation
                 }
 
                 // V426.61 Fix: LaneFlow INTERPOLIERT lesen (identisch mit CalculateFlow-Pattern!)
-                // CalculateFlow schreibt lerp(Distance, Next.y, tf) in History via ECB →
+                // CalculateFlow schreibt lerp(Distance, Next.y, tf) in History →
                 // wir MÜSSEN dieselbe Interpolation anwenden, sonst Delta = raw - interpoliert → negativ → geblockt!
+                // V443.50 REVERT: C-3-Direktwrite revertiert, zurueck auf ECB (s. CalculateFlow).
+                // Der Anker des VORIGEN Ticks steht dank ECB-Latenz bereit (3.2.1-Verhalten).
+                // Reihenfolge: CalculateFlow VOR UpdateFlowHistory (PTLS:166/169, 3.2.1-identisch).
                 if (job.m_ExtraTypeHandle.m_LaneFlow.TryGetComponent(subLaneEntity, out var lfFlow) &&
                     job.m_ExtraTypeHandle.m_LaneFlowHistory.TryGetComponent(subLaneEntity, out var lfHistory))
                 {

@@ -15,7 +15,9 @@ namespace C2VM.TrafficToolEssentials.Systems.UI
     /// <summary>
     /// V426.29: Intersection Overview UI Bindings
     /// Provides GetIntersectionOverview binding with:
-    /// - Counter-based pacing in OnUpdate (~2x/sec, like Dashboard)
+    /// - Counter-based pacing in OnUpdate (300 Sim-Frames ~ alle 5 s bei 1x; V443.39-Korrektur des alten
+    ///   "~2x/sec"-Wortlauts) plus Force-Refresh (Tab-Oeffnen/Label-Aenderung) im naechsten OnUpdate
+    /// - V443.39 (B-2): Aufbau ueber m_TypeHandle-Lookups nach CompleteDependency(), nur im OnUpdate-Kontext
     /// - Hash-based change detection (no unnecessary JSON rebuilds)
     /// - Per-entity history cache (no array allocations per refresh)
     /// - Self-healing entity iteration (one corrupt entity cannot crash the list)
@@ -40,16 +42,59 @@ namespace C2VM.TrafficToolEssentials.Systems.UI
         // Vehicles auf allen Incoming-Lanes, auch wenn der IO-Tab gar nicht offen ist. Flag wird vom
         // Frontend per Trigger gesetzt (IntersectionOverview Mount=true / Unmount=false).
         private bool m_IntersectionOverviewVisible = false;
+
+        // V443.39 (B-2 Perf): Der Aufbau liest Sim-geschriebene Komponenten (PTH/CTL/CPD/LaneObject) jetzt
+        // ueber m_TypeHandle-Lookups statt EntityManager. Lookups completen — anders als EntityManager.
+        // GetComponentData — KEINE Job-Dependency; sicher ist das nur nach CompleteDependency() und nur
+        // im OnUpdate-Kontext (ausserhalb ist base.Dependency der Stand vom letzten OnUpdate und kennt
+        // die seither gescheduleten Sim-Jobs nicht). Deshalb: der Getter BAUT nur, wenn OnUpdate ihn
+        // ueber RefreshIntersectionOverviewBinding aufruft (m_IntersectionOverviewBuildAllowed); jeder
+        // andere Aufruf (Trigger-Callback, Label-Aenderung, Subscribe) liefert den Cache und stellt einen
+        // Force-Refresh, den OnUpdate im naechsten Frame ausfuehrt — auch bei PAUSE (V426.92-Vertrag).
+        private bool m_IntersectionOverviewForceRefresh = false;
+        private bool m_IntersectionOverviewBuildAllowed = false;
+
         public void SetIntersectionOverviewVisible(bool visible)
         {
             m_IntersectionOverviewVisible = visible;
-            // V426.92 (B7-1): Beim Öffnen SOFORT einmal aufbauen & pushen. Wichtig gegen die
-            // dokumentierte async-Trigger-Race (vgl. V399.22 in TransitOperationsBindings): das
-            // initiale useValue-Subscribe kann VOR dem async gesetzten Flag laufen → Getter liefert
-            // dann (noch) den Cache; dieses erzwungene Update korrigiert das, sobald das Flag steht.
-            // Funktioniert auch bei pausierter Simulation (der 300-Sim-Frame-Counter rückt dort nicht vor).
+            // V426.92 (B7-1): Beim Öffnen einmal aufbauen & pushen. Wichtig gegen die dokumentierte
+            // async-Trigger-Race (vgl. V399.22 in TransitOperationsBindings): das initiale
+            // useValue-Subscribe kann VOR dem async gesetzten Flag laufen → Getter liefert dann (noch)
+            // den Cache; dieser erzwungene Refresh korrigiert das, sobald das Flag steht.
+            // V443.39 (B-2): nicht mehr sofort hier (Trigger-Kontext, s.o.), sondern als Force-Flag —
+            // UISystem.OnUpdate fuehrt ihn im naechsten Frame aus, unabhaengig vom 300-Sim-Frame-Counter
+            // (funktioniert also weiterhin bei pausierter Simulation).
             if (visible)
+                m_IntersectionOverviewForceRefresh = true;
+        }
+
+        /// <summary>
+        /// V443.39 (B-2): Einziger Pfad, auf dem der Getter tatsaechlich aufbaut — NUR aus UISystem.OnUpdate
+        /// aufrufen (Dependency-Kontext, s. Feldkommentar). try/finally: das Build-Fenster schliesst auch
+        /// bei einer Exception im Getter wieder.
+        /// </summary>
+        private void RefreshIntersectionOverviewBinding()
+        {
+            m_IntersectionOverviewBuildAllowed = true;
+            try
+            {
                 m_IntersectionOverviewBinding?.Update();
+            }
+            finally
+            {
+                m_IntersectionOverviewBuildAllowed = false;
+            }
+        }
+
+        /// <summary>
+        /// V443.39 (B-2): Von UISystem.OnUpdate VOR dem Sim-Frame-Gate aufgerufen — erzwungener Refresh
+        /// (Tab geoeffnet, Label geaendert, Getter ausserhalb OnUpdate angefragt). Verbraucht das Flag.
+        /// </summary>
+        private void RunPendingIntersectionOverviewRefresh()
+        {
+            if (!m_IntersectionOverviewForceRefresh) return;
+            m_IntersectionOverviewForceRefresh = false;
+            RefreshIntersectionOverviewBinding();
         }
 
         /// <summary>
@@ -80,9 +125,24 @@ namespace C2VM.TrafficToolEssentials.Systems.UI
             // materialisieren / Waiting-Vehicles scannen / JSON bauen. Den letzten Cache zurückgeben
             // (m_LastIntersectionOverviewHash bleibt unverändert → beim Wieder-Öffnen erzwingt der
             // TickCount/10000-Term im Hash ohnehin einen frischen Rebuild). SetIntersectionOverviewVisible
-            // forciert beim Öffnen zusätzlich ein sofortiges Update.
+            // stellt beim Öffnen zusätzlich einen Force-Refresh (V443.39: im naechsten OnUpdate, nicht mehr
+            // synchron im Trigger).
             if (!m_IntersectionOverviewVisible)
                 return m_CachedIntersectionOverviewJson;
+
+            // V443.39 (B-2): Aufbau nur im OnUpdate-Fenster (s. Feldkommentar) — sonst Cache + Force-Flag.
+            if (!m_IntersectionOverviewBuildAllowed)
+            {
+                m_IntersectionOverviewForceRefresh = true;
+                return m_CachedIntersectionOverviewJson;
+            }
+
+            // V443.39 (B-2): Writer-Jobs ALLER im UI-TypeHandle registrierten Typen abschliessen, dann
+            // Lookups refreshen. Das ist eine Obermenge der tatsaechlich gelesenen Typen (IO liest 11
+            // von 24 registrierten), aber das Vanilla-Muster (Decomp Game.UI.InGame/TransformerSection.cs:93)
+            // arbeitet identisch — CompleteDependency completet base.Dependency (= Vereinigung aller Writer).
+            CompleteDependency();
+            m_TypeHandle.Update(this);
 
             // V426.29: Sim-Frame-Pacing via Counter in OnUpdate (wie Dashboard)
             // Hash-Check verhindert redundante JSON-Rebuilds (TickCount/10000 erzwingt ~10s-Refresh)
@@ -109,7 +169,7 @@ namespace C2VM.TrafficToolEssentials.Systems.UI
             // writeIndex ändert sich für ALLE Entities gleichzeitig (30-min Sample)
             // currentVPH als int-Quantisierung erkennt signifikante Durchsatz-Änderungen
             int hash = entities.Length;
-            if (EntityManager.TryGetComponent<PersistentTrafficHistory>(entities[0], out var probe))
+            if (m_TypeHandle.m_PersistentTrafficHistory.TryGetComponent(entities[0], out var probe)) // V443.39 (B-2): Lookup
                 // V426.61 Fix: TickCount/10000 erzwingt Rebuild alle ~10s (Live-Dashboard muss aktualisieren!)
                 hash = HashCode.Combine(hash, probe.m_WriteIndex, probe.m_Count, (int)probe.m_CurrentVPH, Environment.TickCount / 10000);
             else
@@ -132,7 +192,9 @@ namespace C2VM.TrafficToolEssentials.Systems.UI
                 if (!EntityManager.Exists(entity))
                     continue;
 
-                if (!EntityManager.TryGetComponent<PersistentTrafficHistory>(entity, out var hist))
+                // V443.39 (B-2): ab hier m_TypeHandle-Lookups statt EntityManager (Dependency ist oben
+                // abgeschlossen, Lookups sind frisch). Exists bleibt EntityManager (kein Typ-Zugriff).
+                if (!m_TypeHandle.m_PersistentTrafficHistory.TryGetComponent(entity, out var hist))
                     continue;
 
                 // V443.8 (CTL-Audit [2], Zessons-Testrunde): NUR Kreuzungen mit aktiver
@@ -140,9 +202,9 @@ namespace C2VM.TrafficToolEssentials.Systems.UI
                 // Vanilla-Pattern-Nodes (versehentlich angeklickt oder per Pattern-Wechsel
                 // zurueckgesetzt) mit veralteten, nie aktualisierten VPH-Daten in der
                 // Uebersicht — PersistentTrafficHistory wird NIE entfernt und UpdateFlowHistory
-                // laeuft NUR im CustomPhase-Pfad (PTLS:156-163). GW und DynPhase sind immer
+                // laeuft NUR im CustomPhase-Zweig von PatchedTrafficLightSystem.Execute. GW und DynPhase sind immer
                 // CustomPhase, Predefined Patterns (SplitPhasing etc.) bekommen keine PTH.
-                if (!EntityManager.TryGetComponent<CustomTrafficLights>(entity, out var filterCtl)
+                if (!m_TypeHandle.m_CustomTrafficLights.TryGetComponent(entity, out var filterCtl) // V443.39 (B-2): Lookup
                     || filterCtl.GetPatternOnly() != CustomTrafficLights.Patterns.CustomPhase)
                     continue;
 
@@ -155,36 +217,36 @@ namespace C2VM.TrafficToolEssentials.Systems.UI
                     float currentVPH = (!float.IsNaN(hist.m_CurrentVPH) && !float.IsInfinity(hist.m_CurrentVPH)) ? hist.m_CurrentVPH : 0f;
 
                     int phaseCount = 0;
-                    if (EntityManager.TryGetBuffer(entity, true, out DynamicBuffer<CustomPhaseData> phaseBuffer))
+                    if (m_TypeHandle.m_CustomPhaseData.TryGetBuffer(entity, out var phaseBuffer)) // V443.39 (B-2): BufferLookup
                         phaseCount = phaseBuffer.Length;
 
                     int armCount = 0;
                     int waitingVehicles = 0;
-                    if (EntityManager.TryGetBuffer(entity, true, out DynamicBuffer<ConnectedEdge> edgeBuffer))
+                    if (m_TypeHandle.m_ConnectedEdge.TryGetBuffer(entity, out var edgeBuffer)) // V443.39 (B-2): BufferLookup
                     {
                         armCount = edgeBuffer.Length;
                         // V426.48: Count vehicles on incoming edge lanes (like UIBindings.incomingVehicles)
                         foreach (var ce in edgeBuffer)
                         {
                             bool edgeEndsHere = false;
-                            if (EntityManager.TryGetComponent<Edge>(ce.m_Edge, out var edge))
+                            if (m_TypeHandle.m_Edge.TryGetComponent(ce.m_Edge, out var edge))
                                 edgeEndsHere = edge.m_End.Equals(entity);
-                            if (EntityManager.TryGetBuffer<SubLane>(ce.m_Edge, true, out var subLanes))
+                            if (m_TypeHandle.m_SubLane.TryGetBuffer(ce.m_Edge, out var subLanes))
                             {
                                 foreach (var sl in subLanes)
                                 {
-                                    if (!EntityManager.HasComponent<CarLane>(sl.m_SubLane)) continue;
-                                    if (EntityManager.HasComponent<MasterLane>(sl.m_SubLane)) continue;
-                                    if (EntityManager.TryGetComponent<CarLane>(sl.m_SubLane, out var carLane))
-                                    {
-                                        bool forward = (carLane.m_Flags & CarLaneFlags.Invert) == 0;
-                                        if (!(edgeEndsHere ? forward : !forward)) continue;
-                                    }
-                                    if (EntityManager.TryGetBuffer<LaneObject>(sl.m_SubLane, true, out var laneObjs))
+                                    // V443.39 (B-2): Has<CarLane> + TryGet<CarLane> zu EINEM TryGet verschmolzen
+                                    // (Has == TryGet-Erfolg; der Richtungsfilter lief vorher nur im TryGet-Zweig,
+                                    // der bei vorhandener CarLane immer erreicht wurde => identische Semantik).
+                                    if (!m_TypeHandle.m_CarLane.TryGetComponent(sl.m_SubLane, out var carLane)) continue;
+                                    if (m_TypeHandle.m_MasterLane.HasComponent(sl.m_SubLane)) continue;
+                                    bool forward = (carLane.m_Flags & CarLaneFlags.Invert) == 0;
+                                    if (!(edgeEndsHere ? forward : !forward)) continue;
+                                    if (m_TypeHandle.m_LaneObject.TryGetBuffer(sl.m_SubLane, out var laneObjs))
                                     {
                                         foreach (var lo in laneObjs)
                                         {
-                                            if (EntityManager.HasComponent<Game.Vehicles.Controller>(lo.m_LaneObject)) continue;
+                                            if (m_TypeHandle.m_Controller.HasComponent(lo.m_LaneObject)) continue;
                                             waitingVehicles++;
                                         }
                                     }
@@ -254,7 +316,7 @@ namespace C2VM.TrafficToolEssentials.Systems.UI
                     m_IntersectionOverviewJsonBuilder.Append(entity.Version);
 
                     // V426.53: Intersection nickname
-                    if (EntityManager.TryGetComponent<IntersectionCustomLabel>(entity, out var customLabel))
+                    if (m_TypeHandle.m_IntersectionCustomLabel.TryGetComponent(entity, out var customLabel)) // V443.39 (B-2): Lookup
                     {
                         var labelStr = customLabel.GetLabel();
                         if (labelStr != null)
@@ -362,6 +424,7 @@ namespace C2VM.TrafficToolEssentials.Systems.UI
             m_OverviewHistoryWriteIndex.Clear();
             m_OverviewHistoryCount.Clear();
             m_LastOverviewEntityCount = 0;
+            m_IntersectionOverviewForceRefresh = false; // V443.39 (B-2): kein Refresh mit Entities des alten Saves
             Mod.LogDebug("[UISystem.IntersectionOverview] V426.08: Caches reset for game load");
         }
     }

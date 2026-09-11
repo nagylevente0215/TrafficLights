@@ -6,7 +6,7 @@
     "Advanced": "Zaawansowane",
     "About": "Informacje",
     "TrafficCenter": "Zarządzanie ruchem",
-    "Reset": "Reset",
+    "Reset": "Resetuj",
     "LocaleLabel": "Język",
     "LocaleDesc": "Język interfejsu moda. \"Auto\" śledzi język gry.",
     "CompatibilityModeLabel": "Tryb zgodności",
@@ -67,7 +67,7 @@
     "FlowRiversInfoviewTitle": "Analiza przepływu ruchu",
     "FlowRiversInfomodeTitle": "Przygaś mapę na szaro",
     "FlowRiversInfomodeTooltip": "Przygasza miasto na szaro, aby wstęgi ruchu drogowego były lepiej widoczne. Wyłączenie (pole wyboru lub X powyżej) przywraca normalne kolory; wstęgi pozostają widoczne. Aby włączyć ponownie: wybierz ten widok informacji jeszcze raz lub przełącz przepływ ruchu w menu TTE.",
-    "Simulation": "Simulation",
+    "Simulation": "Symulacja",
     "PathfindingConflictLabel": "Wykryto mod pathfindingu",
     "PathfindingConflictDesc": "Wykryto inny mod modyfikujący koszty pathfindingu. Suwaki symulacji poniżej są wyłączone, aby uniknąć konfliktów. TTE nie będzie modyfikować kosztów pathfindingu, dopóki drugi mod jest aktywny.",
     "UnsafeCrosswalkCostLabel": "Przejście bez sygnalizacji",
@@ -107,5 +107,9 @@
     "PrioritisePublicCarTooltip": "Gdy włączone, autobusy na pasach transportu publicznego otrzymują podwyższony priorytet sygnału. Gdy wyłączone, autobusy na tych pasach są traktowane jak zwykłe pojazdy.",
     "PrioritiseTrackTooltip": "Domyślnie aktywne. Tramwaje otrzymują wyższy priorytet sygnału niż samochody osobowe. Po wyłączeniu tramwaje są traktowane jak zwykłe pojazdy, co może dać innym uczestnikom ruchu więcej czasu zielonego. Pociągi zachowują swój priorytet niezależnie od tego ustawienia.",
     "TRANSIT_Intersections": "Skrzyżowania",
-    "TimerTooltip": "Czas, który upłynął / docelowy czas trwającej fazy w sekundach. Czas docelowy jest ograniczony ustawieniami minimalnym i maksymalnym."
+    "TimerTooltip": "Czas, który upłynął / docelowy czas trwającej fazy w sekundach. Czas docelowy jest ograniczony ustawieniami minimalnym i maksymalnym.",
+    "ExtraClearTimeEnabledLabel": "Czas opróżniania skrzyżowania",
+    "ExtraClearTimeEnabledDesc": "Wydłuża fazę żółtą na wszystkich sygnalizacjach w mieście. Pojazdy opuszczają skrzyżowanie, nowe nie wjeżdżają. Zielona fala pozostaje zsynchronizowana. Ustawienie globalne — dotyczy wszystkich zapisów.",
+    "ExtraClearTimeTicksLabel": "Dodatkowy czas opróżniania",
+    "ExtraClearTimeTicksDesc": "Dodatkowe sekundy na standardową fazę żółtą (~2s) na zmianę sygnalizacji. Każdy punkt = ok. +1 sekunda. 0 = vanilla, 5 = ok. 7 sekund."
 }

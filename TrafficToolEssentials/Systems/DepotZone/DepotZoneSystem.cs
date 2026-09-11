@@ -126,11 +126,21 @@ public partial class DepotZoneSystem : GameSystemBase
     // V426.98 (E3-1): Periodischer Force-Refresh des Zone-Depot-Caches. Der count-basierte Dirty-Check
     // erkennt KEINE Depot-VERSCHIEBUNG (gleiche Entity, neue Position, unveränderter Count) → das Depot
     // bliebe sonst in der ALTEN Zone bis ein anderer Trigger invalidiert. Wir setzen das Dirty-Flag daher
-    // zusätzlich alle CACHE_FORCE_REFRESH_INTERVAL Aufrufe. Bleibt dirty-GATED (kein permanent-dirty):
-    // Rebuild nur alle N Aufrufe, nicht jeden Frame. (Günstige Alternative wäre ein Depot+Updated-Query —
-    // bewusst NICHT gewählt, da die Updated-Frequenz von Depots unklar ist; das Intervall ist vorhersehbar.)
-    private const int CACHE_FORCE_REFRESH_INTERVAL = 120; // ~1-2s bei Sim-Tick-Rate
-    private int m_FramesSinceCacheForceRefresh = 0;
+    // zusätzlich alle CACHE_FORCE_REFRESH_INTERVAL Sim-Frames. Bleibt dirty-GATED (kein permanent-dirty).
+    // (Günstige Alternative wäre ein Depot+Updated-Query — bewusst NICHT gewählt, da die Updated-Frequenz
+    // von Depots unklar ist; das Intervall ist vorhersehbar.)
+    // V443.41: FRAME-basiert statt Aufruf-Zaehler. Der alte Zaehler zaehlte Aufrufe von EnsureZoneDepotCacheValid
+    // und setzte still voraus, dass DepotZoneDispatchSystem (einziger Sim-Taktgeber; die UI-Aufrufer sind
+    // TTL-gedrosselt) JEDEN Sim-Frame ruft — seit dessen Update-Takt 4 (V443.41) haette sich die Erkennung
+    // verschobener Depots stumm auf ~8 s vervierfacht. Jetzt haengt die Wandzeit am SimulationSystem-Frame
+    // und ist vom Takt jedes Aufrufers unabhaengig. Bei PAUSE steht der Frame => kein Force-Refresh
+    // (V443.42: frueher zaehlten UI-Aufrufe wie GetZoneVehicleStats mit => ~120 s Pause-Wartezeit
+    // bis Refresh; jetzt NIE bei Pause, nach Unpause <= 120 Frames — sachlich sinnvoller: Sim steht
+    // = Zuordnung steht, Move-It bei Pause ist ein Nischenfall). uint-Differenz ist wrap-sicher; nach Load ist die
+    // Differenz gross => sofortiger Refresh (ohnehin faellig, ClearZoneDepotCache setzt Counts auf -1).
+    private const uint CACHE_FORCE_REFRESH_INTERVAL = 120; // Sim-Frames, ~2s bei 60 Sim-fps (1x)
+    private uint m_LastCacheForceRefreshFrame = 0;
+    private Game.Simulation.SimulationSystem m_SimulationSystem; // V443.41: Frame-Quelle fuer den Force-Refresh
 
     /// <summary>
     /// V401.88: Monotonically increasing version counter for zone data changes.
@@ -145,6 +155,8 @@ public partial class DepotZoneSystem : GameSystemBase
     protected override void OnCreate()
     {
         base.OnCreate();
+
+        m_SimulationSystem = World.GetOrCreateSystemManaged<Game.Simulation.SimulationSystem>(); // V443.41
 
         m_ZoneQuery = GetEntityQuery(
             ComponentType.ReadOnly<DepotZoneData>(),
@@ -326,6 +338,7 @@ public partial class DepotZoneSystem : GameSystemBase
         m_ZoneDepotCacheDirty = true;
         m_CachedDepotCount = -1;
         m_CachedZoneCount = -1;
+        m_LastCacheForceRefreshFrame = 0; // V443.41: Force-Refresh-Anker mit den Counts zuruecksetzen
         m_VehicleStatsCache.Clear();  // V401.50
     }
 
@@ -348,9 +361,11 @@ public partial class DepotZoneSystem : GameSystemBase
 
         // V426.98 (E3-1): Periodischer Force-Refresh — fängt Depot-Verschiebungen ab, die der
         // count-basierte Check oben nicht sieht (gleiche Entity, neue Position).
-        if (++m_FramesSinceCacheForceRefresh >= CACHE_FORCE_REFRESH_INTERVAL)
+        // V443.41: Sim-Frame-Differenz statt Aufruf-Zaehler (s. Feld-Kommentar CACHE_FORCE_REFRESH_INTERVAL).
+        uint currentFrame = m_SimulationSystem.frameIndex;
+        if (currentFrame - m_LastCacheForceRefreshFrame >= CACHE_FORCE_REFRESH_INTERVAL)
         {
-            m_FramesSinceCacheForceRefresh = 0;
+            m_LastCacheForceRefreshFrame = currentFrame;
             m_ZoneDepotCacheDirty = true;
         }
 
@@ -788,7 +803,7 @@ public partial class DepotZoneSystem : GameSystemBase
         // V426.108 (DZD-1): UTF-8 truncation guard (FixedString64Bytes max 61 UTF-8 bytes)
         string safeName = name?.Trim() ?? "";
         while (safeName.Length > 0 && System.Text.Encoding.UTF8.GetByteCount(safeName) > 61)
-            safeName = safeName.Substring(0, safeName.Length - 1);
+            safeName = C2VM.TrafficToolEssentials.Utils.StringUtils.TrimLastCodePoint(safeName); // V443.43: Surrogate-safe
         zoneData.m_ZoneName = new FixedString64Bytes(safeName);
         EntityManager.SetComponentData(zoneEntity, zoneData);
         m_ZoneDataVersion++;  // V401.88: Notify overlay system

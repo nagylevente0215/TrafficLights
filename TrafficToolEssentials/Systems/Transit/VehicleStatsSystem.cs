@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using Unity.Entities;
 using Unity.Collections;
 using Game;
@@ -12,6 +12,7 @@ using Colossal.Serialization.Entities;  // V418.85: For Purpose in OnGameLoading
 using Game.Buildings;     // V418.45: For BuildingUtils, Efficiency
 using Game.Net;           // V418.48: For Road, Edge, NetCondition
 using Unity.Burst;
+using Unity.Burst.Intrinsics; // V443.39 (B-3): v128 in IJobChunk.Execute (TrafficFlowSumJob)
 using Unity.Jobs;
 using Unity.Mathematics;  // V418.48: For float2 in NetCondition.m_Wear
 using C2VM.TrafficToolEssentials.Components;  // V418.51: For VehicleStatsHistoryComponent
@@ -115,6 +116,59 @@ namespace C2VM.TrafficToolEssentials.Systems.Transit
             }
 
             Results[index] = result;
+        }
+    }
+
+    /// <summary>
+    /// V443.39 (B-3 Perf): Burst-Chunk-Job fuer das Traffic-Flow-Tagesmittel — ersetzt die managed Schleife
+    /// (ToEntityArray + ComponentLookup.TryGetComponent je Road; ~30k Roads = 3-5 ms alle 10 s) durch einen
+    /// linearen Chunk-Scan ueber Game.Net.Road. Laeuft synchron im 10-s-Pfad von UpdateTrafficFlow
+    /// (Schedule(base.Dependency).Complete(), Muster CollectVehicleStatsJob/V418.35).
+    /// Formel unveraendert zur bisherigen Schleife und zur Formel-Quelle (Decomp NetUtils.cs:757-762):
+    ///   dur = dur0 + dur1; dist = dist0 + dist1; w = csum(dist) (Strassen ohne Fahrleistung fallen raus);
+    ///   flowSpeed = select(0, saturate(dist / dur), dur > 0.001); avgFlow = csum(flowSpeed) / 4;
+    ///   Sigma(avgFlow * w) und Sigma(w) als double — Chunk fuer Chunk in Query-Reihenfolge, also dieselbe
+    ///   Additionsfolge wie die alte ToEntityArray-Schleife. (Bit-Gleichheit Burst-vs-Mono gilt im Rahmen
+    ///   des Burst-Default-FloatMode = Strict; das Endergebnis ist ein gerundeter 0..100-Prozentwert.)
+    /// Bewusst single-threaded (IJobChunk.Schedule, nicht ScheduleParallel): zwei Akkumulatoren in EINEM
+    /// NativeArray, kein Merge, keine Atomics — der Scan ist auch so um Groessenordnungen schneller.
+    /// </summary>
+    [BurstCompile]
+    public struct TrafficFlowSumJob : IJobChunk
+    {
+        [ReadOnly] public ComponentTypeHandle<Road> m_RoadType;
+
+        /// <summary>[0] = Sigma(avgFlow * w), [1] = Sigma(w); vom Aufrufer genullt, Laenge 2.</summary>
+        public NativeArray<double> m_Sums;
+
+        public void Execute(in ArchetypeChunk chunk, int unfilteredChunkIndex, bool useEnabledMask, in v128 chunkEnabledMask)
+        {
+            NativeArray<Road> roads = chunk.GetNativeArray(ref m_RoadType);
+            double sumWeightedFlow = m_Sums[0];
+            double sumWeight = m_Sums[1];
+            for (int i = 0; i < roads.Length; i++)
+            {
+                Road road = roads[i];
+
+                // Decomp NetUtils.cs:757: dur = dur0 + dur1, dist = dist0 + dist1
+                float4 dur = road.m_TrafficFlowDuration0 + road.m_TrafficFlowDuration1;
+                float4 dist = road.m_TrafficFlowDistance0 + road.m_TrafficFlowDistance1;
+
+                // Gewicht = tageskumulierte Fahrleistung (leere Strassen fallen raus)
+                float w = math.csum(dist);
+                if (w < 0.001f) continue;
+
+                // Decomp NetUtils.cs:760-762: flowSpeed = saturate(dist / dur)
+                // Guard: dur <= 0 => flowSpeed = 0 (kein Verkehr = kein Fluss)
+                float4 flowSpeed = math.select(float4.zero, math.saturate(dist / dur), dur > 0.001f);
+
+                // Tagesmittel (csum / 4 Buckets)
+                float avgFlow = math.csum(flowSpeed) / 4f;
+                sumWeightedFlow += avgFlow * w;
+                sumWeight += w;
+            }
+            m_Sums[0] = sumWeightedFlow;
+            m_Sums[1] = sumWeight;
         }
     }
 
@@ -265,7 +319,10 @@ namespace C2VM.TrafficToolEssentials.Systems.Transit
         private EntityQuery m_TrafficFlowQuery;
         private float m_LastTrafficFlowTime = 0f;
         private int m_CachedTrafficFlow = -1; // -1 = keine Daten (ehrlicher No-Data-Zustand)
-        private ComponentLookup<Road> m_RoadLookup;
+        // V443.39 (B-3): Chunk-TypeHandle + persistente Akkumulatoren (Laenge 2) fuer TrafficFlowSumJob —
+        // ersetzt m_RoadLookup + ToEntityArray der managed Schleife. Dispose in OnDestroy.
+        private ComponentTypeHandle<Road> m_RoadTypeHandle;
+        private NativeArray<double> m_TrafficFlowSums;
         // V443.18: Prefab-basierte Schwellen (aus InfoviewNetStatusData, wie FlowRiversSystem)
         private EntityQuery m_NetStatusQuery;
         private float m_TrafficFlowRangeMin = -1f; // -1 = noch nicht geladen
@@ -614,7 +671,7 @@ namespace C2VM.TrafficToolEssentials.Systems.Transit
                     ComponentType.ReadOnly<Game.Common.Native>()
                 }
             });
-            m_RoadLookup = GetComponentLookup<Road>(true);
+            m_RoadTypeHandle = GetComponentTypeHandle<Road>(true); // V443.39 (B-3): Chunk-Scan statt Lookup
 
             // V443.18: Prefab-Query fuer Traffic Flow Schwellen (InfoviewNetStatusData)
             m_NetStatusQuery = GetEntityQuery(ComponentType.ReadOnly<Game.Prefabs.InfoviewNetStatusData>());
@@ -759,6 +816,9 @@ namespace C2VM.TrafficToolEssentials.Systems.Transit
         {
             // V418.35: Only persistent array needs cleanup (no more Two-Phase)
             if (m_AggregateResults.IsCreated) m_AggregateResults.Dispose();
+            // V443.39 (B-3): Akkumulatoren des TrafficFlowSumJob (der Job laeuft immer synchron zu Ende —
+            // kein Complete-vor-Dispose noetig, der Handle ist nach UpdateTrafficFlow stets complete).
+            if (m_TrafficFlowSums.IsCreated) m_TrafficFlowSums.Dispose();
 
             // V418.49: Dispose Road Condition entities if still allocated
             if (m_RoadConditionEntities.IsCreated)
@@ -833,7 +893,9 @@ namespace C2VM.TrafficToolEssentials.Systems.Transit
                 };
 
                 // V418.35: Schedule AND Complete in same frame - no memory leak possible!
-                job.Schedule(entities.Length, 64).Complete();
+                // V443.56 (R1): base.Dependency sichert gegen parallele Vanilla-Writer auf
+                // BufferLookup<Passenger> (Race-Klasse V443.44).
+                job.Schedule(entities.Length, 64, base.Dependency).Complete();
 
                 // V422.20: UpdateFleetSizesRoundRobin entfernt — Fleet-Werte werden jetzt direkt
                 // per CalculateEntityCount() in AggregateAndUpdateStats berechnet (V422.19)
@@ -844,7 +906,7 @@ namespace C2VM.TrafficToolEssentials.Systems.Transit
                 // V418.49: Update Road Condition (Round Robin)
                 UpdateRoadConditionRoundRobin(currentTime);
 
-                // V443.18: Update Traffic Flow (10s-Kadenz, managed)
+                // V443.18: Update Traffic Flow (10s-Kadenz; V443.39 (B-3): Burst-Chunk-Job statt managed Schleife)
                 UpdateTrafficFlow(currentTime);
             }
             catch (Exception ex)
@@ -1531,6 +1593,8 @@ namespace C2VM.TrafficToolEssentials.Systems.Transit
         /// flowSpeed = saturate((dist0+dist1) / (dur0+dur1)) per Road (Decomp NetUtils.cs:760-762).
         /// weight = csum(dist0+dist1) = tageskumulierte Fahrleistung.
         /// Ergebnis: 0-100% (100 = alle Fahrzeuge am Tempolimit), -1 = keine Daten.
+        /// V443.39 (B-3): Die Summen rechnet der Burst-Chunk-Job TrafficFlowSumJob (Formel-Quelle dort,
+        /// unveraendert); hier bleiben Drossel, Prefab-Range, Job-Aufruf und die Prozent-Rundung.
         /// </summary>
         private void UpdateTrafficFlow(float currentTime)
         {
@@ -1542,44 +1606,24 @@ namespace C2VM.TrafficToolEssentials.Systems.Transit
 
             try
             {
-                m_RoadLookup.Update(this);
-                var entities = m_TrafficFlowQuery.ToEntityArray(Unity.Collections.Allocator.Temp);
-
-                if (entities.Length == 0)
+                // V443.39 (B-3 Perf): Burst-Chunk-Job statt managed Schleife — kein ToEntityArray ueber ~30k
+                // Roads, kein Lookup je Entity. Synchron wie CollectVehicleStatsJob (V418.35): Schedule an
+                // base.Dependency (enthaelt die Road-Writer-Jobs — dieses System ist ueber m_TrafficFlowQuery
+                // und m_RoadTypeHandle als Road-Reader registriert) + Complete() im selben Frame.
+                // 0 Roads => sumWeight bleibt 0 => -1 (identisch zum frueheren Early-Return).
+                if (!m_TrafficFlowSums.IsCreated)
+                    m_TrafficFlowSums = new NativeArray<double>(2, Allocator.Persistent);
+                m_TrafficFlowSums[0] = 0.0;
+                m_TrafficFlowSums[1] = 0.0;
+                m_RoadTypeHandle.Update(this);
+                JobChunkExtensions.Schedule(new TrafficFlowSumJob
                 {
-                    m_CachedTrafficFlow = -1;
-                    m_Stats.TrafficFlow = m_CachedTrafficFlow;
-                    entities.Dispose();
-                    return;
-                }
+                    m_RoadType = m_RoadTypeHandle,
+                    m_Sums = m_TrafficFlowSums
+                }, m_TrafficFlowQuery, base.Dependency).Complete();
 
-                double sumWeightedFlow = 0;
-                double sumWeight = 0;
-
-                for (int i = 0; i < entities.Length; i++)
-                {
-                    if (!m_RoadLookup.TryGetComponent(entities[i], out var road))
-                        continue;
-
-                    // Decomp NetUtils.cs:757: dur = dur0 + dur1, dist = dist0 + dist1
-                    float4 dur = road.m_TrafficFlowDuration0 + road.m_TrafficFlowDuration1;
-                    float4 dist = road.m_TrafficFlowDistance0 + road.m_TrafficFlowDistance1;
-
-                    // Gewicht = tageskumulierte Fahrleistung (leere Strassen fallen raus)
-                    float w = math.csum(dist);
-                    if (w < 0.001f) continue;
-
-                    // Decomp NetUtils.cs:760-762: flowSpeed = saturate(dist / dur)
-                    // Guard: dur <= 0 => flowSpeed = 0 (kein Verkehr = kein Fluss)
-                    float4 flowSpeed = math.select(float4.zero, math.saturate(dist / dur), dur > 0.001f);
-
-                    // Tagesmittel (csum / 4 Buckets)
-                    float avgFlow = math.csum(flowSpeed) / 4f;
-                    sumWeightedFlow += avgFlow * w;
-                    sumWeight += w;
-                }
-
-                entities.Dispose();
+                double sumWeightedFlow = m_TrafficFlowSums[0];
+                double sumWeight = m_TrafficFlowSums[1];
 
                 if (sumWeight > 0.001)
                     m_CachedTrafficFlow = (int)math.round((float)(sumWeightedFlow / sumWeight) * 100f);

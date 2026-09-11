@@ -361,8 +361,12 @@ public class Mod : IMod
         // V442.7 (Zessons [7]): Trace-Tool/Trace-Draw-Registrierungen entfernt (Fluss-Spur-Rueckbau).
         updateSystem.UpdateAt<C2VM.TrafficToolEssentials.Systems.FlowRivers.VehicleSampleSystem>(SystemUpdatePhase.GameSimulation);
 
-        // V400.106: Depot Zone Dispatch System — runs in GameSimulation, BEFORE TransportVehicleDispatchSystem
-        // System ordering is handled via [UpdateBefore] attribute in the system class
+        // V400.106: Depot Zone Dispatch System — runs in GameSimulation.
+        // V443.41-Korrektur (stale seit V401.37): Es laeuft NACH TransportVehicleDispatchSystem UND NACH
+        // TransportDepotAISystem — nicht wegen eines Attributs (CS2 ignoriert [UpdateAfter]/[UpdateBefore]),
+        // sondern weil UpdateAt nach Registrierungs-Index sortiert und Mod-Systeme nach allen Vanilla-
+        // Systemen der Phase landen (Decomp UpdateSystem.cs:39-47). Das System filtert die von TVDS
+        // befuellten Depot-Buffer, bevor TDAI sie konsumiert; Update-Takt/Offset s. DepotZoneDispatchSystem.GetUpdateOffset.
         updateSystem.UpdateAt<C2VM.TrafficToolEssentials.Systems.DepotZone.DepotZoneDispatchSystem>(SystemUpdatePhase.GameSimulation);
 
         // V442.53: Pathfinding-Kosten-Modifikation. V442.95-Korrektur (stale seit V442.58):

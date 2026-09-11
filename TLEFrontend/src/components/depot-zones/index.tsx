@@ -2271,7 +2271,7 @@ export default function DepotZonesPanel({ onClose, selectedLineId, selectedLineN
       handleCancelEdit();
       return;
     }
-    const finalName = trimmedName.substring(0, 32);
+    const finalName = Array.from(trimmedName).slice(0, 32).join(''); // V443.43: codepoint-safe (Surrogate-Bugklasse)
 
     // Send to backend (order matters: rename first, then color)
     trigger('C2VM.TLE', 'tle.renameDepotZone',
@@ -3121,7 +3121,7 @@ export default function DepotZonesPanel({ onClose, selectedLineId, selectedLineN
                                 type="text"
                                 style={S.editInput}
                                 value={editName}
-                                onChange={(e) => setEditName(e.target.value.substring(0, 32))}
+                                onChange={(e) => setEditName(Array.from(e.target.value).slice(0, 32).join(''))} // V443.43: codepoint-safe
                               />
                             </div>
 

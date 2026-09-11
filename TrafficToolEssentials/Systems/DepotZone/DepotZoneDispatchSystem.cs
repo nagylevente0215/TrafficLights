@@ -80,9 +80,18 @@ namespace C2VM.TrafficToolEssentials.Systems.DepotZone;
 /// - V401.44: Stale cache fix — clear m_DepotToZoneId and m_DepotsAllowingUnrestricted
 ///            when all zones are deleted. Prevents unrestricted lines from being
 ///            incorrectly blocked by depots that were in now-deleted zones.
+/// - V443.41: Performance (A-2) — Update-Takt auf alle UPDATE_INTERVAL Sim-Frames (Offset aus
+///            TransportDepotAISystem BERECHNET, s. GetUpdateOffset) + Early-Return ohne Zonen/
+///            Blocking-Requests. Frame-Modulo-Checks auf Fenster-Formel umgestellt.
+/// - V443.44: Risiko-Audit — CompleteDependency() vor jedem main-thread Lookup-Zugriff (OnUpdate).
+///            Die Vanilla-Dispatch-Jobs (TVDS/Taxi/TDAI) schreiben den ServiceDispatch-Buffer in
+///            derselben Phase; ohne Complete war FilterServiceDispatches im Player-Build ein Race.
 /// </summary>
 [UpdateInGroup(typeof(SimulationSystemGroup))]
-[UpdateAfter(typeof(TransportVehicleDispatchSystem))]  // V401.37: AFTER pathfinding + dispatch!
+// V401.37: AFTER pathfinding + dispatch! V443.41-Hinweis: CS2 IGNORIERT dieses Attribut — die reale
+// Reihenfolge kommt aus dem Registrierungs-Index (Mod.SystemSetup, UpdateAt => nach ALLEN Vanilla-
+// Systemen der Phase; Decomp UpdateSystem.cs:39-47 CompareTo per m_AddIndex). Inhaltlich stimmt es.
+[UpdateAfter(typeof(TransportVehicleDispatchSystem))]
 public partial class DepotZoneDispatchSystem : GameSystemBase
 {
     // ═══════════════════════════════════════════════════════════════
@@ -141,9 +150,25 @@ public partial class DepotZoneDispatchSystem : GameSystemBase
     // V401.27: Dirty flag for depot-to-zone lookup (avoid rebuild every frame)
     private bool m_DepotToZoneIdDirty = true;
 
+    // ═══════════════════════════════════════════════════════════════
+    // UPDATE-TAKT (V443.41, A-2 Perf)
+    // ═══════════════════════════════════════════════════════════════
+
+    /// <summary>
+    /// V443.41: OnUpdate laeuft nur noch alle UPDATE_INTERVAL Sim-Frames (Engine-Regel: Zweierpotenz,
+    /// Decomp UpdateSystem.cs:303). Der einzige Konsument der Depot-ServiceDispatch-Buffer ist
+    /// TransportDepotAISystem mit Intervall 256 (Decomp TransportDepotAISystem.cs:1048-1050) — wir
+    /// filtern also weiterhin 64x je TDAI-Zyklus. WICHTIG: Jede Frame-Modulo-Bedingung in diesem
+    /// System MUSS ueber IsFirstUpdateInWindow laufen — ein rohes `frameIndex % N == 0` ist bei
+    /// unserem Offset (s. GetUpdateOffset) NIE wahr.
+    /// </summary>
+    private const uint UPDATE_INTERVAL = 4;
+
     // V401.33: Force refresh as defense-in-depth only (event-based invalidation handles normal cases)
+    // V443.41: Zaehlt OnUpdate-AUFRUFE, nicht Frames — mit UPDATE_INTERVAL 4 entsprechen 75 Aufrufe den
+    // bisherigen 300 Sim-Frames (gleiche Wandzeit; mechanisch gekoppelt statt per Kommentar).
     private int m_ZoneCacheForceRefreshCounter = 0;
-    private const int ZONE_CACHE_FORCE_REFRESH_INTERVAL = 300;  // Was 60, now backup only
+    private const int ZONE_CACHE_FORCE_REFRESH_INTERVAL = 300 / (int)UPDATE_INTERVAL;  // Was 60, now backup only
 
     // ═══════════════════════════════════════════════════════════════
     // STATS
@@ -220,6 +245,8 @@ public partial class DepotZoneDispatchSystem : GameSystemBase
     /// <summary>
     /// V401.9: Only check for available depots every N frames (performance optimization).
     /// 8 frames = ~133ms at 60fps. Fast enough for responsive feel, slow enough to save CPU.
+    /// V443.41: Muss ein Vielfaches von UPDATE_INTERVAL bleiben (Konsument: IsFirstUpdateInWindow) —
+    /// 8 Frames = jeder 2. OnUpdate-Aufruf.
     /// </summary>
     private const uint BLOCKING_DEPOT_CHECK_INTERVAL = 8;
 
@@ -308,7 +335,61 @@ public partial class DepotZoneDispatchSystem : GameSystemBase
             return;
         }
 
-        Mod.LogDebug("[DepotZoneDispatch] V401.39: System created (ECB destruction)"); // V442.41: DEBUG (Boot-Spur)
+        // V443.41: Praemissen-Wache fuer den Update-Takt (DOKTRIN §6 Watchdog-Muster). Unsere Filter-
+        // Garantie setzt voraus, dass TDAI NICHT oefter liest als wir laufen. Bricht ein CS2-Patch das
+        // (Intervall < UPDATE_INTERVAL), erscheint diese Zeile EINMAL beim Boot — statt still eine
+        // Filter-Luecke zu oeffnen. Die Zahlen sind zugleich die Beweiszahl fuer den Ingame-Test.
+        var tdai = World.GetOrCreateSystemManaged<TransportDepotAISystem>();
+        int tdaiInterval = tdai.GetUpdateInterval(SystemUpdatePhase.GameSimulation);
+        int tdaiOffset = tdai.GetUpdateOffset(SystemUpdatePhase.GameSimulation);
+        if (tdaiInterval < (int)UPDATE_INTERVAL)
+        {
+            Mod.LogWarn($"[DepotZoneDispatch] V443.41: TransportDepotAISystem interval {tdaiInterval} < our UPDATE_INTERVAL {UPDATE_INTERVAL} — filter window premise broken, check GetUpdateOffset derivation!");
+        }
+        Mod.LogDebug($"[DepotZoneDispatch] V443.41: System created (ECB destruction), update interval={UPDATE_INTERVAL} offset={GetUpdateOffset(SystemUpdatePhase.GameSimulation)} (TDAI interval={tdaiInterval} offset={tdaiOffset})"); // V442.41: DEBUG (Boot-Spur)
+    }
+
+    // ═══════════════════════════════════════════════════════════════
+    // UPDATE-TAKT (V443.41, A-2 Perf)
+    // ═══════════════════════════════════════════════════════════════
+
+    public override int GetUpdateInterval(SystemUpdatePhase phase)
+    {
+        return (int)UPDATE_INTERVAL;
+    }
+
+    /// <summary>
+    /// V443.41: Offset BERECHNET, nicht der Engine-Verteilung ueberlassen. Herleitung [SICHER am Decomp]:
+    /// Ein System laeuft bei `(frameIndex &amp; (interval-1)) == offset` (UpdateSystem.cs:241); bei
+    /// Default-Offset -1 verteilt Refresh() die Offsets unter allen Systemen gleichen Intervalls
+    /// (UpdateSystem.cs:343-368) — fuer uns also unvorhersehbar 0..3. TransportVehicleDispatchSystem
+    /// (Intervall 16, verteilter Offset) SCHREIBT den Depot-Buffer, TransportDepotAISystem (Intervall 256,
+    /// Offset 32, TransportDepotAISystem.cs:1053-1055) KONSUMIERT ihn. Mit Intervall 1 (bis V443.40)
+    /// lief unser Filter in JEDEM Frame nach TVDS, also garantiert vor jedem TDAI-Read. Diese Garantie
+    /// bleibt exakt erhalten, wenn wir im Frame DIREKT VOR jedem TDAI-Lauf laufen: jeder TVDS-Write bis
+    /// TDAI-1 ist dann gefiltert. Jeder andere Offset oeffnet eine 1-3-Frame-Luecke (TVDS-Write kurz vor
+    /// TDAI-Read bleibt ungefiltert => Zone-Depot spawnt fuer fremde Linie). Der einzig verbleibende
+    /// Fall (TVDS und TDAI im SELBEN Frame, TVDS-Offset 0) ist Vorbestand — Mod-Systeme laufen ohnehin
+    /// nach allen Vanilla-Systemen der Phase.
+    /// Formel: (tdaiOffset - 1) mod UPDATE_INTERVAL; bei 32 => 31 &amp; 3 = 3. Aus dem ECHTEN TDAI-System
+    /// gelesen, damit ein CS2-Patch am TDAI-Offset uns mitzieht (DOKTRIN: Mechanismus schlaegt Warnung).
+    /// </summary>
+    public override int GetUpdateOffset(SystemUpdatePhase phase)
+    {
+        int tdaiOffset = World.GetOrCreateSystemManaged<TransportDepotAISystem>().GetUpdateOffset(phase);
+        return (tdaiOffset - 1) & ((int)UPDATE_INTERVAL - 1);
+    }
+
+    /// <summary>
+    /// V443.41: Genau EIN OnUpdate-Aufruf je windowFrames-Fenster — unabhaengig vom Offset. Beweis: Wir
+    /// laufen bei Frames F = o + k*UPDATE_INTERVAL; fuer windowFrames = m*UPDATE_INTERVAL nimmt F % windowFrames
+    /// der Reihe nach o, o+4, ..., o+windowFrames-4 an — genau ein Wert (o) liegt unter UPDATE_INTERVAL.
+    /// Ersetzt die bisherigen `frameIndex % N == 0`-Checks (bei Offset 3 nie wahr). VORAUSSETZUNG:
+    /// windowFrames ist ein Vielfaches von UPDATE_INTERVAL (8 und 300 sind es).
+    /// </summary>
+    private static bool IsFirstUpdateInWindow(uint frame, uint windowFrames)
+    {
+        return (frame % windowFrames) < UPDATE_INTERVAL;
     }
 
     protected override void OnDestroy()
@@ -440,7 +521,8 @@ public partial class DepotZoneDispatchSystem : GameSystemBase
     protected override void OnUpdate()
     {
         // V401.22: Log only every ~300 frames (~5 sec at 60fps) to reduce spam
-        if (IsDebugLogging && m_SimulationSystem.frameIndex % 300 == 0)
+        // V443.41: Fenster-Formel statt `% 300 == 0` (bei unserem Offset nie wahr)
+        if (IsDebugLogging && IsFirstUpdateInWindow(m_SimulationSystem.frameIndex, 300))
         {
             int debugLineCount = m_ZoneRestrictedLineQuery.CalculateEntityCount();
             Mod.LogDebug($"[DepotZoneDispatch] V401.22 DEBUG: Lines={debugLineCount}, ActiveZones={m_ZoneIdToEntity.Count}, Blocking={m_BlockingRequests.Count}");
@@ -452,6 +534,9 @@ public partial class DepotZoneDispatchSystem : GameSystemBase
             // Feature disabled - cleanup any existing blocking requests
             if (m_BlockingRequests.Count > 0)
             {
+                // V443.44: auch dieser Pfad liest TransportLine main-thread (ClearBlockingRequestsAndRelease),
+                // waehrend der TVDS-Job sie noch schreiben kann — s. Beweis-Kommentar unten.
+                CompleteDependency();
                 RefreshAllLookups();
                 ClearBlockingRequestsAndRelease();
             }
@@ -459,6 +544,26 @@ public partial class DepotZoneDispatchSystem : GameSystemBase
         }
 
         m_RequestsCreatedThisFrame = 0;
+
+        // V443.44 (Risiko-Audit): Job-Fences der registrierten Typen abschliessen, BEVOR wir main-thread ueber
+        // Lookups auf ihre Daten gehen. Der ServiceDispatch-Buffer der Depots wird von Vanilla-JOBS geschrieben:
+        // TransportVehicleDispatchSystem (DispatchVehiclesJob, RW-BufferLookup, Decomp :742, Intervall 16),
+        // TaxiDispatchSystem (analog :599, Intervall 16) und TransportDepotAISystem (RW-BufferTypeHandle :1158,
+        // Intervall 256) — alle in DERSELBEN Phase VOR uns (SystemOrder.cs:523/556/560; wir per UpdateAt hinter
+        // allen Vanilla-Systemen), waehrend der Vollsync der EndFrameBarrier erst in MainLoop liegt
+        // (SystemOrder.cs:49/62). FilterServiceDispatches macht TryGetBuffer + RemoveAt ueber
+        // m_ServiceDispatchLookup — ein BufferLookup completet NICHTS (entities_proj BufferLookup.cs:50-67 ist
+        // reiner Store-Zugriff; nur EntityManager-Zugriffe syncen). Faellt unser Frame mit einem TVDS-/Taxi-Frame
+        // zusammen, baut der Main-Thread den Buffer um, den der Job gerade fuellt: Editor = Safety-Exception,
+        // Player-Build (keine Checks) = stilles Race. CompleteDependency() (entities_proj SystemState.cs:336-349)
+        // completet via CompleteDependenciesNoChecks fuer jeden RO-Typ die Write-Fence und fuer jeden RW-Typ
+        // Write- UND Read-Fences (ComponentDependencyManager.cs:169-172/198-237) — unsere 9 Lookup-Typen sind
+        // seit dem ersten RefreshAllLookups registriert (AddReaderWriter, SystemState.cs:456-462/613-617; der
+        // ALLERERSTE OnUpdate war dadurch implizit geschuetzt, jeder weitere nicht). Kosten: Restlaufzeit der
+        // Sim-Jobs auf TransportLine/TransportDepot/ServiceDispatch, nur bei aktivem Feature (Early-Return oben)
+        // und nur alle UPDATE_INTERVAL Frames; der Vollpfad zahlt in CreateAllRequests (CreateEntity = Vollsync)
+        // ohnehin mehr. Reihenfolge VOR RefreshAllLookups wie im UI-Vorbild (UISystem.IntersectionOverviewBindings.cs:144).
+        CompleteDependency();
 
         // PHASE 1: Refresh all lookups
         RefreshAllLookups();
@@ -493,6 +598,19 @@ public partial class DepotZoneDispatchSystem : GameSystemBase
                 DebugLog("[DepotZoneDispatch] V401.44: All zones deleted, caches cleared");
         }
 
+        // V443.41 (A-2 Perf): Ohne aktive Zonen und ohne ausstehende Blocking Requests hat das System
+        // NICHTS zu tun — alles darunter ist dann beweisbar ein No-op (ProcessBlockingRequests returnt bei
+        // Count 0, ProtectZoneLines laeuft nur bei Zonen, CollectPendingDispatches findet ohne Zone-Eintrag
+        // fuer keine Linie einen Treffer => pendingDispatches leer). Gespart werden nur die KOSTEN dieses
+        // No-ops: PathfindQueue-Reservierung, ToEntityArray ueber ALLE Depots und ALLE Linien mit Assignment
+        // samt Lookups. Greift NACH dem V401.44-Cleanup (der muss beim Loeschen der letzten Zone einmal
+        // laufen) und NACH RefreshZoneCacheIfNeeded (das befuellt m_ZoneIdToEntity wieder, sobald der User
+        // eine Zone anlegt => naechster Aufruf nimmt wieder den vollen Pfad). Verwaiste Assignments auf
+        // Linien sind harmlos (kein Zone-Match moeglich). Geltungsbereich: Staedte MIT Assignment-Komponenten
+        // aber OHNE aktive Zone; ohne jedes Assignment blockt bereits RequireForUpdate.
+        if (m_ZoneIdToEntity.Count == 0 && m_BlockingRequests.Count == 0)
+            return;
+
         // V401.10: Single queue acquisition for entire frame (avoids multiple GetQueue calls)
         var pathfindQueue = m_PathfindSetupSystem.GetQueue(this, 64);
 
@@ -511,7 +629,8 @@ public partial class DepotZoneDispatchSystem : GameSystemBase
         }
 
         // V401.24: Debug logging (every 300 frames to reduce spam)
-        if (IsDebugLogging && m_SimulationSystem.frameIndex % 300 == 0)
+        // V443.41: Fenster-Formel statt `% 300 == 0` (bei unserem Offset nie wahr)
+        if (IsDebugLogging && IsFirstUpdateInWindow(m_SimulationSystem.frameIndex, 300))
         {
             int lineCount = m_ZoneRestrictedLineQuery.CalculateEntityCount();
             int zoneCount = m_ZoneIdToEntity.Count;
@@ -563,7 +682,9 @@ public partial class DepotZoneDispatchSystem : GameSystemBase
             return;
 
         uint currentFrame = m_SimulationSystem.frameIndex;
-        bool shouldCheckDepots = (currentFrame % BLOCKING_DEPOT_CHECK_INTERVAL) == 0;
+        // V443.41: Fenster-Formel statt `% 8 == 0` — mit Offset 3 waere die alte Bedingung NIE wahr
+        // gewesen => Blocking Requests waeren nie aktiviert worden (Linien in Zonen ohne Fahrzeuge).
+        bool shouldCheckDepots = IsFirstUpdateInWindow(currentFrame, BLOCKING_DEPOT_CHECK_INTERVAL);
 
         // ═══════════════════════════════════════════════════════════════
         // PHASE A: COLLECT — no structural changes (no DestroyEntity!)

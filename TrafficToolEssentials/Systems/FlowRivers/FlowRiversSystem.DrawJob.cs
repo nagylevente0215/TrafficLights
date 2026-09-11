@@ -42,6 +42,7 @@ public partial class FlowRiversSystem
         public OverlayRenderSystem.Buffer m_Buffer;                            // OHNE [ReadOnly] (Vorbild AreaBorderRenderJob)
         [ReadOnly] public NativeList<HotspotInstance> m_HotspotCache;          // V427.7: Option C (leer wenn Toggle aus)
         [ReadOnly] public NativeList<GwSegment> m_GwSegments;                  // V442.32: GW-Wellenlinie (Front) — nur Overlay-FALLBACK
+        public uint m_GwFilterGroupId; // V443.55: 0 = alle, >0 = nur diese Gruppe
         // V442.7 (Zessons [7]): m_GhostCache/m_GhostActive entfernt (Vergleich-Rueckbau).
 
         public float m_ScrollTime; // V427.6: Sekunden (main-thread akkumuliert — N16: Time.* NIE im Job)
@@ -138,6 +139,7 @@ public partial class FlowRiversSystem
                 for (int g = 0; g < m_GwSegments.Length; g++)
                 {
                     GwSegment gs = m_GwSegments[g];
+                    if (m_GwFilterGroupId > 0 && gs.m_GroupId != m_GwFilterGroupId) continue; // V443.55
                     m_Buffer.DrawCurve(GW_LINE_EDGE, GW_LINE_CORE, 0.6f, OverlayRenderSystem.StyleFlags.Projected,
                         gs.m_Curve, 1.6f, new float2(1f, 1f));
                 }

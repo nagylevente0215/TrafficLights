@@ -355,7 +355,7 @@ public struct CustomTrafficLights : IComponentData, IQueryTypeParameter, ISerial
             // → Entity-Daten gehen beim Laden verloren.
             string safeGroupName = groupName ?? "";
             while (safeGroupName.Length > 0 && System.Text.Encoding.UTF8.GetByteCount(safeGroupName) > 61)
-                safeGroupName = safeGroupName.Substring(0, safeGroupName.Length - 1);
+                safeGroupName = Utils.StringUtils.TrimLastCodePoint(safeGroupName); // V443.43: Surrogate-safe
             m_SyncGroupName = new Unity.Collections.FixedString64Bytes(safeGroupName);
             reader.Read(out ushort baseCycle);
             m_SyncGroupBaseCycle = baseCycle;
@@ -572,7 +572,7 @@ public struct CustomTrafficLights : IComponentData, IQueryTypeParameter, ISerial
         // aber SetSyncGroupName kann auch von Deserialize/Migration-Pfaden kommen)
         string safeName = name ?? "";
         while (safeName.Length > 0 && System.Text.Encoding.UTF8.GetByteCount(safeName) > 61)
-            safeName = safeName.Substring(0, safeName.Length - 1);
+            safeName = Utils.StringUtils.TrimLastCodePoint(safeName); // V443.43: Surrogate-safe
         m_SyncGroupName = new Unity.Collections.FixedString64Bytes(safeName);
     }
 

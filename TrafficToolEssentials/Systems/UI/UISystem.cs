@@ -1,4 +1,5 @@
-﻿using System.Collections.Generic;
+﻿using System;
+using System.Collections.Generic;
 using System.Globalization;
 using C2VM.TrafficToolEssentials.Components;
 using C2VM.TrafficToolEssentials.Systems.Overlay;
@@ -8,13 +9,13 @@ using Colossal.Entities; // V442.93: TryGetBuffer-Extension (Snapshot-Restore vo
 using Colossal.UI.Binding;
 using Game;
 using Game.Common;
+using Game.Net; // V443.39 (B-6): TrafficLights fuer ComputeGizmoSignature
 using Game.Rendering;
 using Game.SceneFlow;
 using Game.Simulation;
 using Game.UI;
 using Unity.Collections;
 using Unity.Entities;
-using Unity.Mathematics;
 using UnityEngine;
 
 namespace C2VM.TrafficToolEssentials.Systems.UI;
@@ -89,6 +90,13 @@ public partial class UISystem : UISystemBase
 
     // Delayed redraw after paste (500ms)
     private float m_PendingRedrawTime = -1f;
+
+    // V443.39 (B-6 perf): Gizmo-Signatur-Gate — SimulationUpdate ruft RedrawGizmo 4x pro 64 Sim-Frames
+    // (UpdateFrame-Bucket trifft 4 aufeinanderfolgende Frames). Zwischen den 4 Aufrufen aendert sich
+    // NICHTS (gleiche Phase, gleiche Selektion). Signatur-Vergleich spart 3 von 4 Rebuilds.
+    // Alle event-getriebenen RedrawGizmo-Aufrufe (Klick, Paste, Toggle, ModificationUpdate)
+    // updaten die Signatur am Ende von RedrawGizmo selbst.
+    private int m_LastGizmoSignature = int.MinValue;
     
     // V421.00: Stats-Update alle 2 Sekunden (schneller für Live-Dashboard)
     private int m_DashboardUpdateCounter = 0;
@@ -102,6 +110,15 @@ public partial class UISystem : UISystemBase
     private int m_TimerUpdateCounter = 0;
     private uint m_LastTimerSimFrame = 0; // V426.113: Sim-Frame-basiert
     private const int TIMER_UPDATE_INTERVAL = 60; // 60 Sim-Frames ~ 1s bei 1x Speed
+
+    // V443.41 (Perf, CustomPhase-Throttle): SimulationUpdate feuert 4x je 64 Sim-Frames (SimulationUpdateSystem:
+    // Bucket (frameIndex/4)&15 trifft 4 aufeinanderfolgende Frames, Decomp SimulationUtils.cs:155) und pushte im
+    // CustomPhase-State jedes Mal das MainPanelBinding (GetMainPanel => Newtonsoft ~1-3 ms). Jeder 2. Aufruf
+    // wird ausgelassen => 2x je 64 Frames. Nur Occupancy-/Flow-Zahlen betroffen; der Timer hat sein eigenes
+    // Binding (m_PhaseTimerBinding), Editing-Klicks rufen m_MainPanelBinding.Update() direkt.
+    // V443.42 (N-2 Audit): Counter laeuft frei (kein Reset bei Panel-Wechsel). Erster Push nach Oeffnen
+    // ist NICHT durch den Counter garantiert — aber durch SetMainPanelState (:564, m_MainPanelBinding.Update()).
+    private int m_CustomPhasePanelUpdateCounter = 0;
     public bool m_GreenWaveDashboardActive { get; set; } = false;
 
     // V443.18: Panel-Transparenz Binding (static fuer Settings-Setter-Zugriff)
@@ -216,6 +233,8 @@ public partial class UISystem : UISystemBase
         AddFlowRiversBindings();
         // V442.55: Simulationseinstellungen bindings
         AddSimSettingsBindings();
+        // V443.38: GW-Dashboard Phasen-Overlay bindings (UISystem.GwDashboardBindings.cs)
+        AddGwDashboardBindings();
 
         // V443.18: Panel-Transparenz Binding (Settings → Frontend)
         m_PanelTransparencyBinding = new GetterValueBinding<int>("C2VM.TLE", "tle.panelTransparency",
@@ -245,7 +264,24 @@ public partial class UISystem : UISystemBase
             RedrawGizmo();
             Mod.LogDebug("[DelayedRedraw] Gizmo redrawn after paste");
         }
-        
+
+        // V443.45 (M-2 Fix): Post-Load-Refresh aus SimulationUpdate hierher verschoben.
+        // SimulationUpdate laeuft NUR mit selektierter Entity (SimulationUpdateSystem:23) —
+        // nach Load ist m_SelectedEntity = Null → Counter tickte dort NIE herunter → Push
+        // feuerte nie. In OnUpdate laeuft der Counter unabhaengig von der Selektion.
+        // Der Push ist ein Sicherheitsnetz: SyncGroupSystem laedt Gruppen asynchron nach dem
+        // Load, der Push ~1 Sekunde spaeter stellt sicher dass das MainPanel frische Gruppen-
+        // Daten hat. Bei Hidden-Panel ist der Push ein No-op (Frontend ignoriert ihn).
+        if (m_PostLoadRefreshCounter > 0)
+        {
+            m_PostLoadRefreshCounter--;
+            if (m_PostLoadRefreshCounter == 0)
+            {
+                m_MainPanelBinding.Update();
+                Mod.LogDebug("[UISystem] Post-load refresh: Updated MainPanelBinding for sync groups");
+            }
+        }
+
         // === GREEN WAVE SYNC ===
         // V422.30: UpdateSync is now called from PatchedTrafficLightSystem.OnUpdate()
         // to ensure correct execution order (sync BEFORE traffic light job).
@@ -265,9 +301,13 @@ public partial class UISystem : UISystemBase
                 {
                     m_DashboardUpdateCounter = 0;
                     m_MainPanelBinding.Update();
+                    LogGwOverlayStats(); // V443.38: Debug-Kennzahl des Gruppen-Overlays (1 Zeile je ~5 s)
                 }
             }
         }
+        // V443.38: Gruppen-Phasen-Overlay des GW-Dashboards — Gizmo-Rebuild NUR bei Toggle/Tab-Wechsel oder
+        // Phasenwechsel eines Mitglieds (Signatur-Vergleich, jeden Frame billig; s. UISystem.GwDashboardBindings.cs).
+        UpdateGwDashboardOverlay();
 
         // V420.33: Timer-Binding jede Sekunde (unabhängig von Stats)
         // V426.113: Sim-Frame-basierter Counter (FPS-unabhaengig)
@@ -297,6 +337,12 @@ public partial class UISystem : UISystemBase
         }
 #endif
 
+        // V443.39 (B-2): Erzwungener IO-Refresh (Tab geoeffnet / Label geaendert / Getter ausserhalb OnUpdate
+        // angefragt) laeuft HIER, weil der Aufbau Sim-geschriebene Komponenten ueber Lookups liest und dafuer
+        // CompleteDependency() im OnUpdate-Kontext braucht (s. UISystem.IntersectionOverviewBindings.cs).
+        // Bewusst VOR dem Sim-Frame-Gate: funktioniert auch bei Pause (V426.92-Vertrag).
+        RunPendingIntersectionOverviewRefresh();
+
         // V426.56: IO-Refresh nur wenn Simulation läuft (frameIndex rückt vor)
         // Bei Pause: Counter eingefroren, kein unnötiger Refresh mit identischen Daten
         uint currentSimFrame = m_SimulationSystem.frameIndex;
@@ -307,7 +353,7 @@ public partial class UISystem : UISystemBase
             if (m_IntersectionOverviewCounter >= 300)
             {
                 m_IntersectionOverviewCounter = 0;
-                m_IntersectionOverviewBinding.Update();
+                RefreshIntersectionOverviewBinding(); // V443.39 (B-2): Build-Fenster oeffnen (Getter baut sonst nicht)
             }
         }
 
@@ -393,6 +439,22 @@ public partial class UISystem : UISystemBase
         m_ShowNotificationUnsaved = false;
         // V441.11: m_IsFlowRiversPanelOpen-Reset entfernt (Feld war toter Code, s. UISystem.FlowRiversBindings.cs-Kopf)
         m_FlowRiversStateBinding?.Update(); // V427.1: Frontend-State nach Load synchronisieren (event-getrieben, N24)
+        // V443.38: GW-Dashboard-Overlay-State — das Panel schliesst beim Load (gameLoadedCounter), die
+        // Mitgliederliste traegt Entities des alten Saves. Flag + Cache hart zuruecksetzen, Binding pushen.
+        m_GreenWaveDashboardActive = false;
+        m_GwOverlayMembers.Clear();
+        m_GwOverlayGroupId = 0;
+        m_GwOverlayDrawn = false;
+        m_GwOverlayPhaseSig = int.MinValue;
+        // V443.38 Perf: Geometrie-Cache hart zuruecksetzen (alte Save-Positionen duerfen nie replayed werden)
+        m_GwCachedRings.Clear();
+        m_GwCachedLanes.Clear();
+        m_GwCacheDirty = true;
+        m_GwCacheSelectedEntity = Entity.Null;
+        m_GwDashboardStateBinding?.Update();
+
+        // V443.39 (B-6 perf): Gizmo-Signatur invalidieren — alter Zustand nach Load ungueltig
+        m_LastGizmoSignature = int.MinValue;
 
         // V402.3.1 MOD-H1: Reset selected entity — alte Entity existiert nicht mehr nach Load
         m_SelectedEntity = Entity.Null;
@@ -443,24 +505,85 @@ public partial class UISystem : UISystemBase
         Mod.LogDebug("[UISystem] Game loading complete, starting post-load refresh counter");
     }
 
+    /// <summary>
+    /// V443.44: Die Panel-States, die das Kreuzungs-Gizmo tragen — Main (TrafficPanel) und CustomPhase
+    /// (Legacy-Editor). Formel-Quelle fuer die beiden zyklischen Gizmo-Aufrufer (SimulationUpdate und
+    /// ModificationUpdateSystem); die ereignisgetriebenen RedrawGizmo-Aufrufer laufen ohnehin nur dort.
+    /// </summary>
+    internal bool IsGizmoPanelState => m_MainPanelState == MainPanelState.Main || m_MainPanelState == MainPanelState.CustomPhase;
+
     public void SimulationUpdate()
     {
-        // Post-load refresh: Update binding after SyncGroupSystem has had time to load groups
-        if (m_PostLoadRefreshCounter > 0)
-        {
-            m_PostLoadRefreshCounter--;
-            if (m_PostLoadRefreshCounter == 0)
-            {
-                m_MainPanelBinding.Update();
-                Mod.LogDebug("[UISystem] Post-load refresh: Updated MainPanelBinding for sync groups");
-            }
-        }
-        
+        // V443.45: Post-Load-Refresh hierher verschoben → s. OnUpdate (laeuft unabhaengig von Selektion)
+
         if (m_MainPanelState == MainPanelState.CustomPhase)
         {
-            m_MainPanelBinding.Update();
+            // V443.41: jeden 2. Aufruf auslassen (s. Feld-Kommentar m_CustomPhasePanelUpdateCounter)
+            if ((m_CustomPhasePanelUpdateCounter++ & 1) == 0)
+            {
+                m_MainPanelBinding.Update();
+            }
         }
-        RedrawGizmo();
+        // V443.44 (Risiko-Audit): Gizmo NUR in den Gizmo-States. Bestand: m_SelectedEntity ueberlebte den
+        // Wechsel nach FunctionSelection (X im TrafficPanel => CallSetMainPanelState(1)), SimulationUpdate
+        // zeichnete dort das Gizmo der geparkten Kreuzung bei jedem Signaturwechsel (Phasenwechsel) neu,
+        // und das Depot-Tool (ClearLineMesh, DepotZoneToolSystem) loeschte es wieder — Flackern ins
+        // Zonen-Overlay. Die Wurzel (Selektion blieb stehen) ist in SetMainPanelState(FunctionSelection)
+        // behoben; dieses Gate ist der Waechter fuer die uebrigen States (Empty/IntersectionMonitor) und
+        // kuenftige Pfade. Post-Load-Refresh und CustomPhase-Binding oben laufen bewusst weiterhin.
+        if (!IsGizmoPanelState)
+        {
+            return;
+        }
+        // V443.39 (B-6 perf): Signatur-Gate — SimulationUpdate feuert 4x pro 64 Sim-Frames
+        // (UpdateFrame-Bucket mit interval=4, buckets=16). Zwischen den 4 aufeinanderfolgenden
+        // Aufrufen aendert sich das Gizmo NICHT (gleiche Phase, gleiche Selektion, gleicher
+        // Overlay-State). Signatur erfasst alle Gizmo-bestimmenden Zustaende mit je einem ECS-Lookup;
+        // Signatur-Match → Skip spart ClearLineMesh + SubLane-Schleife + AddBezier + BuildLineMesh.
+        // Event-getriebene Aufrufe (Editing-Klick, Paste, ModificationUpdate, Dashboard-Toggle)
+        // rufen RedrawGizmo DIREKT — dort wird die Signatur am Ende automatisch nachgezogen.
+        int gizmoSig = ComputeGizmoSignature();
+        if (gizmoSig != m_LastGizmoSignature)
+        {
+            RedrawGizmo();
+            // Signatur wird am Ende von RedrawGizmo gesetzt (auch fuer event-getriebene Aufrufe)
+        }
+    }
+
+    /// <summary>
+    /// V443.39 (B-6 perf): Leichtgewichtige Signatur ueber den Gizmo-bestimmenden Zustand.
+    /// Kosten: 2 TryGetComponent + 4 HashCode.Combine = ~0.001ms.
+    /// Aenderung der Signatur → Gizmo muss neu gezeichnet werden.
+    /// </summary>
+    private int ComputeGizmoSignature()
+    {
+        int sig = HashCode.Combine(
+            m_SelectedEntity,
+            m_ActiveEditingCustomPhaseIndexBinding?.value ?? -1,
+            m_ActiveViewingCustomPhaseIndexBinding?.value ?? -1,
+            m_DebugDisplayGroup
+        );
+        if (m_SelectedEntity != Entity.Null)
+        {
+            if (EntityManager.TryGetComponent<TrafficLights>(m_SelectedEntity, out var tl))
+            {
+                sig = HashCode.Combine(sig, tl.m_CurrentSignalGroup);
+            }
+            if (EntityManager.TryGetComponent<CustomTrafficLights>(m_SelectedEntity, out var ctl))
+            {
+                sig = HashCode.Combine(sig, ctl.m_ManualSignalGroup);
+            }
+        }
+        // GW-Dashboard-Overlay beeinflusst das Gizmo-Mesh (DrawGroupPhaseOverlay in RedrawGizmo).
+        // m_GwCacheDirty MUSS in der Signatur sein: UpdateGwDashboardOverlay (OnUpdate) setzt es
+        // auf true bei Phasenwechsel eines Mitglieds, aber m_GwOverlayPhaseSig wird erst INNERHALB
+        // von RedrawGizmo aktualisiert — ohne Dirty-Flag wuerde SimulationUpdate den Wechsel nicht sehen.
+        sig = HashCode.Combine(sig, m_GwOverlayPhaseSig, m_GwOverlayDrawn ? 1 : 0, m_GwCacheSelectedEntity, m_GwCacheDirty ? 1 : 0);
+        // V443.42 (N-3 Audit): Sentinel-Guard — HashCode.Combine KANN int.MinValue liefern (2^-32).
+        // Ohne Guard waere die Signatur gleich dem Sentinel → SimulationUpdate rebuildet JEDEN Aufruf
+        // (Zustand vor V443.39, nur Perf, kein Crash). Gleicher Guard wie ComputeGwOverlaySignature.
+        if (sig == int.MinValue) sig++;
+        return sig;
     }
 
     public void SetMainPanelState(MainPanelState state)
@@ -505,6 +628,21 @@ public partial class UISystem : UISystemBase
         else if (m_MainPanelState == MainPanelState.FunctionSelection)
         {
             m_ToolSystem.Disable();
+            // V443.44 (Risiko-Audit, Nebenfund): Selektion FREIGEBEN — wie im Hidden-Pfad (SaveSelectedEntity),
+            // nur ohne dessen ChangeSelectedEntity(Null), das ausserhalb von Hidden auf Empty umschaltet
+            // (dort: `else if (m_MainPanelState != MainPanelState.Hidden) SetMainPanelState(Empty)`).
+            // Bestand liess m_SelectedEntity stehen: X im TrafficPanel => FunctionSelection => "Ampeln
+            // bearbeiten" (Empty) => Klick auf DIESELBE Kreuzung war ein No-op (ChangeSelectedEntity
+            // `entity != m_SelectedEntity`), Klick auf eine ANDERE setzte nur m_ShowNotificationUnsaved, das
+            // der Empty-State gar nicht rendert (Notification-Item nur im Main-Zweig von GetMainPanel) — die
+            // Kreuzungsauswahl war bis ESC/Hidden tot. Gespeichert ist die Kreuzung bereits (UpdateEntity und
+            // UpdateManualSignalGroup(0) oben, identisch zum Hidden-Pfad); ClearLineMesh + Signatur folgen unten.
+            if (m_SelectedEntity != Entity.Null)
+            {
+                m_SelectedEntity = Entity.Null;
+                m_ShowNotificationUnsaved = false;
+                ClearEdgeInfo();
+            }
         }
         else if (m_MainPanelState == MainPanelState.Empty)
         {
@@ -529,6 +667,12 @@ public partial class UISystem : UISystemBase
             (!m_DepotZoneToolSystem.IsDrawingZone && !m_DepotZoneToolSystem.IsEditingZone))
         {
             m_RenderSystem.ClearLineMesh();
+            // V443.42 (H-1 Audit-Fix): Signatur invalidieren — ClearLineMesh entfernt das Mesh
+            // sofort (GPU-wirksam), aber ohne Signatur-Reset wuerde SimulationUpdate bei
+            // Re-Selektion derselben Kreuzung den identischen Hash sehen und den Redraw skippen
+            // → Gizmo bleibt leer. Zwei-Deckel-Klasse: B-6 Signatur-Gate (V443.39) deckte
+            // diesen Fall auf, vorher verdeckte der unbedingte Redraw alle ≤16 Frames ihn.
+            m_LastGizmoSignature = int.MinValue;
         }
     }
 
@@ -592,8 +736,9 @@ public partial class UISystem : UISystemBase
         // NativeList.Dispose(), NICHT NodeUtils.Dispose(list): die inneren m_SubLaneInfoList-Handles teilt sich
         // die Kopie; sie werden erst beim Dispose des Dict-Eintrags (oben/ClearEdgeInfo) freigegeben.
         var edgeInfoList = NodeUtils.GetEdgeInfoList(Allocator.Persistent, node, this);
-        // V443.23 DIAG ENTFERNT (V443.24): E2 bestaetigt und gefixt (Middle-Anker-Stufe).
-        // Bei Bedarf reaktivierbar — managed Kontext, kein Burst-Kontakt.
+        // V443.47 (N8): Die Testrunden-Diagnosen V443.37 (CW-DIAG je Edge) und V443.46 (LogSubLaneDiag, Vollbild
+        // der Node) sind hier ersatzlos zurueckgebaut — sie feuerten bei JEDER Selektion. Produktives Logging
+        // stand in diesem Block nicht.
         m_EdgeInfoDictionary[node] = new NativeArray<NodeUtils.EdgeInfo>(edgeInfoList.AsArray(), Allocator.Persistent);
         edgeInfoList.Dispose();
         m_EdgeInfoBinding.Update();
@@ -729,6 +874,7 @@ public partial class UISystem : UISystemBase
                 (!m_DepotZoneToolSystem.IsDrawingZone && !m_DepotZoneToolSystem.IsEditingZone))
             {
                 m_RenderSystem.ClearLineMesh();
+                m_LastGizmoSignature = int.MinValue; // V443.42 (H-1): s. SetMainPanelState
             }
             ClearEdgeInfo();
 
@@ -752,6 +898,22 @@ public partial class UISystem : UISystemBase
             }
 
             m_SelectedEntity = entity;
+
+            // V443.56: Binding + Gizmo SOFORT nach Selektion. Ohne den Vanilla-Apply
+            // (GetAllowApply V443.56) fehlt Updated → ModificationUpdateSystem sieht nichts →
+            // Panel-Daten + Gizmo kaemen erst im naechsten SimulationUpdate-Bucket (bis zu 2-3s).
+            // (a) m_MainPanelBinding: SetMainPanelState (oben) pusht mit m_SelectedEntity = Null
+            //     (alter Wert) → Frontend bekommt leeren JSON. Hier nochmal mit der ECHTEN Entity.
+            // (b) RedrawGizmo: zeichnet die farbigen Lanes auf der Karte. Ohne Updated kein
+            //     ModificationUpdate-Trigger → Gizmo erst nach ~1s. Hier sofort.
+            if (entity != Entity.Null)
+            {
+                m_MainPanelBinding.Update();
+                if (IsGizmoPanelState)
+                {
+                    RedrawGizmo();
+                }
+            }
         }
     }
 }

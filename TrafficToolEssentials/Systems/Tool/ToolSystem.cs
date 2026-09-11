@@ -138,11 +138,20 @@ public partial class ToolSystem : NetToolSystem
             }
             if (applyAction.WasReleasedThisFrame())
             {
+                // V443.56: Cascading Fallback — (1) AppliedUpgrade (bewaehrter Pfad, vom Vanilla-Apply
+                // bei erstmaligem Ampel-Setzen), (2) RaycastResult (Fallback fuer Kreuzungen die
+                // schon TL haben und keinen Apply brauchen — s. GetAllowApply V443.56).
+                // base.OnUpdate (Z84) laeuft VOR diesem Code → m_ParentControlPoints + m_RaycastResult
+                // sind im SELBEN Frame befuellt. Kein Timing-Risiko.
                 Entity entity = m_ParentAppliedUpgrade.Value.m_Entity;
                 CompositionFlags flags = m_ParentAppliedUpgrade.Value.m_Flags;
                 if (entity != Entity.Null && (flags.m_General & CompositionFlags.General.TrafficLights) != 0 && IsValidEntity(entity))
                 {
                     m_UISystem.ChangeSelectedEntity(entity);
+                }
+                else if (m_RaycastResult != Entity.Null && IsValidEntity(m_RaycastResult))
+                {
+                    m_UISystem.ChangeSelectedEntity(m_RaycastResult);
                 }
             }
             DisableActionTooltips();
@@ -197,11 +206,27 @@ public partial class ToolSystem : NetToolSystem
 
     protected override bool GetAllowApply()
     {
-        if (m_RaycastResult != Entity.Null && !EntityManager.HasComponent<CustomTrafficLights>(m_RaycastResult))
+        // V443.56: Kreuzung MIT TrafficLights + Linksklick → kein Vanilla-Apply. Der alte Code
+        // gab TRUE fuer JEDEN Linksklick → NetToolSystem.Apply() lief → ApplyNetSystem setzte
+        // Updated auf den Node → PTLIS reinitialisierte die Kreuzung → Fussgaenger-Release.
+        // Jetzt: FALSE wenn TL schon da UND Linksklick (No-Op-Apply eliminiert).
+        // AUSNAHME: Rechtsklick auf Vanilla-Kreuzung (TL vorhanden, OHNE CTL) → der Vanilla-
+        // Apply muss laufen um das TL-Upgrade zu ENTFERNEN. TTE's eigener Rechtsklick-Pfad
+        // (Z89-116) entfernt nur CTL, nicht TL — bei reinen Vanilla-Kreuzungen ohne CTL
+        // brauchen wir Vanillas Remove-Upgrade.
+        if (m_RaycastResult == Entity.Null)
+            return false;
+        if (EntityManager.HasComponent<Game.Net.TrafficLights>(m_RaycastResult))
         {
-            return true;
+            // Rechtsklick auf Vanilla-Kreuzung (ohne CTL) → Vanilla-Remove erlauben
+            if (!EntityManager.HasComponent<CustomTrafficLights>(m_RaycastResult)
+                && (secondaryApplyAction.WasReleasedThisFrame() || secondaryApplyAction.IsPressed()))
+            {
+                return true;
+            }
+            return false; // Linksklick oder CTL-Kreuzung → kein Apply noetig
         }
-        return !(secondaryApplyAction.WasReleasedThisFrame() || secondaryApplyAction.IsPressed());
+        return true; // Keine Ampel → Upgrade erstmalig setzen
     }
 
     public override bool TrySetPrefab(PrefabBase prefab)
@@ -259,6 +284,13 @@ public partial class ToolSystem : NetToolSystem
         if (EntityManager.TryGetComponent<TrafficLights>(entity, out var trafficLights))
         {
             if ((trafficLights.m_Flags & TrafficLightFlags.MoveableBridge) != 0)
+            {
+                return false;
+            }
+            // V443.43 (M1, V443.28-Meldefund): Bahnuebergaenge (LevelCrossing) haben Schranken-
+            // LaneSignals die von Vanillas LaneSystem gesteuert werden. In CustomPhase wuerden
+            // Gehweg-Lanes ueber die Gleise eine MaxValue-Maske bekommen = dauergruen.
+            if ((trafficLights.m_Flags & TrafficLightFlags.LevelCrossing) != 0)
             {
                 return false;
             }

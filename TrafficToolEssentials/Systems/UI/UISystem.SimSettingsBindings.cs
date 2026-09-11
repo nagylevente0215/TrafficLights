@@ -1,4 +1,4 @@
-// V442.55: Simulationseinstellungen UI Bindings (partial) — 4 Pathfinding-Kosten-Slider.
+// V442.55: Simulationseinstellungen UI Bindings (partial) — 4 Pathfinding-Kosten-Slider + V443.48 Extra Clear Time.
 // Muster: UISystem.FlowRiversBindings.cs (N23/N24-Konvention, event-getrieben).
 // WICHTIG: GetterValueBinding pusht NICHT automatisch — AddBinding + Feld + manuelles .Update().
 // Zustands-Pushes event-getrieben (direkt im Trigger-Handler), NICHT sim-frame-gethrottlet (Pause!).
@@ -70,7 +70,31 @@ public partial class UISystem
             m_SimSettingsStateBinding?.Update();
         }));
 
+        // V443.48: Extra Clear Time — Checkbox + Slider Trigger (SimSettings-Panel + Mod-Options 1:1 Sync).
+        // Checkbox schaltet das Feature ein/aus, Slider bestimmt die Extra-Ticks (1-5).
+        // SafeStop greift waehrend des gesamten Ending-States (PTLS:1089-1094 state-basiert).
+        AddBinding(new TriggerBinding<bool>("C2VM.TLE", "tle.setExtraClearTimeEnabled", (value) =>
+        {
+            if (Mod.m_Settings != null)
+            {
+                Mod.m_Settings.m_ExtraClearTimeEnabledOption = value;
+                Mod.m_Settings.ApplyAndSave();
+            }
+            m_SimSettingsStateBinding?.Update();
+        }));
+
+        AddBinding(new TriggerBinding<int>("C2VM.TLE", "tle.setExtraClearTimeTicks", (value) =>
+        {
+            if (Mod.m_Settings != null)
+            {
+                Mod.m_Settings.m_ExtraClearTimeTicksOption = System.Math.Clamp(value, 0, 5);
+                Mod.m_Settings.ApplyAndSave();
+            }
+            m_SimSettingsStateBinding?.Update();
+        }));
+
         // V442.55: Reset aller 4 Slider auf Default (100 = Vanilla).
+        // V443.48: + Extra Clear Time auf Default (deaktiviert, 1 Tick).
         // Ein Trigger, ein ApplyAndSave — sauber und atomisch.
         AddBinding(new TriggerBinding("C2VM.TLE", "tle.resetSimSettings", () =>
         {
@@ -80,6 +104,8 @@ public partial class UISystem
                 Mod.m_Settings.m_UnsafeUTurnCostScaleOption = 100;
                 Mod.m_Settings.m_TurningCostScaleOption = 100;
                 Mod.m_Settings.m_LaneCrossCostScaleOption = 100;
+                Mod.m_Settings.m_ExtraClearTimeEnabledOption = false;
+                Mod.m_Settings.m_ExtraClearTimeTicksOption = 0;
                 Mod.m_Settings.ApplyAndSave();
             }
             m_SimSettingsStateBinding?.Update();
@@ -92,15 +118,18 @@ public partial class UISystem
     /// V442.56: conflictMods-Feld fuer Runtime-Mod-Detection (null = kein Konflikt,
     /// sonst kommagetrennte Namen). Frontend zeigt bei nicht-leerem Wert ein Warn-Banner.
     /// V442.61: disabled-Feld — true wenn TTE komplett deaktiviert (Frontend graut Slider aus).
+    /// V443.48: extraClearTimeEnabled/extraClearTimeTicks — Kreuzungsraeumzeit (Checkbox+Slider).
     /// </summary>
     private string GetSimSettingsStateJson()
     {
         if (Mod.m_Settings == null) return "{}";
         var s = Mod.m_Settings;
+        // V443.48: isDefault beruecksichtigt Extra Clear Time (Default: deaktiviert)
         var isDefault = s.m_UnsafeCrosswalkCostScale == 100
                      && s.m_UnsafeUTurnCostScale == 100
                      && s.m_TurningCostScale == 100
-                     && s.m_LaneCrossCostScale == 100;
+                     && s.m_LaneCrossCostScale == 100
+                     && !s.m_ExtraClearTimeEnabled;
 
         // V442.56: Mod-Konflikt-Info aus PathfindCostModifierSystem lesen.
         // Voll qualifizierter Typname, weil diese partial-Datei kein using auf .Systems hat
@@ -124,6 +153,10 @@ public partial class UISystem
         int turn = System.Math.Clamp(s.m_TurningCostScale, 0, 500);
         int lc = System.Math.Clamp(s.m_LaneCrossCostScale, 0, 500);
 
-        return $"{{\"crosswalkCost\":{cw},\"uturnCost\":{ut},\"turningCost\":{turn},\"laneCrossCost\":{lc},\"isDefault\":{(isDefault ? "true" : "false")},\"conflictMods\":{conflictJson},\"disabled\":{(disabled ? "true" : "false")}}}";
+        // V443.48: Extra Clear Time Felder im JSON (Checkbox + Slider-Wert)
+        bool ectEnabled = s.m_ExtraClearTimeEnabled;
+        int ectTicks = System.Math.Clamp(s.m_ExtraClearTimeTicks, 0, 5); // V443.55: 1→0 (V443.49 erlaubt 0 = Vanilla-Basis)
+
+        return $"{{\"crosswalkCost\":{cw},\"uturnCost\":{ut},\"turningCost\":{turn},\"laneCrossCost\":{lc},\"isDefault\":{(isDefault ? "true" : "false")},\"conflictMods\":{conflictJson},\"disabled\":{(disabled ? "true" : "false")},\"extraClearTimeEnabled\":{(ectEnabled ? "true" : "false")},\"extraClearTimeTicks\":{ectTicks}}}";
     }
 }

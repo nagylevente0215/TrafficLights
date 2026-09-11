@@ -67,7 +67,7 @@
     "FlowRiversInfoviewTitle": "교통 흐름 분석",
     "FlowRiversInfomodeTitle": "지도를 회색으로 표시",
     "FlowRiversInfomodeTooltip": "도시를 회색으로 어둡게 하여 교통 흐름 밴드가 돋보이게 합니다. 끄면(체크 해제 또는 위의 X) 일반 색상으로 돌아가며 밴드는 계속 표시됩니다. 다시 켜려면 이 정보 보기를 다시 선택하거나 TTE 메뉴에서 교통 흐름을 껐다 켜세요.",
-    "Simulation": "Simulation",
+    "Simulation": "시뮬레이션",
     "PathfindingConflictLabel": "경로탐색 모드 감지됨",
     "PathfindingConflictDesc": "경로탐색 비용을 수정하는 다른 모드가 감지되었습니다. 충돌을 방지하기 위해 아래 시뮬레이션 슬라이더가 비활성화되었습니다. 다른 모드가 활성 상태인 동안 TTE는 경로탐색 비용을 수정하지 않습니다.",
     "UnsafeCrosswalkCostLabel": "무신호 횡단",
@@ -107,5 +107,9 @@
     "PrioritisePublicCarTooltip": "활성화하면 대중교통 전용 차선의 버스가 높은 신호 우선순위를 받습니다. 비활성화하면 대중교통 전용 차선의 버스도 일반 차량과 동일하게 처리됩니다.",
     "PrioritiseTrackTooltip": "기본적으로 활성화되어 있습니다. 트램은 승용차보다 높은 신호 우선순위를 받습니다. 비활성화하면 트램이 일반 차량으로 취급되어 다른 교통 참여자에게 더 많은 녹색 신호 시간을 줄 수 있습니다. 기차는 이 설정과 관계없이 항상 우선순위를 유지합니다.",
     "TRANSIT_Intersections": "교차로",
-    "TimerTooltip": "현재 진행 중인 페이즈의 경과 시간 / 목표 시간 (초)입니다. 목표 시간은 최소 및 최대 설정에 의해 제한됩니다."
+    "TimerTooltip": "현재 진행 중인 페이즈의 경과 시간 / 목표 시간 (초)입니다. 목표 시간은 최소 및 최대 설정에 의해 제한됩니다.",
+    "ExtraClearTimeEnabledLabel": "교차로 정리 시간",
+    "ExtraClearTimeEnabledDesc": "도시 전체의 모든 신호등에서 황색 신호 시간을 연장합니다. 차량이 교차로를 비우고, 새 차량은 진입하지 않습니다. 녹색 파도 동기화 유지. 전역 설정 — 모든 저장 파일에 적용.",
+    "ExtraClearTimeTicksLabel": "추가 정리 시간",
+    "ExtraClearTimeTicksDesc": "신호 전환당 바닐라 황색(~2초) 위에 추가 초. 각 포인트 = 약 +1초. 0 = 바닐라, 5 = 약 7초."
 }

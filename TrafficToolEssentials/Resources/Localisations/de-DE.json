@@ -107,5 +107,9 @@
     "LaneCrossCostLabel": "Spurwechsel",
     "LaneCrossCostDesc": "Kosten für jeden Spurwechsel auf der gesamten Route, nicht nur an Kreuzungen. 0% = häufige Spurwechsel, 100% = Standard, 300%+ = früheres Einordnen, weniger Last-Minute-Wechsel. Wirkt auf neue Routenberechnungen.",
     "PanelTransparencyLabel": "Panel-Transparenz",
-    "PanelTransparencyDesc": "Transparenz der TTE-Panels, unabhängig von der Spiel-UI-Transparenz. 0% = voll sichtbar, 100% = komplett durchsichtig."
+    "PanelTransparencyDesc": "Transparenz der TTE-Panels, unabhängig von der Spiel-UI-Transparenz. 0% = voll sichtbar, 100% = komplett durchsichtig.",
+    "ExtraClearTimeEnabledLabel": "Kreuzungsräumzeit",
+    "ExtraClearTimeEnabledDesc": "Verlängert die Gelbphase an allen Ampeln stadtweit. Fahrzeuge räumen die Kreuzung, neue fahren nicht ein. Grüne Welle bleibt synchron. Globale Einstellung — gilt für alle Spielstände.",
+    "ExtraClearTimeTicksLabel": "Zusätzliche Räumzeit",
+    "ExtraClearTimeTicksDesc": "Zusätzliche Sekunden auf die Vanilla-Gelbphase (~2s) pro Phasenwechsel. Jeder Punkt = ca. +1 Sekunde. 0 = Vanilla, 5 = ca. 7 Sekunden Gelb."
 }

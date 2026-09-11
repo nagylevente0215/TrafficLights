@@ -278,6 +278,27 @@
   GWP_DB_MinDurationTooltip: "At 50% the minimum duration is reached. The phase can switch anytime from here. The blinking area shows that it's waiting for an optimal switch moment.",
   GWP_DB_PhaseXofY: "Phase {0} of {1}",
 
+  // V443.38: GW-Dashboard Map Overlay
+  GWP_MAP_Section: 'Map view',
+  GWP_MAP_PhaseOverlay: 'Phases of all intersections',
+  GWP_MAP_Wave: 'Green wave on the map',  // V443.49: Legacy
+  GWP_MAP_WaveVis: 'Visualize green wave on the map',
+  GWP_MAP_WaveLive: 'in view',  // V443.49: nicht mehr im UI, Key behalten
+  GWP_MAP_WaveNone: 'not in view',
+  GWP_MAP_WaveCalc: 'calculating…',
+  GWP_MAP_WaveFlowOn: 'Traffic Flow active',
+  GWP_MAP_TT_PhaseOverlay: 'Shows each group intersection\'s active phase on the map: green = sync phase (the wave is there), orange = other phase. Rings mark selection, reference and 0s corridor.',
+  GWP_MAP_TT_Wave: 'Draws the Traffic Flow tool\'s wave line along the group without the traffic ribbons. The wave runs from the reference (0s) towards rising offsets.',
+  GWP_MAP_LegendSelected: 'Selected',
+  GWP_MAP_LegendRef: 'Reference',
+  GWP_MAP_LegendSync: '0s corridor',
+  GWP_MAP_LegendMember: 'Member',
+  GWP_MAP_LegendGreen: 'Sync phase active',
+  GWP_MAP_LegendOther: 'other phase',
+  GWP_MAP_WaveNoneHint: 'No corridor of this group lies in the current map view. Zoom closer to the intersections.',
+  GWP_MAP_SyncCorridorHint: 'All intersections switch simultaneously (0s corridor). The wave has no direction.',
+  GWP_MAP_DirectionHint: 'Wave direction: from the reference (0s) towards rising offsets.',
+
   // V147: Traffic Summary
   TrafficSummary: "Traffic Overview",
   VehiclesPerHour: "Ø Throughput",
@@ -904,7 +925,8 @@
   // V442.49: tab-specific info banner defaults
   GWP_InfoBannerIntersection: "Assign this intersection to a sync group and adjust its offset for green wave timing.",
   GWP_InfoBannerGroups: "Manage sync groups. Intersections in the same group share one base cycle.",
-  GWP_InfoBannerDashboard: "Live overview of all intersections in the active sync group.",
+  GWP_InfoBannerDashboard: "Live overview. Wave direction: from the reference (0s) towards rising offsets.",
+  GWP_InfoBannerDashboardSync: "0s corridor — all intersections switch simultaneously, no wave direction.",
   GWP_Tab2Placeholder: "Groups management — coming in V420.75",
   GWP_Tab3Placeholder: "Live dashboard — coming in V420.75",
   // V426.91 (C-9): Cycle-Diff warning in the Green Wave panel
@@ -1033,4 +1055,12 @@
   SIM_ConflictDetail: "Slider values scale relative to the combined baseline.",
   // V442.61: TTE fully disabled when conflicting mod detected
   SIM_ConflictDisabled: "TTE pathfinding costs have been automatically disabled. The other mod handles pathfinding — TTE does not interfere.",
+  // V443.48: Extra Clear Time (Kreuzungsraeumzeit)
+  SIM_Off: "off",
+  SIM_ExtraClearSeparator: "Intersection clear time",
+  SIM_ExtraClearEnabledLabel: "Intersection clear time",
+  SIM_ExtraClearTicksLabel: "Extra yellow time",
+  SIM_ExtraClearTicksDesc: "Extra seconds on top of the vanilla yellow phase (~2s). Each point = approx. +1 second.",
+  SIM_ExtraClearInfoBanner: "Extends the yellow phase beyond the vanilla standard. Vehicles clear the intersection, new ones stop.",
+  SIM_ExtraClearDisabledHint: "Enable in simulation settings",
 };

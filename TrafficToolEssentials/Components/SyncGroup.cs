@@ -110,7 +110,7 @@ public struct SyncGroup : IBufferElementData, ISerializable
         // V426.108 (DZS-1): Truncate on read to prevent ArgumentException from corrupt/future saves
         string safeGroupName = groupName ?? "";
         while (safeGroupName.Length > 0 && System.Text.Encoding.UTF8.GetByteCount(safeGroupName) > 61)
-            safeGroupName = safeGroupName.Substring(0, safeGroupName.Length - 1);
+            safeGroupName = Utils.StringUtils.TrimLastCodePoint(safeGroupName); // V443.43: Surrogate-safe
         m_GroupName = new FixedString64Bytes(safeGroupName);
         reader.Read(out m_BaseCycleDuration);
         
@@ -167,7 +167,7 @@ public struct SyncGroup : IBufferElementData, ISerializable
         // V426.108 (DZD-1): UTF-8 truncation guard + null-safety
         string safeName = name?.Trim() ?? "";
         while (safeName.Length > 0 && System.Text.Encoding.UTF8.GetByteCount(safeName) > 61)
-            safeName = safeName.Substring(0, safeName.Length - 1);
+            safeName = Utils.StringUtils.TrimLastCodePoint(safeName); // V443.43: Surrogate-safe
         m_GroupName = new FixedString64Bytes(safeName);
         m_BaseCycleDuration = cycleDuration;
         m_GroupTimer = 0;
@@ -236,7 +236,7 @@ public struct SyncGroup : IBufferElementData, ISerializable
         // V426.108 (DZD-1): UTF-8 truncation guard + null-safety
         string safeName = name?.Trim() ?? "";
         while (safeName.Length > 0 && System.Text.Encoding.UTF8.GetByteCount(safeName) > 61)
-            safeName = safeName.Substring(0, safeName.Length - 1);
+            safeName = Utils.StringUtils.TrimLastCodePoint(safeName); // V443.43: Surrogate-safe
         m_GroupName = new FixedString64Bytes(safeName);
     }
 }

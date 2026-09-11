@@ -48,6 +48,10 @@ public partial struct NodeUtils
         ComponentLookup<SecondaryLane> secondaryLaneLookup,
         ComponentLookup<Curve> curveLookup,
         ComponentLookup<TrainTrack> trainTrackLookup,
+        // V443.37 (F2): Vanilla-Wahrheit fuer Ghost-Crosswalk-Entscheidung (Upgraded.RemoveCrosswalk)
+        ComponentLookup<Composition> compositionLookup,
+        ComponentLookup<Game.Prefabs.NetCompositionData> netCompositionDataLookup,
+        ComponentLookup<Upgraded> upgradedLookup,
         // V230: New parameter to fix memory leak in managed code!
         // When true: Copy SubLaneInfoList to new NativeArray and dispose NativeList
         // When false (default): Original behavior for Burst jobs (auto-disposed)
@@ -152,14 +156,13 @@ public partial struct NodeUtils
                         }
                     }
                 }
-                // V443.24: 2-Arm-Crosswalks (E2-Bug) gefixt via Middle-Anker-Stufe in GetLaneConnectionMap.
-                // V443.27 (E3-Fix): Gate vereinheitlicht mit CustomPhaseProcessor — Tram-Querungen
-                // (Crosswalk+Unsafe MIT Track-Overlap) sind ECHTE Querungen die ein Signal HABEN
-                // und im Panel sichtbar + konfigurierbar sein muessen. Ohne diesen Fix: Prozessor
-                // gibt Signal, Panel zeigt nichts (Gate-Diskrepanz seit Tag 1).
-                // V443.28: auf die gemeinsame Formel-Quelle IsConfigurableCrosswalk gezogen (bit-identisch:
-                // Crosswalk && (!Unsafe || Track-Overlap), Overlap-Scan nur im Unsafe-Fall).
-                bool isCrosswalkForUI = IsConfigurableCrosswalk(nodePedestrianLane, nodeSubLane.m_SubLane, laneOverlapLookup, trackLaneLookup);
+                // V443.37 (F2): Ghost-Entscheidung aus Vanillas Wahrheit (Upgraded.RemoveCrosswalk).
+                // Ersetzt die V443.27/28-Heuristik (Track-Overlap allein konnte User-entfernten CW
+                // auf Tram-Strassen nicht von echten Tram-Querungen unterscheiden — Regression 3.2.1).
+                bool isCrosswalkForUI = IsConfigurableCrosswalk(nodePedestrianLane, nodeSubLane.m_SubLane,
+                    nodeEntity, laneConnection, connectedEdgeBuffer,
+                    laneOverlapLookup, trackLaneLookup, edgeLookup,
+                    compositionLookup, netCompositionDataLookup, upgradedLookup);
                 if (isCrosswalkForUI)
                 {
                     if (laneConnection.m_SourceEdge == edgeEntity || laneConnection.m_DestEdge == edgeEntity)
@@ -244,6 +247,9 @@ public partial struct NodeUtils
             uISystem.m_TypeHandle.m_SecondaryLane,
             uISystem.m_TypeHandle.m_Curve,
             uISystem.m_TypeHandle.m_TrainTrack,
+            uISystem.m_TypeHandle.m_Composition,       // V443.37 (F2)
+            uISystem.m_TypeHandle.m_PrefabCompositionData,
+            uISystem.m_TypeHandle.m_Upgraded,
             copyAndDisposeSubLaneList: true  // V230: Fix leak in managed code!
         );
     }
@@ -272,7 +278,10 @@ public partial struct NodeUtils
             job.m_CarLaneData,
             job.m_ExtraTypeHandle.m_SecondaryLane,
             job.m_CurveData,
-            job.m_ExtraTypeHandle.m_TrainTrack
+            job.m_ExtraTypeHandle.m_TrainTrack,
+            job.m_ExtraTypeHandle.m_Composition,       // V443.37 (F2)
+            job.m_ExtraTypeHandle.m_PrefabCompositionData,
+            job.m_ExtraTypeHandle.m_Upgraded
         );
     }
 
@@ -507,22 +516,81 @@ public partial struct NodeUtils
         return false;
     }
 
-    // V443.28 (Crosswalk-Gate-Abschluss): EINE Formel-Quelle fuer die Frage "ist diese Ped-Lane ein
-    // Crosswalk mit Signal-Anspruch (sichtbar, konfigurierbar, prioritaets-wirksam)?" — konsumiert von
-    // GetEdgeInfoList (Panel-Icon), CustomPhaseProcessor (Ped-Signal-Zuweisung) und
-    // CustomStateMachine.CalculatePriority (GC-1, Fussgaenger-Druck). Semantik, am Decomp belegt
-    // (LaneSystem.cs:8616-8627 setzt Unsafe + hasSignals=false, wenn die Node-Composition des
-    // Quell-Arms kein General.Crosswalk traegt; :8726-8736 vergibt/entfernt LaneSignal nur per hasSignals):
-    //   Crosswalk && !Unsafe                 = regulaerer/User-Crosswalk (Vanilla vergibt LaneSignal)
-    //   Crosswalk && Unsafe && Track-Overlap = Tram-Querung ueber reinen Gleis-Arm (Vanilla: kein Signal;
-    //                                          TTE signalisiert sie seit V422.13 im CustomPhase-Modus)
-    //   Crosswalk && Unsafe && kein Track    = entfernter Crosswalk (Ghost): unsichtbar, dauergruen
-    //   kein Crosswalk-Flag                  = Gehweg-Lane (auch mit LaneSignal, z.B. Bahnuebergang)
-    // Das Vorhandensein eines LaneSignal ist KEIN Kriterium: TTE fuegt es im CustomPhase-Modus
-    // selbst auf jede Crosswalk-Lane (auch Ghosts, Maske MaxValue) — CustomPhaseProcessor Ped-Block.
-    // Die managed UI-Gates (UISystem.Overlay.cs / UISystem.UIBindings.cs CountUnassignedLanes)
-    // spiegeln dieselbe Semantik ueber HasTrackOverlapManaged (EntityManager-Kontext) —
-    // eine Aenderung hier IMMER dort mitziehen.
+    // V443.37 (F2): Traegt die Edge an DIESEM Node das Vanilla-Flag Side.RemoveCrosswalk?
+    // Seite exakt wie Vanilla-Schreiber (NetToolSystem.cs:7462-7505) und -Leser
+    // (CompositionSelectSystem.cs:805-825/849-869): Node-Composition der Edge-Seite lesen,
+    // General.Invert => m_Left, sonst m_Right. hasData=false wenn Composition/NetCompositionData
+    // fehlen (dann darf der Aufrufer NICHT "kein Ghost" schliessen, sondern faellt zurueck).
+    public static bool HasRemoveCrosswalkAtNode(Entity node, Entity edge,
+        ComponentLookup<Edge> edgeLookup, ComponentLookup<Composition> compositionLookup,
+        ComponentLookup<Game.Prefabs.NetCompositionData> netCompositionDataLookup, ComponentLookup<Upgraded> upgradedLookup,
+        out Game.Prefabs.CompositionFlags.General nodeCompositionGeneral, out bool hasData)
+    {
+        nodeCompositionGeneral = 0; hasData = false;
+        if (!edgeLookup.TryGetComponent(edge, out Edge e) || !compositionLookup.TryGetComponent(edge, out Composition c)) return false;
+        Entity nodeComp = e.m_Start == node ? c.m_StartNode : (e.m_End == node ? c.m_EndNode : Entity.Null);
+        if (nodeComp == Entity.Null || !netCompositionDataLookup.TryGetComponent(nodeComp, out Game.Prefabs.NetCompositionData ncd)) return false;
+        hasData = true;
+        nodeCompositionGeneral = ncd.m_Flags.m_General;
+        if (!upgradedLookup.TryGetComponent(edge, out Upgraded up)) return false;
+        bool invert = (ncd.m_Flags.m_General & Game.Prefabs.CompositionFlags.General.Invert) != 0;
+        Game.Prefabs.CompositionFlags.Side side = invert ? up.m_Flags.m_Left : up.m_Flags.m_Right;
+        return (side & Game.Prefabs.CompositionFlags.Side.RemoveCrosswalk) != 0;
+    }
+
+    // V443.37 (F2): EINE Entscheidung "Ghost oder Querung?" aus Vanillas Wahrheit.
+    //   !Crosswalk                           -> false (Gehweg-Lane, nicht zustaendig)
+    //   Crosswalk && !Unsafe                 -> false (Vanilla vergibt LaneSignal, LaneSystem.cs:8619-8630)
+    //   Crosswalk && Unsafe && RC            -> GHOST  (User hat entfernt; RC persistiert nur solange es
+    //                                                   einen Auto-/User-Crosswalk unterdrueckt: CSS:855-858,
+    //                                                   obsolet+geloescht sonst: CSS:874-877/:1158-1172)
+    //   Crosswalk && Unsafe && !RC && Track  -> false  (struktureller Unsafe = reiner Gleis-Arm,
+    //                                                   V422.13-Tram-Querung; ein Gleis-Arm kann RC nie tragen)
+    //   Crosswalk && Unsafe && !RC && !Track -> GHOST  (Fallback = Stand V443.28; deckt Fremd-Mods
+    //                                                   ohne Upgraded und unbekannte Pfade)
+    // Edge-Kontext: gequerte Edge = laneConnection.m_SourceEdge (Fallback m_DestEdge). Ohne Edge ->
+    // Fallback-Formel. 2-Arm-Spiegel (CSS:801-846, flag7): Node-Composition OHNE Intersection|MedianBreak
+    // => auch die anderen ConnectedEdges auf RC pruefen (Vanilla spiegelt Remove auf den Nachbar-Arm).
+    public static bool IsGhostCrosswalk(PedestrianLane pedestrianLane, Entity subLaneEntity, Entity nodeEntity,
+        LaneConnection laneConnection, DynamicBuffer<ConnectedEdge> connectedEdges,
+        BufferLookup<LaneOverlap> laneOverlapLookup, ComponentLookup<TrackLane> trackLaneLookup,
+        ComponentLookup<Edge> edgeLookup, ComponentLookup<Composition> compositionLookup,
+        ComponentLookup<Game.Prefabs.NetCompositionData> netCompositionDataLookup, ComponentLookup<Upgraded> upgradedLookup)
+    {
+        if ((pedestrianLane.m_Flags & PedestrianLaneFlags.Crosswalk) == 0) return false;
+        if ((pedestrianLane.m_Flags & PedestrianLaneFlags.Unsafe) == 0) return false;
+        Entity edge = laneConnection.m_SourceEdge != Entity.Null ? laneConnection.m_SourceEdge : laneConnection.m_DestEdge;
+        if (edge == Entity.Null) return !HasTrackOverlapInline(subLaneEntity, laneOverlapLookup, trackLaneLookup);
+        if (HasRemoveCrosswalkAtNode(nodeEntity, edge, edgeLookup, compositionLookup, netCompositionDataLookup, upgradedLookup, out var general, out bool hasData)) return true;
+        // V443.37: 2-Arm-Spiegel — CSS:801 (Intersection|MedianBreak)==0 => auch Nachbar-Edges pruefen
+        if (hasData && (general & (Game.Prefabs.CompositionFlags.General.Intersection | Game.Prefabs.CompositionFlags.General.MedianBreak)) == 0)
+        {
+            foreach (ConnectedEdge ce in connectedEdges)
+            {
+                if (ce.m_Edge == edge) continue;
+                if (HasRemoveCrosswalkAtNode(nodeEntity, ce.m_Edge, edgeLookup, compositionLookup, netCompositionDataLookup, upgradedLookup, out _, out _)) return true;
+            }
+        }
+        return !HasTrackOverlapInline(subLaneEntity, laneOverlapLookup, trackLaneLookup);
+    }
+
+    // V443.37 (F2+M2): Ghost-Entscheidung aus Vanillas Wahrheit (Upgraded.RemoveCrosswalk).
+    // Fuer Panel (G1) und Init (G2) — beide haben Edge-Zuordnung (laneConnection).
+    // Nach M2 haben Ghosts KEIN LaneSignal, deshalb brauchen G3-G7 diese Funktion NICHT.
+    public static bool IsConfigurableCrosswalk(PedestrianLane pedestrianLane, Entity subLaneEntity,
+        Entity nodeEntity, LaneConnection laneConnection, DynamicBuffer<ConnectedEdge> connectedEdges,
+        BufferLookup<LaneOverlap> laneOverlapLookup, ComponentLookup<TrackLane> trackLaneLookup,
+        ComponentLookup<Edge> edgeLookup, ComponentLookup<Composition> compositionLookup,
+        ComponentLookup<Game.Prefabs.NetCompositionData> netCompositionDataLookup, ComponentLookup<Upgraded> upgradedLookup)
+    {
+        if ((pedestrianLane.m_Flags & PedestrianLaneFlags.Crosswalk) == 0) return false;
+        return !IsGhostCrosswalk(pedestrianLane, subLaneEntity, nodeEntity, laneConnection, connectedEdges,
+            laneOverlapLookup, trackLaneLookup, edgeLookup, compositionLookup, netCompositionDataLookup, upgradedLookup);
+    }
+
+    // V443.28: Kontextlose Ueberladung — nach M2 (V443.37) nur noch Defense-in-Depth
+    // (Ghosts haben kein LaneSignal und erreichen die Aufrufer nicht). NICHT fuer Panel/Init verwenden.
+    // Konsumenten: CSM.CalculatePriority (Burst, ohne Edge-Zuordnung).
     public static bool IsConfigurableCrosswalk(PedestrianLane pedestrianLane, Entity subLaneEntity, BufferLookup<LaneOverlap> laneOverlapLookup, ComponentLookup<TrackLane> trackLaneLookup)
     {
         if ((pedestrianLane.m_Flags & PedestrianLaneFlags.Crosswalk) == 0) return false;
@@ -570,6 +638,16 @@ public partial struct NodeUtils
         return IsCrossingStopLine(nodeSubLaneEntity, edgeEntity, job.m_ExtraTypeHandle.m_Lane, job.m_Overlaps, job.m_ExtraTypeHandle.m_SubLane);
     }
 
+    // V443.47 (N9): Prueft NUR Game.Net.TrainTrack (Eisenbahn-Edges) — m_TrainTrackCount wird in GetEdgeInfoList
+    // ausschliesslich aus trainTrackLookup gezaehlt. NICHT TramTrack (Strassenbahn): Tram x Strasse ist laut Decomp
+    // CompositionSelectSystem.cs:509/:560 eine regulaere Intersection (kein LevelCrossing — die LevelCrossing-Regel
+    // verlangt (Road|Pathway|MarkerPathway|PublicTransportRoad) x (TrainTrack|SubwayTrack) oder Gleis/Strasse x
+    // Waterway) und wird deshalb bewusst NICHT auf das Vanilla-Pattern gezwungen (PTLIS-Zweig, IsValidPattern,
+    // Options-Sektion im Panel). Die drei Gleis-Tags TrainTrack/TramTrack/SubwayTrack sind getrennte leere
+    // Komponenten (Decomp Game.Net). Ebenfalls NICHT geprueft: SubwayTrack — laut derselben Regel ist auch
+    // Strasse x SubwayTrack ein LevelCrossing; fuer niveaugleiche U-Bahn-Kreuzungen greift dieser Schutz nicht
+    // (Nebenfund N10 im Report workspace/2026-09-07/V443_47_Nebenfunde_Report.md; bewusst nicht geaendert —
+    // Init-Pfad ist heisser Herd, Entscheidung Zessons).
     public static bool HasTrainTrack(NativeArray<EdgeInfo> edgeInfoArray)
     {
         foreach (var edgeInfo in edgeInfoArray)

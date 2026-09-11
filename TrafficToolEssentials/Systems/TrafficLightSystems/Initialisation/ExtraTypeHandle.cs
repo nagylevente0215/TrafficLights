@@ -29,6 +29,17 @@ public struct ExtraTypeHandle
     [ReadOnly]
     public ComponentLookup<TrainTrack> m_TrainTrack;
 
+    // V443.37 (F2): Vanilla-Wahrheit fuer "User hat den Uebergang entfernt" —
+    // Upgraded.RemoveCrosswalk auf der Node-Seite der gequerten Edge (Seite via Invert-Flag der
+    // Node-Composition, Decomp CompositionSelectSystem.cs:805/849 + NetToolSystem.cs:7466).
+    // Read-only: geschrieben nur von Tool-/Modification-Systemen, nie in 4B.
+    [ReadOnly]
+    public ComponentLookup<Composition> m_Composition;
+    [ReadOnly]
+    public ComponentLookup<Game.Prefabs.NetCompositionData> m_PrefabCompositionData;
+    [ReadOnly]
+    public ComponentLookup<Upgraded> m_Upgraded;
+
     public ComponentTypeHandle<CustomTrafficLights> m_CustomTrafficLights;
 
     // V426.86 (C-8): node-lokaler RW-Write in PredefinedPatternsProcessor.ResetExtraLaneSignal (Z.733)
@@ -56,6 +67,9 @@ public struct ExtraTypeHandle
         m_TrackLane = state.GetComponentLookup<TrackLane>();
         m_SecondaryLane = state.GetComponentLookup<SecondaryLane>();
         m_TrainTrack = state.GetComponentLookup<TrainTrack>(true);
+        m_Composition = state.GetComponentLookup<Composition>(true);
+        m_PrefabCompositionData = state.GetComponentLookup<Game.Prefabs.NetCompositionData>(true);
+        m_Upgraded = state.GetComponentLookup<Upgraded>(true);
         m_CustomTrafficLights = state.GetComponentTypeHandle<CustomTrafficLights>();
         m_ExtraLaneSignal = state.GetComponentLookup<ExtraLaneSignal>();
         m_EdgeGroupMask = state.GetBufferTypeHandle<EdgeGroupMask>();
@@ -76,6 +90,9 @@ public struct ExtraTypeHandle
         m_TrackLane.Update(ref state);
         m_SecondaryLane.Update(ref state);
         m_TrainTrack.Update(ref state);
+        m_Composition.Update(ref state);
+        m_PrefabCompositionData.Update(ref state);
+        m_Upgraded.Update(ref state);
         m_CustomTrafficLights.Update(ref state);
         m_ExtraLaneSignal.Update(ref state);
         m_EdgeGroupMask.Update(ref state);

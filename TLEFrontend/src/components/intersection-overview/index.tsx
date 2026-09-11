@@ -1130,7 +1130,7 @@ export default function IntersectionOverview({ t }: IntersectionOverviewProps) {
 
   const saveLabelEdit = useCallback(() => {
     if (editingLabelId === null) return;
-    const trimmed = editLabelValue.trim().substring(0, 20);
+    const trimmed = Array.from(editLabelValue.trim()).slice(0, 20).join(''); // V443.37: codepoint-safe
     // V426.54: Optimistic update — sofort im UI anzeigen, bevor Backend-Refresh (5s)
     setLabelOverrides(prev => ({ ...prev, [editingLabelId]: trimmed }));
     trigger("C2VM.TLE", "SetIntersectionLabel", `${editingLabelId}|${trimmed}`);
@@ -1253,7 +1253,7 @@ export default function IntersectionOverview({ t }: IntersectionOverviewProps) {
                     <NicknameInput
                       ref={labelInputRef}
                       value={editLabelValue}
-                      onChange={(e: any) => setEditLabelValue(e.target.value.replace(/[\x00-\x1f\x7f]/g, '').substring(0, 20))}
+                      onChange={(e: any) => { const clean = e.target.value.replace(/[\x00-\x1f\x7f]/g, ''); setEditLabelValue(Array.from(clean).slice(0, 20).join('')); }}
                       onKeyDown={handleLabelKeyDown}
                       onBlur={saveLabelEdit}
                       onClick={(e: any) => e.stopPropagation()}

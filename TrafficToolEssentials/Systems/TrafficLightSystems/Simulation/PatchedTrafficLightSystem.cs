@@ -157,6 +157,12 @@ public partial class PatchedTrafficLightSystem : GameSystemBase
                 {
                     DynamicBuffer<CustomPhaseData> customPhaseDataBuffer = customPhaseDataBufferAccessor[i];
                     CustomStateMachine.CalculatePriority(this, subLanes, customPhaseDataBuffer);
+
+                    // V443.50 REVERT: Reihenfolge zurueck auf 3.2.1 (CalculateFlow VOR UpdateFlowHistory).
+                    // V443.39 hatte die Reihenfolge getauscht wegen dem direkten LaneFlowHistory-Write
+                    // (RW-Lookup). Da wir zurueck auf ECB sind (ReadOnly-Lookup), ist die alte Reihenfolge
+                    // wieder korrekt: ECB-Write ist erst nach EndFrameBarrier sichtbar → UpdateFlowHistory
+                    // liest den ALTEN Anker auch wenn es NACH CalculateFlow laeuft.
                     CustomStateMachine.CalculateFlow(this, unfilteredChunkIndex, subLanes, trafficLights, customPhaseDataBuffer);
 
                     // V144: Update flow history with real LaneFlow data
@@ -179,7 +185,8 @@ public partial class PatchedTrafficLightSystem : GameSystemBase
                     // V442.76: consumes the window integrals from AccumulateDynPhaseDemand.
                     CustomStateMachine.CalculateDynamicPhaseDurations(ref customTrafficLights, customPhaseDataBuffer);
 
-                    if (CustomStateMachine.UpdateTrafficLightState(ref trafficLights, ref customTrafficLights, customPhaseDataBuffer))
+                    // V443.48: Extra Clear Time auch im Custom-Pfad — derselbe Settings-Wert fuer beide Pfade.
+                    if (CustomStateMachine.UpdateTrafficLightState(ref trafficLights, ref customTrafficLights, customPhaseDataBuffer, m_ExtraData.m_ExtraClearTicks))
                     {
                         UpdateLaneSignals(laneSignals, trafficLights);
                         UpdateTrafficLightObjects(subObjects, trafficLights);
@@ -364,7 +371,11 @@ public partial class PatchedTrafficLightSystem : GameSystemBase
                     break;
                 case Game.Net.TrafficLightState.Ending:
                     {
-                        if (++trafficLights.m_Timer < 2)
+                        // V443.48: Extra Clear Time — verlaengert die Gelb-Phase (Ending-State) im Vanilla-Pfad.
+                        // Basis 2 Ticks (~2.1s) + m_ExtraClearTicks (0-5, Settings-Slider). SafeStop ist
+                        // waehrend des GESAMTEN Ending-States aktiv (UpdateLaneSignal, state-basiert).
+                        // Vanilla-Kreuzungen = Nodes OHNE CustomPhase-Modus oder MIT MoveableBridge.
+                        if (++trafficLights.m_Timer < (2 + m_ExtraData.m_ExtraClearTicks))
                         {
                             break;
                         }

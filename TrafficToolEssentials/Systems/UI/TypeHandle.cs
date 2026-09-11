@@ -1,7 +1,6 @@
 ﻿using System.Runtime.CompilerServices;
 using C2VM.TrafficToolEssentials.Components;
-using Game.Net;
-using Game.Objects;  // V179: For LaneObject
+using Game.Net;      // V179: For LaneObject (V443.41-Korrektur: stand faelschlich als Game.Objects — LaneObject lebt in Game.Net; das using war tot)
 using Game.Vehicles; // V181: For Controller (trailer detection)
 using Unity.Collections;
 using Unity.Entities;
@@ -63,6 +62,29 @@ public struct TypeHandle
     [ReadOnly]
     public ComponentLookup<TrainTrack> m_TrainTrack;
 
+    // V443.37 (F2): Vanilla-Wahrheit fuer Ghost-Crosswalk-Entscheidung im Panel-Pfad (G1).
+    [ReadOnly]
+    public ComponentLookup<Composition> m_Composition;
+    [ReadOnly]
+    public ComponentLookup<Game.Prefabs.NetCompositionData> m_PrefabCompositionData;
+    [ReadOnly]
+    public ComponentLookup<Upgraded> m_Upgraded;
+
+    // V443.39 (B-2 Perf): Lookups fuer den IntersectionOverview-Aufbau (UISystem.IntersectionOverviewBindings)
+    // — ersetzen dort ~550 EntityManager.Has/Get/TryGet-Aufrufe je Kreuzung (bei ~110 Kreuzungen alle 10 s).
+    // ACHTUNG Sim-geschrieben: PersistentTrafficHistory/CustomTrafficLights/CustomPhaseData schreibt der
+    // PatchedTrafficLightSystem-Job (ScheduleParallel). Anders als EntityManager.GetComponentData completen
+    // Lookups KEINE Job-Dependency — main-thread nur nach CompleteDependency() im OnUpdate-Kontext lesen
+    // (Vanilla-Muster Decomp Game.UI.InGame/TransformerSection.cs:93). Das gilt genauso fuer m_LaneObject.
+    [ReadOnly]
+    public ComponentLookup<PersistentTrafficHistory> m_PersistentTrafficHistory;
+    [ReadOnly]
+    public ComponentLookup<CustomTrafficLights> m_CustomTrafficLights;
+    [ReadOnly]
+    public BufferLookup<CustomPhaseData> m_CustomPhaseData;
+    [ReadOnly]
+    public ComponentLookup<IntersectionCustomLabel> m_IntersectionCustomLabel;
+
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public void AssignHandles(ref SystemState state)
     {
@@ -83,6 +105,13 @@ public struct TypeHandle
         m_SecondaryLane = state.GetComponentLookup<SecondaryLane>(true);
         m_Curve = state.GetComponentLookup<Curve>(true);
         m_TrainTrack = state.GetComponentLookup<TrainTrack>(true);
+        m_Composition = state.GetComponentLookup<Composition>(true);
+        m_PrefabCompositionData = state.GetComponentLookup<Game.Prefabs.NetCompositionData>(true);
+        m_Upgraded = state.GetComponentLookup<Upgraded>(true);
+        m_PersistentTrafficHistory = state.GetComponentLookup<PersistentTrafficHistory>(true); // V443.39 (B-2)
+        m_CustomTrafficLights = state.GetComponentLookup<CustomTrafficLights>(true);           // V443.39 (B-2)
+        m_CustomPhaseData = state.GetBufferLookup<CustomPhaseData>(true);                      // V443.39 (B-2)
+        m_IntersectionCustomLabel = state.GetComponentLookup<IntersectionCustomLabel>(true);   // V443.39 (B-2)
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -105,5 +134,12 @@ public struct TypeHandle
         m_SecondaryLane.Update(system);
         m_Curve.Update(system);
         m_TrainTrack.Update(system);
+        m_Composition.Update(system);
+        m_PrefabCompositionData.Update(system);
+        m_Upgraded.Update(system);
+        m_PersistentTrafficHistory.Update(system); // V443.39 (B-2)
+        m_CustomTrafficLights.Update(system);      // V443.39 (B-2)
+        m_CustomPhaseData.Update(system);          // V443.39 (B-2)
+        m_IntersectionCustomLabel.Update(system);  // V443.39 (B-2)
     }
 }

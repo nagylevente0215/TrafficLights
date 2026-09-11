@@ -995,7 +995,9 @@ public partial class FlowRiversSystem : GameSystemBase
     // 85% der Bandbreite -> "ueberlagert die Modusfarbe, kantig, Fugen"), sondern eine eigene
     // Geometrie: EINE wellig animierte gruene Linie in der STRASSENMITTE (EdgeGeometry-Mittellinie
     // = zwischen den beiden Trunks, endet an der Node-GRENZE) und ueber die KREUZUNGSMITTE
-    // (zwei Hermite-Haelften durch Node.m_Position) in die Folgestrasse. Baender auf Korridoren
+    // (Stern-Emission seit V442.34: je Korridor-Arm EINE Kurve Arm-Ende -> Node.m_Position, C1 fuer
+    // symmetrische Paare; V443.47 (N6) nachgezogen — vorher "zwei Hermite-Haelften") in die
+    // Folgestrasse. Baender auf Korridoren
     // werden in JEDER Hinsicht wie normale Baender gezeichnet. Segmente: GwSegment (Bauzeit,
     // RiverIterator), Phasen-Anker kettenkontinuierlich (Traversal am Ende des Agg-Jobs),
     // Rendering im Puls-Mesh (EmitGreenWaveLine, jeden Frame), Overlay-DrawCurve als Fallback.
@@ -1372,6 +1374,10 @@ public partial class FlowRiversSystem : GameSystemBase
         public bool m_ShowGreenWave; // V427.4: Feature 3 — Green-Wave-Overlay
         public bool m_ShowHotspots;  // V427.7: Option C — Ziel-Hotspots
         public int m_HotspotLimit;   // V442.31: User-Zeichen-Deckel 1..MAX_HOTSPOTS (Slider; Job clampt nochmals)
+        // V443.38 (GW-DASHBOARD, "Welle einzeln"): NUR die GW-Wellenlinie bauen — der Iterator ueberspringt
+        // Baender (Edge UND Node), Hotspots sind im Snapshot bereits aus. Gesetzt, wenn das Dashboard die
+        // Welle anfordert, waehrend das Verkehrsfluss-Feature (Baender) AUS ist (s. m_GwStandalone).
+        public bool m_GreenWaveOnly;
         // V427.4: KEIN m_TimeQuarter hier — TimeFactors werden bereits main-thread aus dem Quarter berechnet
         // und by-value uebergeben (m_TimeFactors), der Job braucht den Rohwert nicht (Spec Feature 2).
     }
@@ -1392,6 +1398,14 @@ public partial class FlowRiversSystem : GameSystemBase
     // (V442.26-Entscheid) — Default = MAX_HOTSPOTS ("alle signifikanten"), OnGameLoadingComplete
     // setzt zurueck; KEIN Settings-Write (Slider-Pfad, N25/ApplyAndSave-Regel), keine Persistenz.
     private int m_HotspotLimit = MAX_HOTSPOTS;
+    // V443.38 (GW-DASHBOARD "Welle einzeln", Zessons-Feature): Das Gruene-Welle-Dashboard kann die
+    // Wellenlinie OHNE das Verkehrsfluss-Feature (Baender) anfordern. Zweiter, unabhaengiger
+    // Aktivierungsgrund des Systems: Enabled = Feature (Settings.m_FlowRivers) || Standalone —
+    // EINE Formel-Quelle RefreshEnabled(); der Settings-Setter ruft SetFeatureEnabled statt
+    // Enabled direkt zu schreiben. Standalone ohne Feature = GreenWaveOnly-Snapshot (keine Baender,
+    // keine Hotspots, kein Sampling, KEIN Infoview-Grau — das Grau gehoert zu den Baendern).
+    // SESSION-STATE wie die Anzeige-Toggles (OnGameLoadingComplete setzt aus).
+    private bool m_GwStandalone;
 
     public int ColorMode => m_ColorMode;
     public int TimeMode => m_TimeMode;
@@ -1413,7 +1427,56 @@ public partial class FlowRiversSystem : GameSystemBase
     // fertigen Rebuild nach dem Einschalten), 2 Korridore im Ausschnitt, 3 keine Korridore im Ausschnitt
     // (= "die Option tut nichts?" hat eine Antwort: Sync-Gruppen fehlen oder liegen ausserhalb).
     // Liest NUR Main-Thread-Felder (Muster HotspotState).
-    public int GreenWaveState => (!Enabled || !m_ShowGreenWave) ? 0 : m_GwDataState;
+    // V443.38: auch im Standalone-Modus (Dashboard-Welle) liefert der Getter den Daten-Stand — das
+    // GW-Dashboard zeigt denselben Zustands-Badge wie die Flow-Rivers-Kachel.
+    public int GreenWaveState => (!Enabled || !(m_ShowGreenWave || m_GwStandalone)) ? 0 : m_GwDataState;
+    // V443.38: Standalone-Zustand fuers Dashboard-Binding (UISystem.GetGwDashboardStateJson).
+    public bool GreenWaveStandalone => m_GwStandalone;
+    // V443.38: Feature-Zustand (Baender) — Settings.m_FlowRivers ist die Wahrheit (Options-Menue, Panel,
+    // Hotkey und Infoview-Kachel schreiben alle ueber den Settings-Setter). Null-sicher (Settings koennen
+    // in fruehen Lifecycle-Phasen fehlen).
+    private bool FeatureOn => Mod.m_Settings != null && Mod.m_Settings.m_FlowRivers;
+
+    // V443.38: EINE Formel-Quelle fuer System-Enabled: Feature ODER Standalone-Welle. Der Settings-Setter
+    // (Settings.m_FlowRiversEnabledOption) ruft SetFeatureEnabled — er darf das Standalone-Bit nicht
+    // ueberschreiben (Verkehrsfluss AUS im Panel liesse sonst die Dashboard-Welle still verschwinden).
+    private void RefreshEnabled()
+    {
+        Enabled = FeatureOn || m_GwStandalone;
+        UpdateSampleSystemEnabled(); // Sampling folgt dem FEATURE, nicht dem System (s. dort)
+    }
+
+    public void SetFeatureEnabled(bool featureOn)
+    {
+        // featureOn ist bereits in Settings.m_FlowRivers geschrieben (Setter-Reihenfolge); der Parameter
+        // dient der Lesbarkeit am Aufrufer — die Wahrheit liest RefreshEnabled aus den Settings.
+        // Wechsel Feature<->Standalone aendert den Options-Snapshot (GreenWaveOnly) => Force-Rebuild.
+        m_ForceRebuild = true;
+        RefreshEnabled();
+        // V443.38 (H-1 GW-Dashboard-Audit): Feature AUS bei aktiver Standalone-Welle => Enabled bleibt true
+        // (Standalone haelt es oben) => OnStopRunning laeuft nicht => Grau-State bleibt haengen. Den
+        // Infoview-Raeumpfad hier explizit ausfuehren, damit die Karte nicht grau bleibt.
+        if (!featureOn) ReleaseFlowInfoview();
+    }
+
+    // V443.38 (H-1): Grau-State raeumen — extrahiert aus OnStopRunning Z2544-2545.
+    // Raeumen NUR wenn der aktive Infoview noch UNSER ist (V442.10-Regel).
+    private void ReleaseFlowInfoview()
+    {
+        if (m_ToolSystem != null && m_FlowInfoview != null && m_ToolSystem.activeInfoview == m_FlowInfoview)
+            m_ToolSystem.infoview = null;
+    }
+
+    public void SetGreenWaveStandalone(bool value)
+    {
+        if (m_GwStandalone == value)
+            return;
+        m_GwStandalone = value;
+        m_ForceRebuild = true;
+        m_GwDataState = 1; // Badge startet mit "rechnet" (Muster SetShowGreenWave)
+        RefreshEnabled();
+        PushGwStateIfChanged();
+    }
 
     // V427.1: Options-Setter — jede Aenderung erzwingt Re-Aggregation (Cache haelt fertige Farben/Filter!)
     // V427.7: 3 = Durchgangsverkehr (braucht das VehicleSampleSystem -> Enabled-Steuerung mitziehen)
@@ -1460,10 +1523,12 @@ public partial class FlowRiversSystem : GameSystemBase
     // im Burst-Job auf einem Worker-Thread (Groessenordnung 0,1 ms bei 30-50k Fahrzeugen),
     // kontinuierlich statt Spike — kein Main-Thread-Anteil (Perf-Log MainThread bleibt die
     // Beweiszahl). Feature aus => Sampling aus (OnStopRunning leert die Maps).
+    // V443.38: Sampling haengt am FEATURE (Baender: Modus 3 / Hotspots), nicht am System-Enabled —
+    // im Standalone-Modus (nur Wellenlinie) gibt es keinen Konsumenten der Sample-Maps.
     private void UpdateSampleSystemEnabled()
     {
         if (m_VehicleSampleSystem != null)
-            m_VehicleSampleSystem.Enabled = Enabled;
+            m_VehicleSampleSystem.Enabled = Enabled && FeatureOn;
     }
 
     // V442.30 (Zessons [4]): s. m_LastPushedHotspotState. Aufrufer: Swap-Block in OnUpdate
@@ -1498,6 +1563,7 @@ public partial class FlowRiversSystem : GameSystemBase
             Mod.LogDebug($"[FlowRivers-GreenWave {FLOW_BUILD_TAG}] Kachel-Push State {m_LastPushedGwState}->{st} seg={m_GwCache.Length} (0=aus 1=rechnet 2=Korridore 3=keine im Ausschnitt)");
         m_LastPushedGwState = st;
         UI.UISystem.m_FlowRiversStateBinding?.Update();
+        UI.UISystem.m_GwDashboardStateBinding?.Update(); // V443.38: das GW-Dashboard zeigt denselben Zustand
     }
 
     // V427.0: Cache-Instanz — NUR Werte, NIEMALS Entity-Referenzen (Frame-N+1-Sicherheit, Guide Schritt 5).
@@ -1737,6 +1803,21 @@ public partial class FlowRiversSystem : GameSystemBase
         public float m_HalfWidth;  // Strassen-Halbbreite (Amplituden-Bezug), Welt-Meter
         public float m_Anchor;
         public float m_Dir;
+        // V443.38 (RICHTUNGSANZEIGE, GW-Dashboard): gewuenschte Laufrichtung aus den SYNC-OFFSETS —
+        // +1 = Welle laeuft a->d, -1 = d->a, 0 = keine Aussage (gleiche Offsets / 0s-Korridor /
+        // ampelloser Zwischen-Node ohne Hint). Quelle: Offset der per Ketten-Walk erreichten Ampel an
+        // beiden Enden (RiverIterator.GwEdgeGroup); die Welle laeuft vom kleineren zum groesseren
+        // Offset (Referenz 0s => steigende Offsets = Fahrtrichtung der gruenen Welle). Konsument:
+        // AssignGreenWaveAnchors (Wurzel-Richtung + Ketten-Konflikte); EmitGreenWaveLine liest nur m_Dir.
+        public float m_DirHint;
+        // V443.46: Stern-Segment-Flag — Segmente die von einem Arm zum Node-Center laufen (>=3-Arm-
+        // Kreuzungen, RiverIterator Z1717). EmitGreenWaveLine tapert die Amplitude zum Center (t=1)
+        // hin auf 0, damit die Welle am Knotenpunkt visuell "einlaeuft" statt mit voller Auslenkung
+        // auf andere Arme zu prallen. Fuer Edge-Segmente und 2-Arm-Lofts: false.
+        public bool m_IsNodeLink;
+        // V443.55: Sync-Gruppen-ID des Segments. Im Dashboard-Modus nur die SELEKTIERTE
+        // Gruppe rendern (PulseBuildJob.m_GwFilterGroupId). 0 = unbekannt (Fallback: rendern).
+        public uint m_GroupId;
     }
 
     private struct HotspotInstance
@@ -1810,6 +1891,7 @@ public partial class FlowRiversSystem : GameSystemBase
     // Nicht-Treffer-Default) wird lazy in EnsureFlowInfoview() erzeugt und im PrefabSystem
     // registriert. Managed Referenzen — NUR Main-Thread (nie in Jobs, N27-Klasse).
     private Game.Tools.ToolSystem m_ToolSystem;
+    private UI.UISystem m_UISystem; // V443.55: GW-Gruppen-Filter fuers Dashboard
     private Game.Prefabs.InfoviewPrefab m_FlowInfoview;
     private bool m_FlowInfoviewFailed;    // einmaliger Fehler-Latch (kein Retry-Spam ins Log)
     private bool m_FlowInfoviewAnnounced; // V442.12: Einmal-Log beim ersten erfolgreichen Grau-Set (Beobachtbarkeit des isValid-Uebergangs)
@@ -1871,6 +1953,7 @@ public partial class FlowRiversSystem : GameSystemBase
     private NativeList<HotspotInstance> m_HotspotCacheBack;
     private NativeList<GwSegment> m_GwCache;     // V442.32: FRONT — Puls-/Draw-Job lesen [ReadOnly]
     private NativeList<GwSegment> m_GwCacheBack; // V442.32: BACK — Agg-Job schreibt
+    private uint m_GwFilterGroupId;             // V443.55: vom Dashboard — 0 = alle, >0 = nur diese Gruppe
     // V442.29 (Audit C1, Herleitung an HOTSPOT_RECOMPUTE_S): Recompute-Gate der Ziel-Hotspots —
     // letzte gesehene Sample-Generation + Zeitstempel des letzten ECHTEN Cluster-Laufs. Der
     // Agg-Job bekommt m_HotspotRecompute by-value; bei false kopiert er den vorigen Front-
@@ -2167,6 +2250,7 @@ public partial class FlowRiversSystem : GameSystemBase
         m_VehicleSampleSystem = World.GetOrCreateSystemManaged<VehicleSampleSystem>(); // V427.7
         m_TerrainSystem = World.GetOrCreateSystemManaged<TerrainSystem>(); // V427.13b
         m_ToolSystem = World.GetOrCreateSystemManaged<Game.Tools.ToolSystem>(); // V442.10 (Zessons [5])
+        m_UISystem = World.GetOrCreateSystemManaged<UI.UISystem>(); // V443.55: GW-Gruppen-Filter
         // V442.12 (Abrundungs-Review, "erweitertes Problem"): ZWEI-WEGE-KOPPLUNG — klickt der
         // User UNSEREN Infoview im Vanilla-Panel an, waehrend Flow Rivers AUS ist, bekaeme er
         // nur Grau ohne Baender (halbes Feature). Der Handler schaltet das Feature dann ein
@@ -2410,10 +2494,12 @@ public partial class FlowRiversSystem : GameSystemBase
         // wer die Menge will, waehlt sie pro Session. Kein Settings-Read/-Write mehr (Binding
         // spiegelt nicht mehr; Settings.m_FlowRiversColorMode bleibt wie die vier Toggle-
         // Properties aus Loader-Gruenden deklariert, s. Settings.cs).
+        m_GwStandalone = false; // V443.38: Dashboard-Welle ist Session-State — jeder Load startet ohne (Push unten via Binding)
         Enabled = false;
         if (Mod.m_Settings != null)
             Mod.m_Settings.m_FlowRivers = false; // Backing-Property direkt (der EnabledOption-Setter wuerde nur dasselbe System-Enabled setzen) — dieser Schreiber ist der Grund fuer `internal set` (V443.26, s. Settings.cs)
         UpdateSampleSystemEnabled(); // V427.7: Sampling-Zustand an den neuen Enabled-Stand koppeln
+        UI.UISystem.m_GwDashboardStateBinding?.Update(); // V443.38: Dashboard-Kachel sieht "aus" nach dem Load
         if (mode == GameMode.Game && Mod.m_Settings != null)
         {
             SetColorMode(0);                                      // V442.40: Session-Start immer "Verkehrslage" (s. Block-Kommentar)
@@ -2478,10 +2564,8 @@ public partial class FlowRiversSystem : GameSystemBase
         UpdateSampleSystemEnabled(); // V427.7: Flow Rivers aus -> Sampling aus (Enabled ist hier bereits false)
         PushHotspotStateIfChanged(); // V442.30: Panel sieht sofort Zustand 0 (kein Stale-Badge nach Feature-Aus)
         PushGwStateIfChanged();      // V442.34: dito fuer die GW-Kachel
-        // V442.10 (Zessons [5]): Grau-State NUR raeumen, wenn er noch UNSER Infoview ist —
-        // einen vom User/Tool gewaehlten Vanilla-Infoview fassen wir nicht an.
-        if (m_ToolSystem != null && m_FlowInfoview != null && m_ToolSystem.activeInfoview == m_FlowInfoview)
-            m_ToolSystem.infoview = null;
+        // V442.10 / V443.38: Grau-State raeumen (extrahiert nach ReleaseFlowInfoview).
+        ReleaseFlowInfoview();
     }
 
     // V427.7: Gegenstueck zu OnStopRunning — bei Re-Aktivierung (Settings-Toggle) Sampling wieder anwerfen
@@ -2770,8 +2854,11 @@ public partial class FlowRiversSystem : GameSystemBase
         // activeInfoview != null, die Bedingung erlischt.
         // V442.17 (Zessons [2]): !m_FlowInfoviewUserClosed — X-Klick des Users respektieren
         // (sonst Endlos-Respawn des Panels, s. Feld-Kommentar).
+        // V443.38: FeatureOn — im Standalone-Modus (nur Dashboard-Welle, Baender aus) KEIN Grau: das
+        // Ausgrauen gehoert zu den Baendern; die Wellenlinie und das Phasen-Overlay des Dashboards
+        // sollen auf der normalen Karte liegen.
         if (m_FlowInfoview != null && m_FlowInfoview.isValid && m_ToolSystem != null
-            && m_ToolSystem.activeInfoview == null && !m_FlowInfoviewUserClosed)
+            && m_ToolSystem.activeInfoview == null && !m_FlowInfoviewUserClosed && FeatureOn)
         {
             m_ToolSystem.infoview = m_FlowInfoview;
             if (!m_FlowInfoviewAnnounced)
@@ -3537,6 +3624,11 @@ public partial class FlowRiversSystem : GameSystemBase
             NativeParallelHashMap<int2, float4> destGrid = m_VehicleSampleSystem.GetDestGrid(out _); // V442.27: float4 (Zaehler, Hoehen-, x-, z-Summe)
             NativeArray<float> sampleDiag = m_VehicleSampleSystem.GetSampleDiag(out _); // V442.26: gleiche Writer-Chain — statsDeps (oben) deckt auch dieses Array
             // V442.37 (AGG-SPLIT): Options-Snapshot EINMAL (beide Jobs by-value, N27).
+            // V443.38: Standalone-Welle (GW-Dashboard) — die Wellenlinie wird erzwungen; ist das Feature
+            // (Baender) aus, laeuft der Iterator im GreenWaveOnly-Modus (keine Baender, keine Hotspots).
+            // Die Panel-Felder m_ShowGreenWave/m_ShowHotspots selbst bleiben unangetastet (Flow-Rivers-
+            // Kacheln behalten ihren Zustand fuer den Moment, in dem das Feature wieder an geht).
+            bool gwOnly = m_GwStandalone && !FeatureOn;
             FlowRiversOptions options = new FlowRiversOptions
             {
                 m_ColorMode = m_ColorMode,
@@ -3544,9 +3636,10 @@ public partial class FlowRiversSystem : GameSystemBase
                 m_ProblemsOnly = m_ProblemsOnly,
                 m_HideEmpty = m_HideEmpty,
                 m_Colorblind = m_Colorblind,
-                m_ShowGreenWave = m_ShowGreenWave, // V427.4: Feature 3
-                m_ShowHotspots = m_ShowHotspots,   // V427.7: Option C
+                m_ShowGreenWave = m_ShowGreenWave || m_GwStandalone, // V427.4: Feature 3; V443.38: Dashboard erzwingt
+                m_ShowHotspots = m_ShowHotspots && !gwOnly,          // V427.7: Option C; V443.38: nie im Nur-Welle-Modus
                 m_HotspotLimit = m_HotspotLimit,   // V442.31: Slider-Deckel
+                m_GreenWaveOnly = gwOnly,          // V443.38
             };
             // V441.0: m_FrontReadHandle in den deps — der Back, den der Merge gleich beschreibt, war vor dem
             // letzten Swap der Front; alle seine Leser (Draw/Pulse) muessen fertig sein. Die Kette ist linear
@@ -3655,33 +3748,13 @@ public partial class FlowRiversSystem : GameSystemBase
                 m_EdgeStats = edgeStats, // V427.7
                 m_DestGrid = destGrid,   // V427.7
                 m_SampleDiag = sampleDiag, // V442.26 [T10-1]: Beweiskette Ziele/Grid/Mieter
-                // V427.10 CRASH-FIX: Diese drei fehlten im JOB-Init (waren nur im Iterator-Init in Execute) —
-                // der Job kopierte DEFAULT-Lookups (Null-Pointer intern) in den Iterator -> HasComponent ->
-                // nativer Sofort-Crash beim ersten Aggregate-Lauf (Zessons' Haekchen-Klick). CS0649 war der Zeuge.
-                m_NodeLookup = m_NodeLookup,
-                m_NodeLaneLookup = m_NodeLaneLookup,
-                m_ElevationLookup = m_ElevationLookup,
-                m_CarLaneLookup = m_CarLaneLookup, // V427.11
-                m_ConnectedEdgeLookup = m_ConnectedEdgeLookup, // V427.16
-                m_LaneLookup = m_LaneLookup, // V427.19
-                m_TimeFactors = timeFactors,
-                m_Options = options,   // V427.1: Snapshot by-value (N27); V442.37: gemeinsamer Snapshot mit FlowIterateJob
-                m_RoadLookup = m_RoadLookup,
+                // V443.56 (H1 Stufe 1): 19 tote Lookup-Zuweisungen ENTFERNT (s. AggregateJob.cs-Kommentar).
+                // Die 3 lebendigen Lookups fuer den Hotspot-Bulge-Vorfilter (Z1529-1530) bleiben:
                 m_CurveLookup = m_CurveLookup,
-                m_CompositionLookup = m_CompositionLookup,
-                m_PrefabCompositionData = m_PrefabCompositionData,
-                m_PrefabRefLookup = m_PrefabRefLookup,       // V441.36
-                m_NetLaneDataLookup = m_NetLaneDataLookup,   // V441.36
                 m_DeletedLookup = m_DeletedLookup,
                 m_TempLookup = m_TempLookup,
-                m_PollutionLookup = m_PollutionLookup, // V427.4
-                m_EdgeLookup = m_EdgeLookup, // V427.4: Feature 3
-                m_EdgeGeometryLookup = m_EdgeGeometryLookup, // V442.32
-                m_CustomTrafficLightsLookup = m_CustomTrafficLightsLookup, // V427.4: Feature 3
-                m_SubLaneLookup = m_SubLaneLookup, // V427.6
-                m_EdgeLaneLookup = m_EdgeLaneLookup, // V427.6
-                m_MasterLaneLookup = m_MasterLaneLookup, // V427.6
-                m_LaneFlowLookup = m_LaneFlowLookup, // V427.6
+                m_TimeFactors = timeFactors,
+                m_Options = options,   // V427.1: Snapshot by-value (N27); V442.37: gemeinsamer Snapshot mit FlowIterateJob
             };
             // V441.5b: Erst-Kalibrierungs-Marker (s. Feld) — VOR dem Schedule gelesen, Wert von oben.
             m_PollutionNormWasUncalibrated = m_ColorMode == 2 && m_PollutionNormState[0] <= 1e-6f;
@@ -3691,7 +3764,18 @@ public partial class FlowRiversSystem : GameSystemBase
             m_AggHandle = aggHandle;                                          // V441.39: getrennte Phasen-Messung (nur Poll, nie Complete)
             m_SearchSystem.AddNetSearchTreeReader(collectHandle);             // PFLICHT (N5); V442.37: den Tree liest nur noch der Collect
             m_VehicleSampleSystem.AddStatsReader(aggHandle);                  // V427.7: PFLICHT — sonst racet der naechste Sample-Writer (EdgeStats im Iterate, DestGrid im Merge => Kettenende)
-            base.Dependency = aggHandle;
+            // V443.56 (H1 Stufe 2): AggregateJob aus base.Dependency GELOEST — identisch zum
+            // RibbonBuildJob-Muster (V442.37, Z3813-3821). Der Merge hat nach Stufe 1 nur noch 3
+            // ECS-Lookups (Deleted/Temp/Curve fuer den Hotspot-Bulge-Vorfilter) — diese Typen werden
+            // fast nur bei Netz-Aenderungen geschrieben, nicht bei Fahrzeug-Spawn (das war der
+            // eigentliche Trigger fuer die frame-synchrone Erzwingung ueber die 19 toten Lookups).
+            // base.Dependency zeigt jetzt auf stampI (= FlowIterateJob + Stempel), den letzten Job
+            // mit den vollen 22 ECS-Lookups. Der Merge laeuft frei und wird im Upload-Poll
+            // (m_AggHandle.Complete() in SwapAndUpload) abgeholt.
+            // SICHERHEITS-BEWEIS: Alle Main-Thread-Zugriffe auf Merge-Outputs (m_CacheBack, m_GwCacheBack,
+            // m_HotspotCacheBack, m_DiagStats, m_PollutionNormState) liegen hinter m_RibbonHandle.Complete()
+            // (deckt m_AggHandle transitiv) im Upload-Poll, Swap, OnGamePreload, OnStopRunning, OnDestroy.
+            base.Dependency = stampI;
 
             // V428.0 (RIBBON Stufe 1): Mesh-Geometrie direkt nach der Aggregation bauen (liest
             // m_Cache, schreibt NUR die Ribbon-Puffer). V428.2 (Stufe 5): gebaut wird bis zum
@@ -3747,7 +3831,9 @@ public partial class FlowRiversSystem : GameSystemBase
             // OnGamePreload, OnStopRunning, OnDestroy; Diag-Log steht im Schedule-Block = Kette abgeholt);
             // Terrain-Heights schuetzt AddCPUHeightReader (das TerrainSystem completet registrierte Leser vor
             // dem Schreiben, Muster CarNavigationSystem); der naechste Merge schreibt den Back erst nach dem
-            // Ein-in-Flight-Gate (Poll + Complete). base.Dependency bleibt der Merge (er hat Lookups).
+            // Ein-in-Flight-Gate (Poll + Complete). V443.56 (H1): base.Dependency zeigt auf stampI
+            // (FlowIterateJob), NICHT mehr auf den Merge — der Merge hat nach dem Lookup-Cleanup nur
+            // noch 3 Lookups (Deleted/Temp/Curve) und laeuft frei (s. H1-Kommentar oben).
             // V442.38 (e): Ribbon hinter Stempel M; Stempel R hinter dem Ribbon. m_RibbonHandle = Stempel R, damit der
             // Upload-Poll (Complete) transitiv die ganze Kette inkl. aller Stempel deckt — die Lese-Sicherheit aller
             // Main-Thread-Zugriffe (Upload, Swap, Lifecycle) bleibt exakt die bisherige, nur um einen us-Job spaeter.
@@ -3775,7 +3861,14 @@ public partial class FlowRiversSystem : GameSystemBase
         // im selben Frame).
         // Sichtbarkeit pro Frame: Mesh nur zeigen, wenn Nahzoom aktiv ist UND Inhalt da ist —
         // der Overlay-Pfad springt sonst ein (kein Frame ohne Bandkoerper, egal welcher Zustand).
-        bool ribbonActive = m_RibbonHasMesh && m_RibbonLodVisible; // V428.2: eigenes Tier
+        // V443.38 (Standalone-Welle): ohne Baender ist das Body-Mesh leer (HasContent=false) — der
+        // Mesh-Pfad muss trotzdem AKTIV sein, sonst bliebe die Wellenlinie im Puls-Mesh unsichtbar und
+        // das Overlay zeichnete nur den statischen Fallback (DrawFlowJob: !m_PulseMeshActive). Der
+        // Puls-Kanal rendert seit V442.24 an seinem EIGENEN Content-Gate (FlowRibbonRenderSystem.Render),
+        // ein leerer Body ist dort kein Hindernis. Main-Thread-Read von m_GwCache.Length ist sicher
+        // (Front, kein offener Writer — Praezedenz govLoadCap/m_Cache.Length).
+        bool gwStandaloneMesh = m_GwStandalone && m_GwCache.Length > 0;
+        bool ribbonActive = (m_RibbonHasMesh || gwStandaloneMesh) && m_RibbonLodVisible; // V428.2: eigenes Tier
         m_RibbonSystem.SetVisible(ribbonActive);
 
         // V442.7 (Zessons [7]): SnapshotFlowJob-Anstoss (V427.4 Feature 4) entfernt (Vergleich-Rueckbau).
@@ -3826,6 +3919,7 @@ public partial class FlowRiversSystem : GameSystemBase
             m_RibbonActive = ribbonActive, // V428.0: Bandkoerper liegen im Mesh -> Overlay zeichnet dort nur noch Pulse
             m_GovernorTier = m_GovernorTier, // V428.0b: Tier >=1 duennt Pulse aus (E7-Konsument 1)
             m_PulseMeshActive = m_PulseMeshHas && ribbonActive, // V429.1: Kometen liegen im Puls-Mesh
+            m_GwFilterGroupId = m_GwFilterGroupId, // V443.55: nur selektierte Gruppe rendern
         };
         // V441.0 (HICKUP-FIX, Kernstelle): Draw haengt NICHT mehr an base.Dependency — dort steckt
         // im Rebuild-Frame die teure Agg->Ribbon-Kette, und der Overlay-Buffer-Writer wird render-
@@ -3849,6 +3943,8 @@ public partial class FlowRiversSystem : GameSystemBase
         // Schedule; m_PulsePending bleibt unangetastet -> der Upload haelt das Vorframe-Mesh
         // (bestehendes 1-Frame-Latenz-Muster: kein Loch, kein Stall). Tier 0/1: volle Rate.
         int pulseEvery = m_GovernorTier >= 4 ? 3 : m_GovernorTier >= 2 ? 2 : 1;
+        // V443.55: GW-Welle nur fuer die selektierte Sync-Gruppe rendern (Dashboard-Filter)
+        m_GwFilterGroupId = m_UISystem?.m_GwOverlayGroupId ?? 0;
         if ((m_PulseFrameCounter++ % pulseEvery) == 0)
         {
             PulseBuildJob pulseJob = new PulseBuildJob
@@ -3880,6 +3976,7 @@ public partial class FlowRiversSystem : GameSystemBase
                 m_HotspotZoomScale = math.clamp(focusDist / ZOOM_REF_HEIGHT, 0.30f, 6.0f),
                 m_HotspotCache = m_HotspotCache, // V442.19: Hotspot-Scheiben im Puls-Mesh (Front-Cache, [ReadOnly] wie m_Cache)
                 m_GwSegments = m_GwCache,        // V442.32: GW-Wellenlinie (Front, [ReadOnly])
+                m_GwFilterGroupId = m_GwFilterGroupId, // V443.55: nur selektierte Gruppe rendern (0 = alle)
             };
             // V441.0 (HICKUP-FIX): deps NUR der vorige Puls-Job (Schreibfolge auf den eigenen
             // Puffern) — nicht base.Dependency (= im Rebuild-Frame die Agg-Kette; die Boote froren

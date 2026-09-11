@@ -67,7 +67,7 @@
     "FlowRiversInfoviewTitle": "交通流量分析",
     "FlowRiversInfomodeTitle": "地圖灰色顯示",
     "FlowRiversInfomodeTooltip": "將城市調暗為灰色，使交通流帶更加醒目。關閉（取消勾選或上方的X）即可恢復正常顏色，交通流帶仍然可見。要重新啟用，請再次選擇此資訊檢視，或在TTE選單中重新開關交通流。",
-    "Simulation": "Simulation",
+    "Simulation": "模擬",
     "PathfindingConflictLabel": "偵測到尋路模組",
     "PathfindingConflictDesc": "偵測到另一個修改尋路成本的模組。為防止衝突，下方的模擬滑桿已被停用。在另一個模組處於活動狀態時，TTE不會修改尋路成本。",
     "UnsafeCrosswalkCostLabel": "無號誌燈橫穿",
@@ -107,5 +107,9 @@
     "PrioritisePublicCarTooltip": "啟用後，公車在公共交通專用道上將獲得較高的號誌優先權。停用後，公共交通專用道上的公車將被視為一般車輛處理。",
     "PrioritiseTrackTooltip": "預設為啟用。路面電車的號誌優先權高於私家車。停用後，路面電車將被視為一般車輛，可讓其他交通參與者獲得更多綠燈時間。無論此設定為何，火車皆保有其優先權。",
     "TRANSIT_Intersections": "路口",
-    "TimerTooltip": "目前相位已經過的時間 / 目標時長 (秒)。目標時長受最小值與最大值設定所限制。"
+    "TimerTooltip": "目前相位已經過的時間 / 目標時長 (秒)。目標時長受最小值與最大值設定所限制。",
+    "ExtraClearTimeEnabledLabel": "路口清空時間",
+    "ExtraClearTimeEnabledDesc": "延長全城所有號誌的黃燈時長。車輛清空路口，新車輛停止駛入。綠波保持同步。全域設定——適用於所有存檔。",
+    "ExtraClearTimeTicksLabel": "額外清空時間",
+    "ExtraClearTimeTicksDesc": "每次信號切換在原版黃燈(~2秒)基礎上額外增加秒數。每個刻度 = 約+1秒。0 = 原版，5 = 約7秒。"
 }

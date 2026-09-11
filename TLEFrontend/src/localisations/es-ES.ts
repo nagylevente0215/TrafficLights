@@ -1,4 +1,4 @@
-export default {
+﻿export default {
   TrafficSignal: "Semáforo",
   TrafficSignGo: "Verde (Avanzar)",
   TrafficSignStop: "Rojo (Parar)",
@@ -52,7 +52,7 @@ export default {
   LdtRetirementNotice: "Lane Direction Tool ha sido reemplazado por el mod Traffic de krzychu124. Gracias por usar LDT.",
   
   // Custom Phase Options
-  PriorityFor: "Priority for",
+  PriorityFor: "Prioridad para",
   PrioritiseTrack: "Priorizar vehículos",
   PrioritisePublicCar: "Priorizar transporte público",
   PrioritisePedestrian: "Priorizar peatones",
@@ -200,7 +200,7 @@ export default {
   GWP_NoMatches: "Sin coincidencias para",
   GWP_RemoveFromGroup: "Eliminar del Grupo",
   GWP_DeleteGroup: "Eliminar Grupo",
-  GWP_NoIntersection: "Select an intersection with custom phases.", // V442.51
+  GWP_NoIntersection: "Selecciona una intersección con fases personalizadas.", // V442.51
   GWP_NoIntersections: "Intersecciones",
   GWP_GroupsHint: "Los grupos sin intersecciones pueden eliminarse. Añada intersecciones en la pestaña 'Intersección'.",
   GWP_SelectGroupHint: "Seleccione un grupo en la pestaña 'Intersección' para ver detalles.",
@@ -218,12 +218,12 @@ export default {
   // Green Wave Panel - Tooltips
   GWP_TT_EnableSync: "Activa la sincronización de esta intersección con el grupo.",
   // V442.66: Hover info texts for Tab 1 Hero Cards
-  GWP_TT_Group: "The sync group this intersection belongs to.",
-  GWP_TT_Offset: "Time delay relative to the reference intersection. Offset 0 means this IS the reference — all other offsets refer to it.",
-  GWP_TT_SyncPhase: "Fase de Sincr.",
-  GWP_TT_IndexSync: "All intersections form a definitive sync without offset — they switch simultaneously.",
-  GWP_TT_IndexRef: "This intersection has 0s offset and serves as a reference for the group.",
-  GWP_TT_IndexNormal: "This intersection has a time offset and synchronizes with a delay to the reference.",
+  GWP_TT_Group: "El grupo de sincronización al que pertenece esta intersección.",
+  GWP_TT_Offset: "Retardo respecto a la intersección de referencia. Un desfase de 0 significa que esta ES la referencia — todos los demás desfases se refieren a ella.",
+  GWP_TT_SyncPhase: "Elige qué fase sincronizar. La fase #1 debería ser la dirección principal (Ola Verde).",
+  GWP_TT_IndexSync: "Todas las intersecciones forman una sincronización definitiva sin desfase — cambian simultáneamente.",
+  GWP_TT_IndexRef: "Esta intersección tiene 0s de desfase y sirve como referencia para el grupo.",
+  GWP_TT_IndexNormal: "Esta intersección tiene un desfase temporal y se sincroniza con retardo respecto a la referencia.",
   GWP_TT_CycleOffset: "Desfase temporal en segundos desde el ciclo base del grupo.",
   GWP_TT_Distance: "Distancia",
   GWP_TT_Speed: "Velocidad",
@@ -245,7 +245,7 @@ export default {
   GWP_DB_ReadyToSwitch: "Listo para cambiar",
   GWP_DB_Offset: "DESFASE",
   GWP_DB_Cycle: "CICLO",
-  GWP_DB_SyncPhase: "SYNC PHASE", // V442.51
+  GWP_DB_SyncPhase: "SYNC FASE", // V442.51
   GWP_DB_Roads: "CALLES",
   GWP_DB_Lanes: "CARRILES",
   GWP_DB_Pedestrians: "PEAT.",
@@ -258,15 +258,37 @@ export default {
   GWP_DB_MinDurationTooltip: "Al 50% se alcanza la duración mínima. La fase puede cambiar en cualquier momento.",
   GWP_DB_PhaseXofY: "Fase {0} de {1}",
 
+  // V443.38: GW-Dashboard Karten-Overlay
+  GWP_MAP_Section: 'Vista del mapa',
+  GWP_MAP_PhaseOverlay: 'Fases de todas las intersecciones',
+  GWP_MAP_Wave: 'Onda verde en el mapa',
+  GWP_MAP_WaveVis: 'Visualizar la onda verde en el mapa',
+  GWP_MAP_WaveLive: 'a la vista',
+  GWP_MAP_WaveNone: 'fuera de vista',
+  GWP_MAP_WaveCalc: 'calculando…',
+  GWP_MAP_WaveFlowOn: 'Flujo de tráfico activo',
+  GWP_MAP_TT_PhaseOverlay: 'Muestra la fase activa de cada intersección del grupo en el mapa: verde = fase sync (la onda está allí), naranja = otra fase. Los anillos marcan selección, referencia y corredor 0s.',
+  GWP_MAP_TT_Wave: 'Dibuja la línea de onda del flujo de tráfico a lo largo del grupo, sin las bandas. La onda va desde la referencia (0s) hacia offsets crecientes.',
+  GWP_MAP_LegendSelected: 'Seleccionada',
+  GWP_MAP_LegendRef: 'Referencia',
+  GWP_MAP_LegendSync: 'Corredor 0s',
+  GWP_MAP_LegendMember: 'Miembro',
+  GWP_MAP_LegendGreen: 'Fase sync activa',
+  GWP_MAP_LegendOther: 'otra fase',
+  GWP_MAP_WaveNoneHint: 'Ningún corredor de este grupo está visible. Acérquese a las intersecciones.',
+  GWP_MAP_SyncCorridorHint: 'Todas las intersecciones cambian simultáneamente (corredor 0s). La onda no tiene dirección.',
+  GWP_MAP_DirectionHint: 'Dirección de la onda: desde la referencia (0s) hacia offsets crecientes.',
+
   // V420.88
   TTE_Title: "Traffic Tool Essentials",
   GWP_DB_Ref: "REF",
   GWP_DeleteGroupDisabled: "Elimina todas las intersecciones primero",
   GWP_InfoBannerDefault: "Pase el cursor sobre los elementos para ver descripciones.",
   // V442.51: Tab-specific info banner texts
-  GWP_InfoBannerIntersection: "Assign this intersection to a sync group and adjust its offset for green wave timing.",
-  GWP_InfoBannerGroups: "Manage sync groups. Intersections in the same group share one base cycle.",
-  GWP_InfoBannerDashboard: "Live overview of all intersections in the active sync group.",
+  GWP_InfoBannerIntersection: "Asigna esta intersección a un grupo de sincronización y ajusta su desfase para el ritmo de la Ola Verde.",
+  GWP_InfoBannerGroups: "Gestiona grupos de sincronización. Las intersecciones del mismo grupo comparten un ciclo base.",
+  GWP_InfoBannerDashboard: "Vista en vivo. Direccion de la onda: desde la referencia (0s) hacia offsets crecientes.",
+  GWP_InfoBannerDashboardSync: "Corredor 0s — todas las intersecciones cambian simultaneamente, sin direccion de onda.",
   GWP_NewGroup_Add: "Nuevo Grupo",
   GWP_NoGroupsFound: "No se encontraron grupos",
   GWP_CycleMismatchWarning: "Discrepancia de tiempos de ciclo en este grupo — para una Ola Verde óptima todas las intersecciones deberían tener duraciones de ciclo similares.",
@@ -679,15 +701,15 @@ export default {
   // V442.55: Simulationseinstellungen Panel
   SIM_MenuButton: "Ajustes de simulación",
   SIM_Title: "Simulación",
-  SIM_InfoBanner: "Scales pathfinding costs. 100% = vanilla. Changes affect new routes; existing vehicles keep their path.",
+  SIM_InfoBanner: "Escala los costes de pathfinding. 100% = vanilla. Los cambios afectan a las rutas nuevas; los vehículos en marcha mantienen su ruta.",
   SIM_CrosswalkLabel: "Cruce sin semáforo",
-  SIM_CrosswalkDesc: "Penalty for crossing streets without traffic signals. Affects all unmarked crossings city-wide. 300% = strong detours to reach a signal.",
+  SIM_CrosswalkDesc: "Penalización por cruzar calles sin semáforo. Afecta a todos los cruces no señalizados de toda la ciudad. 300% = fuertes desvíos para llegar a un semáforo.",
   SIM_UturnLabel: "Giros en U",
-  SIM_UturnDesc: "Penalty for U-turns at intersections. 300% = longer routes preferred over turning around. 0% = free U-turns.",
+  SIM_UturnDesc: "Penalización por giros en U en intersecciones. 300% = se prefieren rutas más largas antes que dar la vuelta. 0% = giros en U libres.",
   SIM_TurningLabel: "Giros",
-  SIM_TurningDesc: "Cost for turning at intersections (affects all route planning city-wide). 300% = vehicles prefer straighter routes even if slightly longer.",
+  SIM_TurningDesc: "Coste por girar en intersecciones (afecta a toda la planificación de rutas de la ciudad). 300% = los vehículos prefieren rutas más rectas aunque sean algo más largas.",
   SIM_LaneCrossLabel: "Cambios de carril",
-  SIM_LaneCrossDesc: "Cost for each lane change along the entire route, not just at intersections. 300% = earlier lane commitment, fewer last-second merges.",
+  SIM_LaneCrossDesc: "Coste por cada cambio de carril en toda la ruta, no solo en intersecciones. 300% = compromiso anticipado con el carril, menos incorporaciones de última hora.",
   SIM_Reset: "Restablecer valores predeterminados",
   // V442.56: Mod-Kompatibilitaet
   SIM_ConflictWarning: "Otro mod de pathfinding detectado",
@@ -719,15 +741,15 @@ export default {
   DynPhase_ActiveDetail: "Ajusta las duraciones de las fases tras cada ventana de observación completada.",
   DynPhase_WindowHover: "La ventana de observación: cada segmento es un inicio de fase. Cuando cada fase ha completado sus ciclos, se ajustan las duraciones.",
   DynPhase_ResetHover: "Iniciar una nueva medición: descarta las duraciones aprendidas y la calibración de esta intersección y observa desde cero.",
-  DynPhase_Tuning: "Fine-tuning active",
+  DynPhase_Tuning: "Ajuste fino activo",
   DynPhase_ResetShort: "Reiniciar",
   DynPhase_ActivityHover: "Últimos ajustes, los más recientes a la izquierda. Verde = fase alargada, ámbar = acortada, gris = sin cambio.",
   DynPhase_CalibrationHover: "Calibración: las primeras rondas observan un ciclo cada una y ajustan rápido; después el modo elegido marca el ritmo.",
-  DynPhase_LockHover: "Exclude this phase: your min/max/target stay active, automation skips it.",
-  DynPhase_UnlockHover: "Hand this phase back to the automation.",
-  DynPhase_AllOnFloorHint: "All phases at minimum duration — the automation distributes evenly at low traffic.",
-  DynPhase_AllLockedHint: "All phases excluded — the automation has nothing left to adjust.",
-  DynPhase_PhaseLockedHint: "Excluded from automation — your min/max/target values apply.",
+  DynPhase_LockHover: "Excluir esta fase: tus valores mín./máx./objetivo siguen activos, la automatización la omite.",
+  DynPhase_UnlockHover: "Devolver esta fase a la automatización.",
+  DynPhase_AllOnFloorHint: "Todas las fases en su duración mínima — la automatización reparte de forma uniforme con poco tráfico.",
+  DynPhase_AllLockedHint: "Todas las fases excluidas — la automatización ya no tiene nada que ajustar.",
+  DynPhase_PhaseLockedHint: "Excluida de la automatización — se aplican tus valores mín./máx./objetivo.",
   DynPhaseForcesSequential: "Las fases autoajustables funcionan en orden secuencial mientras están activas",
   DynPhase_StandardLockedHover: "No seleccionable: la automatización necesita un orden fijo para mediciones fiables. Tu elección guardada se aplica de nuevo tras la desactivación.",
   DynPhase_FlowShort: "Caudal",
@@ -945,4 +967,12 @@ export default {
   // V443.18: Fehlende Keys
   AddPhaseHover: "Añadir nueva fase (máx. 16 por intersección).",
   SelectAllHover: "Seleccionar o deseleccionar todas las fases para copiar/eliminar.",
+  // V443.48: Extra Clear Time (Kreuzungsraeumzeit)
+  SIM_Off: "inactivo",
+  SIM_ExtraClearSeparator: "Tiempo de despeje",
+  SIM_ExtraClearEnabledLabel: "Tiempo de despeje",
+  SIM_ExtraClearTicksLabel: "Tiempo amarillo adicional",
+  SIM_ExtraClearTicksDesc: "Segundos adicionales sobre la fase amarilla vanilla (~2s). Cada punto = aprox. +1 segundo.",
+  SIM_ExtraClearInfoBanner: "Extiende la fase amarilla mas alla del estandar vanilla. Los vehiculos despejan, los nuevos se detienen.",
+  SIM_ExtraClearDisabledHint: "Activar en ajustes de simulacion",
 };

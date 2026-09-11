@@ -2337,7 +2337,7 @@ export default function TrafficPanel({ items, onOpenGreenWave }: TrafficPanelPro
 
   const saveHeaderNameEdit = useCallback(() => {
     if (!editingHeaderName || entityIndex < 0) return;
-    const trimmed = editHeaderNameValue.trim().substring(0, 20);
+    const trimmed = Array.from(editHeaderNameValue.trim()).slice(0, 20).join(''); // V443.37: codepoint-safe
     trigger("C2VM.TLE", "SetIntersectionLabel", `${entityIndex}|${trimmed}`);
     setEditingHeaderName(false);
   }, [editingHeaderName, editHeaderNameValue, entityIndex]);
@@ -2615,7 +2615,7 @@ export default function TrafficPanel({ items, onOpenGreenWave }: TrafficPanelPro
                       padding: 0,
                     }}
                       value={editHeaderNameValue}
-                      onChange={(e: any) => setEditHeaderNameValue(e.target.value.replace(/[\x00-\x1f\x7f]/g, '').substring(0, 20))}
+                      onChange={(e: any) => { const clean = e.target.value.replace(/[\x00-\x1f\x7f]/g, ''); setEditHeaderNameValue(Array.from(clean).slice(0, 20).join('')); }}
                       onKeyDown={handleHeaderNameKeyDown}
                       onBlur={saveHeaderNameEdit}
                       ref={headerNameInputRef}

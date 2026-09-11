@@ -196,7 +196,7 @@ public partial class FlowRiversSystem
             NativeList<RawBand> bands = new NativeList<RawBand>(64, Allocator.Temp);
             NativeList<GwSegment> gwOut = new NativeList<GwSegment>(8, Allocator.Temp);
             NativeParallelHashMap<Entity, int> armCache = new NativeParallelHashMap<Entity, int>(256, Allocator.Temp);
-            NativeParallelHashMap<Entity, uint> gwCache = new NativeParallelHashMap<Entity, uint>(256, Allocator.Temp);
+            NativeParallelHashMap<Entity, uint2> gwCache = new NativeParallelHashMap<Entity, uint2>(256, Allocator.Temp); // V443.38: uint2 (Gruppe, Richtungs-Hint+1)
             RiverIterator iter = new RiverIterator
             {
                 m_TimeFactors = m_TimeFactors,

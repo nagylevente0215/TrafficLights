@@ -334,6 +334,19 @@ const LaneChangeIcon = () => (
   </svg>
 );
 
+// V443.56: Extra Clear Time Icon — 1:1 proportional zu tte-icon.svg:27-30.
+// Koerper: 12×20, rx=3 (25%). Rot+Gruen als GRAUE Lampen (aus), Gelb VOLL leuchtend + Glow.
+// Kommuniziert sofort: "hier geht es nur um die Gelbphase".
+const ExtraClearTimeIcon = () => (
+  <svg width="18" height="18" viewBox="0 0 24 24" fill="none">
+    <rect x="6" y="2" width="12" height="20" rx="3" fill="rgba(255,255,255,0.9)"/>
+    <circle cx="12" cy="7" r="2.5" fill="rgba(180,180,180,0.4)"/>
+    <circle cx="12" cy="12" r="4" fill="rgba(245,158,11,0.2)"/>
+    <circle cx="12" cy="12" r="2.5" fill="#F59E0B"/>
+    <circle cx="12" cy="17" r="2.5" fill="rgba(180,180,180,0.4)"/>
+  </svg>
+);
+
 // V442.55 Opus-5-Design: Equalizer/3-Regler, 26x26 fuer 36rem-HeaderIconBox
 // (Flow-Rivers-Konvention: 26px in 36rem = ~72% Fuellung). Versetzte Knopf-
 // Positionen (15/8/13) kommunizieren "verschiedene Einstellungen".
@@ -450,9 +463,14 @@ export default function SimSettingsPanel({ onClose }: SimSettingsPanelProps) {
       // wenn der User waehrend eines Slider-Drags ESC drueckt oder den Tab wechselt.
       // Refs statt State, weil useEffect-Cleanup den State des LETZTEN Renders sieht.
       if (activeDragRef.current != null && lastDragValueRef.current != null) {
-        const cfg = SLIDERS.find(s => s.key === activeDragRef.current);
-        if (cfg) {
-          trigger('C2VM.TLE', cfg.triggerName, lastDragValueRef.current);
+        // V443.48: Extra Clear Time Slider hat eigenen Trigger-Namen
+        if (activeDragRef.current === 'extraClearTime') {
+          trigger('C2VM.TLE', 'tle.setExtraClearTimeTicks', lastDragValueRef.current);
+        } else {
+          const cfg = SLIDERS.find(s => s.key === activeDragRef.current);
+          if (cfg) {
+            trigger('C2VM.TLE', cfg.triggerName, lastDragValueRef.current);
+          }
         }
       }
       trigger('C2VM.TLE', 'tle.setSimSettingsPanelVisible', false);
@@ -493,6 +511,18 @@ export default function SimSettingsPanel({ onClose }: SimSettingsPanelProps) {
 
   const handleMouseMove = useCallback((e: MouseEvent) => {
     if (!activeDrag) return;
+    // V443.48: Extra Clear Time Slider hat eigenes Range (1-5 statt 0-500)
+    if (activeDrag === 'extraClearTime') {
+      const track = trackRefs.current['extraClearTime'];
+      if (!track) return;
+      const rect = track.getBoundingClientRect();
+      if (!(rect.width > 0)) return;
+      const pct = Math.max(0, Math.min(1, (e.clientX - rect.left) / rect.width));
+      const v = Math.max(0, Math.min(5, Math.round(pct * 5)));
+      lastDragValueRef.current = v;
+      setDragState(prev => ({ ...prev, extraClearTime: v }));
+      return;
+    }
     const v = calculateValue(e.clientX, activeDrag);
     if (v >= 0) {
       lastDragValueRef.current = v;         // V442.60 L4
@@ -502,6 +532,21 @@ export default function SimSettingsPanel({ onClose }: SimSettingsPanelProps) {
 
   const handleMouseUp = useCallback((e: MouseEvent) => {
     if (!activeDrag) return;
+    // V443.48: Extra Clear Time Slider — eigener Commit-Pfad
+    if (activeDrag === 'extraClearTime') {
+      const track = trackRefs.current['extraClearTime'];
+      activeDragRef.current = null;
+      lastDragValueRef.current = null;
+      setActiveDrag(null);
+      if (!track) return;
+      const rect = track.getBoundingClientRect();
+      if (!(rect.width > 0)) return;
+      const pct = Math.max(0, Math.min(1, (e.clientX - rect.left) / rect.width));
+      const v = Math.max(0, Math.min(5, Math.round(pct * 5)));
+      setDragState(prev => ({ ...prev, extraClearTime: v }));
+      trigger('C2VM.TLE', 'tle.setExtraClearTimeTicks', v);
+      return;
+    }
     const cfg = SLIDERS.find(s => s.key === activeDrag);
     const v = calculateValue(e.clientX, activeDrag);
     activeDragRef.current = null;            // V442.60 L4
@@ -585,7 +630,10 @@ export default function SimSettingsPanel({ onClose }: SimSettingsPanelProps) {
       <Content>
         {SLIDERS.map((cfg) => {
           const backendValue = state[cfg.key] ?? 100;
-          const displayValue = activeDrag === cfg.key && dragState[cfg.key] != null
+          // V443.43 (M-6): dragState bleibt als Pending-Wert stehen bis der Backend-Push den
+          // neuen Wert liefert — verhindert visuelles Zurueckspringen nach mouseUp. Sobald der
+          // Backend-Wert den Drag-Wert erreicht, wird der Pending-Wert irrelevant (gleicher Wert).
+          const displayValue = dragState[cfg.key] != null
             ? dragState[cfg.key]!
             : backendValue;
           const percent = ((displayValue - SLIDER_MIN) / (SLIDER_MAX - SLIDER_MIN)) * 100;
@@ -615,6 +663,79 @@ export default function SimSettingsPanel({ onClose }: SimSettingsPanelProps) {
             </SliderCard>
           );
         })}
+
+        {/* V443.48: EXTRA CLEAR TIME — Trenner + Checkbox + Slider */}
+        {/* Kategorischer Trenner (analog zu GW-Dashboard Legende unter Buttons) */}
+        <div style={{ display: 'flex', flexDirection: 'row', alignItems: 'center', margin: '10rem 0 8rem 0' }}>
+          <div style={{ flex: '1 1 0%', height: '1rem', background: BORDER }} />
+          <div style={{ padding: '0 10rem', fontSize: '10rem', fontWeight: 700, color: TEXT_DIM, textTransform: 'uppercase', letterSpacing: '0.5rem', whiteSpace: 'nowrap' }}>
+            {t('SIM_ExtraClearSeparator', 'Intersection clear time')}
+          </div>
+          <div style={{ flex: '1 1 0%', height: '1rem', background: BORDER }} />
+        </div>
+
+        {/* V443.49: Extra Clear Time Tile — GLEICHE Hoehe wie Pathfinding-Tiles.
+            Layout: Header (Icon + Label + ValueBadge + Checkbox) → Desc → Slider.
+            Slider IMMER sichtbar, bei deaktivierter Checkbox ausgegraut (opacity). */}
+        {(() => {
+          const ectEnabled = !!state.extraClearTimeEnabled;
+          const ectBackend = state.extraClearTimeTicks ?? 1;
+          const ectDisplay = dragState['extraClearTime'] != null ? dragState['extraClearTime']! : ectBackend;
+          const ectPercent = (ectDisplay / 5) * 100;
+          return (
+            <SliderCard style={!ectEnabled ? { opacity: 0.5 } : undefined}>
+              <CardHeader style={{ cursor: 'pointer', background: 'transparent', transition: 'background 0.15s' }}
+                onMouseEnter={(e) => { (e.currentTarget as HTMLElement).style.background = 'rgba(255,255,255,0.04)'; }}
+                onMouseLeave={(e) => { (e.currentTarget as HTMLElement).style.background = 'transparent'; }}
+                onClick={() => trigger('C2VM.TLE', 'tle.setExtraClearTimeEnabled', !ectEnabled)}
+              >
+                <CardIconBox>
+                  <ExtraClearTimeIcon />
+                </CardIconBox>
+                <CardLabel>{t('SIM_ExtraClearEnabledLabel', 'Intersection clear time')}</CardLabel>
+                <ValueBadge $isDefault={!ectEnabled}>{ectEnabled ? `+${ectDisplay}` : t('SIM_Off', 'off')}</ValueBadge>
+                {/* Checkbox (TTE-Muster: eckig, keine nativen Inputs) */}
+                <div style={{
+                  width: '18rem', height: '18rem', flexShrink: 0, marginLeft: '6rem',
+                  border: `2rem solid ${ectEnabled ? WERDER_GREEN_LIGHT : 'rgba(255,255,255,0.3)'}`,
+                  background: ectEnabled ? 'rgba(30, 144, 83, 0.3)' : 'transparent',
+                  display: 'flex', alignItems: 'center', justifyContent: 'center',
+                }}>
+                  {ectEnabled && (
+                    <svg width="12" height="12" viewBox="0 0 12 12" fill="none">
+                      <path d="M2 6l3 3 5-6" stroke="rgba(50,180,110,1)" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"/>
+                    </svg>
+                  )}
+                </div>
+              </CardHeader>
+              <CardDesc>{t('SIM_ExtraClearTicksDesc', 'Each point adds approx. 1 second of yellow per signal change.')}</CardDesc>
+              <SliderRow>
+                <SliderTrack
+                  ref={(el) => { trackRefs.current['extraClearTime'] = el; }}
+                  onMouseDown={(e) => {
+                    if (!ectEnabled) return;
+                    e.preventDefault();
+                    e.stopPropagation();
+                    const track = trackRefs.current['extraClearTime'];
+                    if (!track) return;
+                    const rect = track.getBoundingClientRect();
+                    if (!(rect.width > 0)) return;
+                    const pct = Math.max(0, Math.min(1, (e.clientX - rect.left) / rect.width));
+                    const v = Math.max(0, Math.min(5, Math.round(pct * 5)));
+                    activeDragRef.current = 'extraClearTime';
+                    lastDragValueRef.current = v;
+                    setActiveDrag('extraClearTime');
+                    setDragState(prev => ({ ...prev, extraClearTime: v }));
+                  }}
+                  style={!ectEnabled ? { cursor: 'not-allowed' } : undefined}
+                >
+                  <SliderFill style={{ width: `${ectPercent}%` }} />
+                  <SliderThumb style={{ left: `${ectPercent}%` }} />
+                </SliderTrack>
+              </SliderRow>
+            </SliderCard>
+          );
+        })()}
 
         {/* RESET BUTTON */}
         <ResetButton $disabled={!!state.isDefault || isDisabled} onClick={handleReset}>

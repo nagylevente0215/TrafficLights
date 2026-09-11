@@ -47,6 +47,21 @@ public struct CustomPhaseProcessor
             var laneConnection = NodeUtils.GetLaneConnectionFromNodeSubLane(subLane, laneConnectionMap, (pedestrianLane.m_Flags & PedestrianLaneFlags.Crosswalk) != 0);
             var sourceEdge = laneConnection.m_SourceEdge == Entity.Null && isPedestrian ? laneConnection.m_DestEdge : laneConnection.m_SourceEdge;
             var edgePosition = NodeUtils.GetEdgePosition(ref job, nodeEntity, sourceEdge);
+            // V443.37 (F2+M2): Ghost-Entscheidung EINMAL aus Vanillas Wahrheit (Upgraded.RemoveCrosswalk).
+            // M2: Ein Ghost bekommt KEIN LaneSignal — Vanilla-treu (LaneSystem.cs:8619-8626 hasSignals=false,
+            // :8733-8735 Remove). Ohne Signal: CSM (:1507 continue), PTLS (FillLaneSignals), Overlay/Count
+            // (TryGetComponent<LaneSignal>), Predefined (nur Signal-Lanes) sind strukturell ghost-frei.
+            // Alt-Komponenten (LaneSignal MaxValue + ExtraLaneSignal aus Saves <= V443.28) per ECB entfernen.
+            bool isGhostCrosswalk = isPedestrian && (pedestrianLane.m_Flags & PedestrianLaneFlags.Crosswalk) != 0
+                && NodeUtils.IsGhostCrosswalk(pedestrianLane, subLane, nodeEntity, laneConnection, connectedEdges,
+                    job.m_Overlaps, job.m_ExtraTypeHandle.m_TrackLane, job.m_ExtraTypeHandle.m_Edge,
+                    job.m_ExtraTypeHandle.m_Composition, job.m_ExtraTypeHandle.m_PrefabCompositionData, job.m_ExtraTypeHandle.m_Upgraded);
+            if (isGhostCrosswalk)
+            {
+                if (job.m_LaneSignalData.HasComponent(subLane)) job.m_CommandBuffer.RemoveComponent<LaneSignal>(unfilteredChunkIndex, subLane);
+                if (job.m_ExtraTypeHandle.m_ExtraLaneSignal.HasComponent(subLane)) job.m_CommandBuffer.RemoveComponent<ExtraLaneSignal>(unfilteredChunkIndex, subLane);
+                continue;
+            }
             LaneSignal laneSignal = new LaneSignal();
             if (job.m_LaneSignalData.HasComponent(subLane))
             {

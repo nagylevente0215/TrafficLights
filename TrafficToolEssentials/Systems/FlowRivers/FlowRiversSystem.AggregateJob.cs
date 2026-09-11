@@ -52,31 +52,13 @@ public partial class FlowRiversSystem
         // (m_CullBounds: V442.37 entfallen — der Cull liegt im CandidateCollectJob; hier speiste das Feld nur den Iterator-Init.)
         [ReadOnly] public float4 m_TimeFactors;
         [ReadOnly] public FlowRiversOptions m_Options;   // V427.1
-        [ReadOnly] public ComponentLookup<Road> m_RoadLookup;
+        // V443.56 (H1 Stufe 1): 19 tote Lookups ENTFERNT — Relikte des Pre-V442.37-Designs, als der
+        // RiverIterator noch im AggregateJob lief. Seit dem AGG-SPLIT (V442.37) liest der Iterate-Job
+        // (FlowIterateJob) die ECS-Daten; der Merge braucht nur noch Deleted/Temp/Curve fuer den
+        // Hotspot-Bulge-Vorfilter (Z1529-1530). Compiler-Beweis: Build 0/0 nach Entfernung.
         [ReadOnly] public ComponentLookup<Curve> m_CurveLookup;
-        [ReadOnly] public ComponentLookup<Composition> m_CompositionLookup;
-        [ReadOnly] public ComponentLookup<NetCompositionData> m_PrefabCompositionData;
-        [ReadOnly] public ComponentLookup<Game.Prefabs.PrefabRef> m_PrefabRefLookup;     // V441.36
-        [ReadOnly] public ComponentLookup<Game.Prefabs.NetLaneData> m_NetLaneDataLookup; // V441.36
         [ReadOnly] public ComponentLookup<Deleted> m_DeletedLookup;
         [ReadOnly] public ComponentLookup<Temp> m_TempLookup;
-        [ReadOnly] public ComponentLookup<Game.Net.Pollution> m_PollutionLookup; // V427.4
-        [ReadOnly] public ComponentLookup<Edge> m_EdgeLookup; // V427.4: Feature 3
-        [ReadOnly] public ComponentLookup<Game.Net.EdgeGeometry> m_EdgeGeometryLookup; // V442.32
-        [ReadOnly] public ComponentLookup<CustomTrafficLights> m_CustomTrafficLightsLookup; // V427.4: Feature 3
-
-        // V427.6: per-Lane-Lookups
-        [ReadOnly] public BufferLookup<Game.Net.SubLane> m_SubLaneLookup;
-        [ReadOnly] public ComponentLookup<EdgeLane> m_EdgeLaneLookup;
-        [ReadOnly] public ComponentLookup<MasterLane> m_MasterLaneLookup;
-        [ReadOnly] public ComponentLookup<LaneFlow> m_LaneFlowLookup;
-        // V427.9: Kreuzungs-Split
-        [ReadOnly] public ComponentLookup<Game.Net.Node> m_NodeLookup;
-        [ReadOnly] public ComponentLookup<Game.Net.NodeLane> m_NodeLaneLookup;
-        [ReadOnly] public ComponentLookup<Game.Net.Elevation> m_ElevationLookup;
-        [ReadOnly] public ComponentLookup<Game.Net.CarLane> m_CarLaneLookup; // V427.11
-        [ReadOnly] public BufferLookup<Game.Net.ConnectedEdge> m_ConnectedEdgeLookup; // V427.16
-        [ReadOnly] public ComponentLookup<Game.Net.Lane> m_LaneLookup; // V427.19: echte Lane-Topologie fuer Connector-Zuordnung
         // V441.5 (ADAPTIVE POLLUTION-NORM): State-Slot [0] (persistent, Muster m_DiagStats) +
         // by-value-Input des VORIGEN Laufs (Main-Thread liest ihn beim Schedule — sicher, s. Feld).
         public NativeArray<float> m_PollutionNormState;
@@ -930,6 +912,9 @@ public partial class FlowRiversSystem
         //   (b) TOLERANZ-VERKETTUNG: Nachbarn in den 3x3 Nachbarzellen mit Endpunkt-Abstand <= GW_ANCHOR_TOL
         //       statt exakt derselben Zelle — ein Punkt an einer Zellgrenze oder ein verworfenes Stummelstueck
         //       (< 0.5 m, AddGwSegment) trennt die Kette nicht mehr.
+        // V443.38 (RICHTUNGSANZEIGE): Die welt-stabile Wurzel-Richtung aus (a) gilt nur noch OHNE Richtungs-
+        //   Hints (0s-Korridore). Tragen Segmente einen Hint aus den Sync-Offsets (m_DirHint), bestimmt er
+        //   Wurzel und Laufrichtung, und widersprechende Nachbarn bilden Teil-Ketten (s. Block (2)/(3)).
         // Kosten O(9n) fuer beide Traversals, n = Segmente (Hunderte bis wenige Tausend).
         private void AssignGreenWaveAnchors()
         {
@@ -984,57 +969,88 @@ public partial class FlowRiversSystem
                         }
                     }
                 }
-                // (2) Wurzel = welt-stabil kleinstes Endpunkt-Paar
-                int root = members[0];
-                GwSegKey(m_GwSegments[root], out int2 rootLo, out int2 rootHi, out bool rootAIsLo);
-                for (int m = 1; m < members.Length; m++)
+                // (2) Wurzel(n) + (3) Anker-Traversal.
+                // V443.38 (RICHTUNGSANZEIGE, GW-Dashboard): Segmente tragen einen Richtungs-Hint aus den
+                // Sync-Offsets (m_DirHint, RiverIterator.GwEdgeGroup) — die Welle soll von der Referenz
+                // (0 s) zu steigenden Offsets laufen. Zwei Aenderungen gegenueber V442.33, beide OHNE Hints
+                // bit-identisch zum bisherigen Verhalten (dann laeuft genau EINE Runde mit der alten Wurzel):
+                //   (a) WURZEL-VORRANG: unter den noch unbelegten Mitgliedern zuerst die MIT Hint (welt-
+                //       stabil kleinstes Endpunkt-Paar), sonst wie bisher das kleinste Paar. Richtung = Hint;
+                //       ohne Hint vom kleineren zum groesseren Endpunkt. Nullpunkt am Laufrichtungs-Start
+                //       (= am kleineren Endpunkt, wenn kein Hint — exakt die alte Formel).
+                //   (b) TEIL-KETTEN: ein Nachbar, dessen Hint der VERERBTEN Richtung widerspricht (nicht-
+                //       monotone Offsets, z.B. die Kreuzung mit dem hoechsten Offset in der Mitte), wird
+                //       NICHT angeschlossen und bekommt in der naechsten Runde eine eigene Wurzel — dort
+                //       kehrt die Welle physikalisch um; ein Phasensprung an genau dieser Stelle ist die
+                //       ehrliche Darstellung. Die Schleife laeuft, bis jedes Mitglied belegt ist.
+                // Nachgerechnet (A 0 s - N ampellos - B 10 s): Edge-Segmente beider Edges Hint +1 in
+                // Fahrtrichtung A->B, Node-Link-Segmente am N erben widerspruchsfrei (p_e1->Mitte +1,
+                // p_e2->Mitte -1 = Mitte->p_e2 in Laufrichtung); am Ampel-Node A laeuft Mitte->p_e1.
+                while (true)
                 {
-                    GwSegKey(m_GwSegments[members[m]], out int2 lo, out int2 hi, out bool aIsLo);
-                    if (GwKeyLess(lo, rootLo) || (lo.Equals(rootLo) && GwKeyLess(hi, rootHi)))
+                    int root = -1;
+                    bool rootHasHint = false;
+                    int2 rootLo = default, rootHi = default;
+                    bool rootAIsLo = false;
+                    for (int m = 0; m < members.Length; m++)
                     {
-                        root = members[m]; rootLo = lo; rootHi = hi; rootAIsLo = aIsLo;
-                    }
-                }
-                GwSegment r = m_GwSegments[root];
-                r.m_Dir = rootAIsLo ? 1f : -1f;                 // Kette laeuft vom kleineren zum groesseren Endpunkt
-                r.m_Anchor = rootAIsLo ? 0f : r.m_Length;       // Nullpunkt am kleineren Endpunkt
-                m_GwSegments[root] = r;
-                assigned[root] = true;
-                // (3) Anker-Traversal von der Wurzel
-                stack.Add(root);
-                while (stack.Length > 0)
-                {
-                    int i = stack[stack.Length - 1];
-                    stack.RemoveAt(stack.Length - 1);
-                    GwSegment si = m_GwSegments[i];
-                    for (int end = 0; end < 2; end++)
-                    {
-                        float3 pt = end == 0 ? si.m_Curve.a : si.m_Curve.d;
-                        float phiAt = end == 0 ? si.m_Anchor : si.m_Anchor + si.m_Dir * si.m_Length;
-                        float endSign = end == 0 ? -1f : 1f;
-                        int2 c0 = GwSnap(pt);
-                        for (int dz = -1; dz <= 1; dz++)
-                        for (int dx = -1; dx <= 1; dx++)
+                        int cand = members[m];
+                        if (assigned[cand])
+                            continue;
+                        bool candHint = m_GwSegments[cand].m_DirHint != 0f;
+                        GwSegKey(m_GwSegments[cand], out int2 lo, out int2 hi, out bool aIsLo);
+                        bool better = root < 0
+                            || (candHint && !rootHasHint)
+                            || (candHint == rootHasHint && (GwKeyLess(lo, rootLo) || (lo.Equals(rootLo) && GwKeyLess(hi, rootHi))));
+                        if (better)
                         {
-                            if (!byPoint.TryGetFirstValue(c0 + new int2(dx, dz), out int j, out NativeParallelMultiHashMapIterator<int2> it))
-                                continue;
-                            do
+                            root = cand; rootHasHint = candHint; rootLo = lo; rootHi = hi; rootAIsLo = aIsLo;
+                        }
+                    }
+                    if (root < 0)
+                        break; // alle Mitglieder belegt
+                    GwSegment r = m_GwSegments[root];
+                    r.m_Dir = rootHasHint ? r.m_DirHint : (rootAIsLo ? 1f : -1f); // Hint gewinnt; sonst kleiner -> groesser Endpunkt
+                    r.m_Anchor = r.m_Dir > 0f ? 0f : r.m_Length;                  // Nullpunkt am Laufrichtungs-Start
+                    m_GwSegments[root] = r;
+                    assigned[root] = true;
+                    stack.Add(root);
+                    while (stack.Length > 0)
+                    {
+                        int i = stack[stack.Length - 1];
+                        stack.RemoveAt(stack.Length - 1);
+                        GwSegment si = m_GwSegments[i];
+                        for (int end = 0; end < 2; end++)
+                        {
+                            float3 pt = end == 0 ? si.m_Curve.a : si.m_Curve.d;
+                            float phiAt = end == 0 ? si.m_Anchor : si.m_Anchor + si.m_Dir * si.m_Length;
+                            float endSign = end == 0 ? -1f : 1f;
+                            int2 c0 = GwSnap(pt);
+                            for (int dz = -1; dz <= 1; dz++)
+                            for (int dx = -1; dx <= 1; dx++)
                             {
-                                if (assigned[j])
+                                if (!byPoint.TryGetFirstValue(c0 + new int2(dx, dz), out int j, out NativeParallelMultiHashMapIterator<int2> it))
                                     continue;
-                                GwSegment sj = m_GwSegments[j];
-                                float dA = math.distancesq(sj.m_Curve.a, pt), dD = math.distancesq(sj.m_Curve.d, pt);
-                                if (dA > tol2 && dD > tol2)
-                                    continue;
-                                bool jAtA = dA <= dD;
-                                float dirJ = si.m_Dir * endSign * (jAtA ? 1f : -1f);
-                                float sJ = jAtA ? 0f : sj.m_Length;
-                                sj.m_Dir = dirJ;
-                                sj.m_Anchor = phiAt - dirJ * sJ;
-                                m_GwSegments[j] = sj;
-                                assigned[j] = true;
-                                stack.Add(j);
-                            } while (byPoint.TryGetNextValue(out j, ref it));
+                                do
+                                {
+                                    if (assigned[j])
+                                        continue;
+                                    GwSegment sj = m_GwSegments[j];
+                                    float dA = math.distancesq(sj.m_Curve.a, pt), dD = math.distancesq(sj.m_Curve.d, pt);
+                                    if (dA > tol2 && dD > tol2)
+                                        continue;
+                                    bool jAtA = dA <= dD;
+                                    float dirJ = si.m_Dir * endSign * (jAtA ? 1f : -1f);
+                                    if (sj.m_DirHint != 0f && sj.m_DirHint != dirJ)
+                                        continue; // V443.38 (b): Hint-Konflikt — eigene Wurzel in der naechsten Runde
+                                    float sJ = jAtA ? 0f : sj.m_Length;
+                                    sj.m_Dir = dirJ;
+                                    sj.m_Anchor = phiAt - dirJ * sJ;
+                                    m_GwSegments[j] = sj;
+                                    assigned[j] = true;
+                                    stack.Add(j);
+                                } while (byPoint.TryGetNextValue(out j, ref it));
+                            }
                         }
                     }
                 }

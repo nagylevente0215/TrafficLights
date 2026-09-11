@@ -57,7 +57,8 @@ public partial class FlowRiversSystem
         // V442.33: Korridor-Gruppe je Edge (0 = kein Korridor), Job-lokal (Temp, s. AggregateFlowJob.Execute) —
         // Edge-Pfad UND Node-Uebergaenge fragen dieselbe Zelle: jede Edge wird genau EINMAL durch die Ketten
         // gewalkt (vorher zusaetzlich 2 Walks je Arm je Node = ~3x die Kosten, jeder Walk bis 16 Segmente).
-        public NativeParallelHashMap<Entity, uint> m_GwEdgeGroupCache;
+        // V443.38: uint2 — x = Gruppe, y = Richtungs-Hint + 1 (0/1/2 fuer -1/0/+1, s. GwEdgeGroup).
+        public NativeParallelHashMap<Entity, uint2> m_GwEdgeGroupCache;
         public ComponentLookup<CustomTrafficLights> m_CustomTrafficLightsLookup; // V427.4: Feature 3
         // V427.6: per-Lane-Aggregation
         public BufferLookup<Game.Net.SubLane> m_SubLaneLookup;
@@ -334,6 +335,11 @@ public partial class FlowRiversSystem
             bool gwEdge = false;
             if (m_Options.m_ShowGreenWave && m_EdgeLookup.TryGetComponent(entity, out Edge gwEdgeData))
                 gwEdge = TryEmitGreenWaveEdge(entity, gwEdgeData);
+            // V443.38 (GW-DASHBOARD "Welle einzeln"): Nur-Welle-Modus — die Baender entfallen komplett
+            // (Edge-Pfad hier, Node-Pfad in ProcessNode); der Iterator ist damit fuer Nicht-Korridor-
+            // Edges nach zwei gecachten Ketten-Walks fertig.
+            if (m_Options.m_GreenWaveOnly)
+                return;
             // V427.22 (P4, H4/H5): ab hier ist die Entity sicher eine EDGE (der Node-Zweig ist oben schon
             // returned). Edge-Baender bremsen 1024 Slots VOR dem harten MAX_INSTANCES-Deckel — sonst
             // fuellt die schiere Masse an Edge-Baendern den Cap, bevor an dicht bebauten Kreuzungen
@@ -1497,22 +1503,27 @@ public partial class FlowRiversSystem
         //       V442.16 fuer die Lane-Tangenten; Decomp GeometrySystem.cs:340ff: m_Start.a am Start-Node,
         //       m_End.d am End-Node, beide in Edge-Richtung).
         //   (2) NODE: pro Kreuzung die Korridor-Arme paaren (jeder Arm -> Partner mit dem kleinsten
-        //       Richtungswechsel, keine U-Turn-Paare) und je Paar ZWEI Hermite-Haelften durch die
-        //       KREUZUNGSMITTE (Node.m_Position) legen: End-Tangenten aus den Segment-Enden, Mitte-Tangente
-        //       = normierte Summe => C1-glatt, "ueber den Mittelpunkt der Kreuzung".
+        //       Richtungswechsel, keine U-Turn-Paare) und je ARM EINE Kurve p_i -> KREUZUNGSMITTE
+        //       (Node.m_Position) legen (STERN-Emission seit V442.34, s. EmitGreenWaveNodeLinks; die
+        //       Fassung "je Paar zwei Hermite-Haelften" ist Geschichte — V443.47 (N6) Kommentar nachgezogen):
+        //       End-Tangente aus dem Segment-Ende, Mitte-Tangente = normierte Summe aus Hinein-Tangente des
+        //       Arms und Hinaus-Tangente des Partners (tans[i] - tans[best]) => symmetrische Paare treffen
+        //       sich C1 in der Mitte, "ueber den Mittelpunkt der Kreuzung".
         // Korridor-Kriterium (Edge UND Arm identisch, V442.6-bewaehrt): beide Enden erreichen per
         // TryGetSyncGroupThroughChain dieselbe Sync-Gruppe. Tunnel werden wie bei den Baendern ausgelassen.
         // Segmente sind entity-frei; Phasen-Anker setzt AssignGreenWaveAnchors im Agg-Job.
         private bool TryEmitGreenWaveEdge(Entity edgeEntity, in Edge edgeData)
         {
-            if (!GwEdgeGroup(edgeEntity, edgeData, out _))
+            if (!GwEdgeGroup(edgeEntity, edgeData, out uint gwGroup, out int dirHint)) // V443.55: gwGroup
                 return false;
             if (IsGwTunnel(edgeEntity))
                 return true; // Korridor ja (Flag), Linie nein (unterirdisch)
             if (m_EdgeGeometryLookup.TryGetComponent(edgeEntity, out Game.Net.EdgeGeometry geo))
             {
-                AddGwMidline(geo.m_Start);
-                AddGwMidline(geo.m_End);
+                // V443.38: beide Segment-Kurven laufen in EDGE-Richtung (m_Start.a am Start-Node, m_End.d am
+                // End-Node, s. Kopf) — der Edge-Hint (Start->End) ist damit direkt der Segment-Hint.
+                AddGwMidline(geo.m_Start, dirHint, gwGroup); // V443.55: GroupId
+                AddGwMidline(geo.m_End, dirHint, gwGroup);
             }
             return true;
         }
@@ -1521,16 +1532,29 @@ public partial class FlowRiversSystem
         // Korridor <=> beide Enden erreichen per TryGetSyncGroupThroughChain DIESELBE Sync-Gruppe.
         // group = Sync-Gruppe (nie 0, s. Walk) bzw. 0 = kein Korridor. TryAdd im Single-Thread-Iterator
         // (IJob) — die Map waechst bei Bedarf selbst (Muster m_ArmCountCache).
-        private bool GwEdgeGroup(Entity edgeEntity, in Edge edgeData, out uint group)
+        // V443.38 (RICHTUNGSANZEIGE): + dirHint (-1/0/+1 in EDGE-Richtung Start->End) = Vorzeichen der
+        // Offset-Differenz der beiden erreichten Ampeln (End minus Start): die gruene Welle laeuft von der
+        // Referenz (0 s) zu steigenden Offsets, also vom kleineren zum groesseren Offset. Gleiche Offsets
+        // (0s-Korridor) => 0 = Bestandsverhalten der Kette (welt-stabile Wurzel, V442.33). Cache als
+        // uint2 (x = Gruppe, y = Hint+1) — die Map bleibt vorzeichenfrei.
+        private bool GwEdgeGroup(Entity edgeEntity, in Edge edgeData, out uint group, out int dirHint)
         {
-            if (m_GwEdgeGroupCache.TryGetValue(edgeEntity, out group))
+            if (m_GwEdgeGroupCache.TryGetValue(edgeEntity, out uint2 cached))
+            {
+                group = cached.x;
+                dirHint = (int)cached.y - 1;
                 return group != 0u;
+            }
             group = 0u;
-            if (TryGetSyncGroupThroughChain(edgeData.m_Start, edgeEntity, out uint gA)
-                && TryGetSyncGroupThroughChain(edgeData.m_End, edgeEntity, out uint gB)
+            dirHint = 0;
+            if (TryGetSyncGroupThroughChain(edgeData.m_Start, edgeEntity, out uint gA, out ushort offA)
+                && TryGetSyncGroupThroughChain(edgeData.m_End, edgeEntity, out uint gB, out ushort offB)
                 && gA == gB)
+            {
                 group = gA;
-            m_GwEdgeGroupCache.TryAdd(edgeEntity, group);
+                dirHint = offB > offA ? 1 : (offB < offA ? -1 : 0);
+            }
+            m_GwEdgeGroupCache.TryAdd(edgeEntity, new uint2(group, (uint)(dirHint + 1)));
             return group != 0u;
         }
 
@@ -1554,16 +1578,19 @@ public partial class FlowRiversSystem
             return len;
         }
 
-        private void AddGwMidline(in Game.Net.Segment seg)
+        private void AddGwMidline(in Game.Net.Segment seg, int dirHint, uint groupId = 0) // V443.55: groupId
         {
             Bezier4x3 mid = new Bezier4x3(
                 (seg.m_Left.a + seg.m_Right.a) * 0.5f, (seg.m_Left.b + seg.m_Right.b) * 0.5f,
                 (seg.m_Left.c + seg.m_Right.c) * 0.5f, (seg.m_Left.d + seg.m_Right.d) * 0.5f);
             float hw = (math.distance(seg.m_Left.a, seg.m_Right.a) + math.distance(seg.m_Left.d, seg.m_Right.d)) * 0.25f;
-            AddGwSegment(mid, hw);
+            AddGwSegment(mid, hw, dirHint, groupId);
         }
 
-        private void AddGwSegment(in Bezier4x3 curve, float halfWidth)
+        // V443.38: dirHint = gewuenschte Laufrichtung relativ zur Kurve (a->d = +1), s. GwSegment.m_DirHint.
+        // V443.46: isNodeLink = Stern-Segment (Arm→Center), EmitGreenWaveLine tapert die Amplitude.
+        // V443.55: groupId = Sync-Gruppen-ID (fuer Dashboard-Filter).
+        private void AddGwSegment(in Bezier4x3 curve, float halfWidth, int dirHint, uint groupId = 0, bool isNodeLink = false)
         {
             if (!math.all(math.isfinite(curve.a)) || !math.all(math.isfinite(curve.b))
                 || !math.all(math.isfinite(curve.c)) || !math.all(math.isfinite(curve.d)))
@@ -1578,11 +1605,17 @@ public partial class FlowRiversSystem
                 m_HalfWidth = math.max(0.5f, halfWidth),
                 m_Anchor = 0f,
                 m_Dir = 1f,
+                m_DirHint = math.clamp(dirHint, -1, 1), // V443.38
+                m_IsNodeLink = isNodeLink, // V443.46
+                m_GroupId = groupId, // V443.55: Dashboard-Filter
             });
         }
 
-        // Kreuzungs-Uebergaenge: Korridor-Arme des Nodes paaren, je Paar zwei Hermite-Haelften durch die
-        // Node-Mitte. Kapazitaet 10 Arme (FixedList128Bytes<float3> = 10 x 12 B); mehr Arme = kein Korridor-Fall.
+        // Kreuzungs-Uebergaenge: Korridor-Arme des Nodes paaren, je ARM EINE Kurve p_i -> Node-Mitte
+        // (Stern-Emission, V442.34 — vorher je Paar zwei Hermite-Haelften, Herleitung im Block vor der
+        // Emissions-Schleife; V443.47 (N6) Kopfkommentar nachgezogen). Sonderfall n == 2 mit kurzem Halbstueck:
+        // eine direkte Hermite Arm -> Arm. Kapazitaet 10 Arme (FixedList128Bytes<float3> = 10 x 12 B);
+        // mehr Arme = kein Korridor-Fall.
         private void EmitGreenWaveNodeLinks(Entity node)
         {
             if (!m_ConnectedEdgeLookup.TryGetBuffer(node, out DynamicBuffer<Game.Net.ConnectedEdge> ce))
@@ -1593,6 +1626,7 @@ public partial class FlowRiversSystem
             FixedList128Bytes<float3> tans = default;  // Tangente IN den Node hinein (normiert)
             FixedList64Bytes<float> hws = default;     // Strassen-Halbbreite am Node
             FixedList64Bytes<uint> groups = default;   // Sync-Gruppe des Arms
+            FixedList64Bytes<int> hints = default;     // V443.38: Richtungs-Hint des Arm-Segments p_i -> Mitte (s.u.)
             for (int i = 0; i < ce.Length && pts.Length < 10; i++)
             {
                 Entity other = ce[i].m_Edge;
@@ -1600,7 +1634,7 @@ public partial class FlowRiversSystem
                     continue;
                 if (oe.m_Start != node && oe.m_End != node)
                     continue;
-                if (!GwEdgeGroup(other, oe, out uint g1))
+                if (!GwEdgeGroup(other, oe, out uint g1, out int edgeHint))
                     continue; // kein Korridor-Arm (V442.33: dieselbe gecachte Formel-Quelle wie TryEmitGreenWaveEdge)
                 if (IsGwTunnel(other))
                     continue;
@@ -1624,7 +1658,15 @@ public partial class FlowRiversSystem
                 // Tangente vom Segment-Inneren zum Node; V442.33: Fallback bei zusammenfallenden Kontroll-
                 // punkten = Richtung zur Node-Mitte (statt Welt-Z, das die Kurve verdrehen wuerde).
                 float3 tIn = math.normalizesafe(p - pInner, math.normalizesafe(nodeData.m_Position - p, new float3(0f, 0f, 1f)));
-                pts.Add(p); tans.Add(tIn); hws.Add(hw); groups.Add(g1);
+                // V443.38: Hint des Arm-Segments p_i -> Mitte aus dem EDGE-Hint (Start->End der Edge):
+                //   node == Start: Edge laeuft vom Node WEG — Welle laeuft "Node -> fern" bei edgeHint +1,
+                //                  am Segment p_i -> Mitte also GEGEN die Kurvenrichtung  => -edgeHint;
+                //   node == End:   Edge laeuft AUF den Node zu — Welle "fern -> Node" bei edgeHint +1,
+                //                  am Segment p_i -> Mitte IN Kurvenrichtung                 => +edgeHint.
+                // Nachgerechnet an A(0s)-N-B(10s): beide Arme am ampellosen N liefern konsistente Hints
+                // (von A zur Mitte hinein, von der Mitte Richtung B hinaus).
+                int segHint = oe.m_Start == node ? -edgeHint : edgeHint;
+                pts.Add(p); tans.Add(tIn); hws.Add(hw); groups.Add(g1); hints.Add(segHint);
             }
             int n = pts.Length;
             if (n < 2)
@@ -1651,8 +1693,11 @@ public partial class FlowRiversSystem
                     if (l1 < GW_NODE_HALF_MIN || l2 < GW_NODE_HALF_MIN)
                     {
                         float lDirect = math.distance(pts[0], pts[1]);
+                        // V443.38: Kurve p0 -> p1 = Fortsetzung des Arm-0-Segments (p0 -> Mitte); Arm 1 liefert
+                        // am 2-Arm-Node den Gegen-Hint — Fallback, falls Arm 0 keinen traegt.
+                        int directHint = hints[0] != 0 ? hints[0] : -hints[1];
                         AddGwSegment(new Bezier4x3(pts[0], pts[0] + tans[0] * (lDirect / 3f), pts[1] + tans[1] * (lDirect / 3f), pts[1]),
-                            (hws[0] + hws[1]) * 0.5f);
+                            (hws[0] + hws[1]) * 0.5f, directHint, groups[0]); // V443.55: GroupId
                         return;
                     }
                 }
@@ -1679,7 +1724,11 @@ public partial class FlowRiversSystem
                 float3 tm = math.normalizesafe(tans[i] - tans[best], tans[i]); // Mitte-Tangente (hinein_i, hinaus_best = -tans[best])
                 float l1 = math.distance(pi, center);
                 float hw = (hws[i] + hws[best]) * 0.5f;
-                AddGwSegment(new Bezier4x3(pi, pi + tans[i] * (l1 / 3f), center - tm * (l1 / 3f), center), hw);
+                // V443.55: Bei 2-Arm-Nodes (n==2) KEIN Taper (isNodeLink=false) — die Amplitude soll
+                // durchlaufen, nicht auf 0 sinken. Der Taper ist fuer >=3-Arm-Kreuzungen designed
+                // (dort wuerde die Welle auf andere Arme am Center prallen). Bei 2-Arm-Knuepfpunkten
+                // erzeugt der Taper stattdessen ein falsches "Verschwinden" der Welle (Zessons-Befund).
+                AddGwSegment(new Bezier4x3(pi, pi + tans[i] * (l1 / 3f), center - tm * (l1 / 3f), center), hw, hints[i], groups[i], isNodeLink: n > 2); // V443.55: GroupId + n==2 kein Taper
             }
         }
 
@@ -1769,9 +1818,13 @@ public partial class FlowRiversSystem
         // Kreuzung/Sackgasse ohne CTL -> kein Korridor. Konsumenten: Edge-Gold (Iterate)
         // und 2-Arm-Loft-Gold (ProcessNode) — beide verlangen DIESELBE Gruppe an beiden
         // Ketten-Enden (exakt die alte Semantik, nur transitiv).
-        private bool TryGetSyncGroupThroughChain(Entity node, Entity cameFromEdge, out uint group)
+        // V443.38: + offset = Sync-Offset (CustomTrafficLights.m_CycleOffsetSeconds, interne Einheit) der
+        // erreichten Ampel — Quelle des Richtungs-Hints der Wellenlinie (GwEdgeGroup). Nur die RELATION
+        // zweier Offsets zaehlt, die Einheit ist deshalb egal.
+        private bool TryGetSyncGroupThroughChain(Entity node, Entity cameFromEdge, out uint group, out ushort offset)
         {
             group = 0;
+            offset = 0;
             for (int depth = 0; depth < 16; depth++)
             {
                 if (node == Entity.Null)
@@ -1781,6 +1834,7 @@ public partial class FlowRiversSystem
                     if (chainCtl.m_UseSyncedCycle && chainCtl.m_SyncGroupId != 0)
                     {
                         group = chainCtl.m_SyncGroupId;
+                        offset = chainCtl.m_CycleOffsetSeconds; // V443.38
                         return true;
                     }
                     return false; // Ampel ohne aktiven Sync beendet den Korridor ehrlich
@@ -1925,6 +1979,8 @@ public partial class FlowRiversSystem
             // V442.32 (GW-WELLENLINIE): Kreuzungs-Uebergaenge VOR dem Band-Budget (unabhaengig von Lofts).
             if (m_Options.m_ShowGreenWave)
                 EmitGreenWaveNodeLinks(node);
+            if (m_Options.m_GreenWaveOnly)
+                return; // V443.38: Nur-Welle-Modus — keine Kreuzungsbaender (Spiegel des Edge-Pfads in IterateEntity)
             if (m_RawBands.Length >= MAX_INSTANCES)
                 return;
             // Unterirdische Nodes NICHT zeichnen (Projected wuerde an die Oberflaeche projizieren);
@@ -2224,7 +2280,7 @@ public partial class FlowRiversSystem
                         if (gwOe.m_End != node && gwOe.m_Start != node)
                             continue;
                         Entity far = gwOe.m_Start == node ? gwOe.m_End : gwOe.m_Start;
-                        if (!TryGetSyncGroupThroughChain(far, other, out uint g))
+                        if (!TryGetSyncGroupThroughChain(far, other, out uint g, out _)) // V443.38: Offset hier ohne Belang (nur das Band-Flag)
                         {
                             gwOk = false;
                             break;

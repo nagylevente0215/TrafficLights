@@ -19,11 +19,9 @@ public struct ExtraTypeHandle
     [ReadOnly]
     public ComponentLookup<LaneFlow> m_LaneFlow;
 
-    // V443.2 (RC-Audit): READ-ONLY — full-grep proven: every access is TryGetComponent
-    // (CustomStateMachine.cs:1120, :1552); all writes go through the ECB
-    // (AddComponent/SetComponent in CalculateFlow). The old isReadOnly:false was a
-    // write handle without a write and forced an unnecessary exclusive scheduler
-    // dependency on LaneFlowHistory.
+    // V443.50 REVERT (war V443.39 C-3): Zurueck auf ReadOnly + ECB.
+    // Der RW-Lookup war NICHT die Ursache des GW-Versatz (Test 8 widerlegt), aber
+    // der Revert ist konservativ und stellt die 3.2.1-Dependency-Chain wieder her.
     [ReadOnly]
     public ComponentLookup<LaneFlowHistory> m_LaneFlowHistory;
 
@@ -69,7 +67,7 @@ public struct ExtraTypeHandle
         m_ExtraLaneSignal = state.GetComponentLookup<ExtraLaneSignal>(isReadOnly: true);
         m_CustomPhaseData = state.GetBufferTypeHandle<CustomPhaseData>(isReadOnly: false);
         m_LaneFlow = state.GetComponentLookup<LaneFlow>(isReadOnly: true);
-        m_LaneFlowHistory = state.GetComponentLookup<LaneFlowHistory>(isReadOnly: true); // V443.2: reads only (writes via ECB)
+        m_LaneFlowHistory = state.GetComponentLookup<LaneFlowHistory>(isReadOnly: true); // V443.50 REVERT: ReadOnly (war V443.39 C-3 RW)
         m_PersistentTrafficHistory = state.GetComponentLookup<PersistentTrafficHistory>(isReadOnly: false); // V151
         m_MasterLane = state.GetComponentLookup<MasterLane>(isReadOnly: true);
         m_CarLane = state.GetComponentLookup<CarLane>(isReadOnly: true);

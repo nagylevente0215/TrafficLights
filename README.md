@@ -6,31 +6,25 @@ Customize traffic light phases, synchronize green waves, visualize real-time tra
 
 **Compatibility:** Version 1.6.*
 
-## Latest Update: 3.2.1 "Thistle"
+## Latest Update: 3.2.3 "Performance"
 
 ### New Features
 
-- **Keyboard Shortcuts:** 8 configurable hotkeys for quick access to all major features. Freely assignable in mod options
-- **Phase Lock:** Lock individual phases from self-adjusting optimization. Locked phases keep their manually set durations
-- **Traffic Flow Badge:** Average traffic flow indicator in the Overview tab with green/amber/red color scale
-- **Panel Transparency:** Independent TTE panel transparency slider in mod options
+- **Extra Clear Time:** Adjustable extended yellow phase (0-5 extra seconds) for all intersection types including Green Wave
+- **Green Wave Phase Overlay:** Live map on the dashboard showing each member's current phase with color-coded rings
+- **Green Wave Standalone Wave:** Corridor visualization directly from the Flow Rivers panel
 
 ### Improvements
 
-- **Self-Adjusting Phases:** Load-dependent phase budget and chain-traced vehicle counting (up to 200m, 4 segments)
-- **Phase Editor:** Visual redesign with phase number badges, radio tile priority selection, chip statistics, new mode icons, smooth toggle animation, and hover effects throughout
-- **Traffic Control Center:** Complete TTE icon family (Bus, Tram, Metro, Train, Ship, Car, Bicycle, Pedestrian and more), warm color palette, square progress bars
-- **Settings Migration:** Automatic migration to a new file location. Existing values preserved, downgrade to 3.2.0 safe
-- **Localization:** 384 missing translations added across 13 languages, including complete Simplified Chinese
+- **Green Wave Sync (Major Rewrite):** Deterministic sync with +1 slot (67ms) precision. Bucket sync on every load, self-healing saves
+- **Performance:** Flow Rivers 80-175ms stall eliminated, GW sync up to 50x fewer lookups, gizmo 75% fewer rebuilds, Burst traffic flow job, 6 GC sources eliminated
+- **Localization:** 335 translations across 13 languages
 
 ### Bug Fixes
 
-- **Green Wave:** Deadlock after editing phases (swap/delete). Existing corrupted saves are automatically healed on load
-- **Crosswalks:** Pedestrian icons at mid-block crosswalks, tram crossings visible and configurable in phase editor
-- **Phase Editor:** Sequential mode lost on Green Wave actions, self-adjusting ghost state after pattern change, priority tooltips corrected
-- **Traffic Control Center:** Road condition formula fixed (showed 0% incorrectly), status tiles frozen in cities without transit, stale data on pause
-- **Keyboard Shortcuts:** Hotkeys firing in main menu/dialogs/text fields, missing registration crash
-- **Performance:** Two CSS class leak sources eliminated (progress bars and sliders)
+- **Intersections:** Selecting no longer disrupts signals, phase removal no longer releases all traffic
+- **Crosswalks:** Ghost crosswalks identified via vanilla composition, level crossings blocked from custom phase mode
+- **Stability:** Emoji corruption fixed, 4 data race conditions fixed, phantom traffic flow eliminated
 
 ## Features
 
@@ -53,8 +47,9 @@ Customize traffic light phases, synchronize green waves, visualize real-time tra
 ### Green Wave Synchronization
 
 - Group intersections for synchronized green waves
-- Deterministic sync with custom offsets
-- Live dashboard with color-coded indicators
+- Deterministic sync with +1 slot (67ms) precision and custom offsets
+- Live dashboard with color-coded indicators and phase overlay map
+- Standalone wave corridor visualization in Flow Rivers panel
 
 ### Depot Zones
 
@@ -72,6 +67,7 @@ Customize traffic light phases, synchronize green waves, visualize real-time tra
 
 ### Simulation Settings
 
+- **Extra Clear Time:** Extended yellow phase (0-5 extra seconds) for safer intersections
 - Four pathfinding sliders (0-500%): crossings, U-turns, turning, lane changes
 - Affects new routes city-wide
 - Auto-detects Realistic PathFinding and Custom Vehicle Pathfind

@@ -82,12 +82,16 @@ public class TrafficToolEssentialsSettings : ModSetting
 
         public bool m_ChartSmoothedDefault;
 
+        /// <summary>V443.48: Extra Clear Time — effektive Ending-Zusatz-Ticks (0 wenn deaktiviert).</summary>
+        public int m_ExtraClearTicks;
+
         public Values(TrafficToolEssentialsSettings settings)
         {
             m_DefaultSplitPhasing = settings.m_DefaultSplitPhasing;
             m_DefaultAlwaysGreenKerbsideTurn = settings.m_DefaultAlwaysGreenKerbsideTurn;
             m_DefaultExclusivePedestrian = settings.m_DefaultExclusivePedestrian;
             m_ChartSmoothedDefault = settings.m_ChartSmoothedDefault;
+            m_ExtraClearTicks = settings.m_ExtraClearTimeEnabled ? System.Math.Clamp(settings.m_ExtraClearTimeTicks, 0, 5) : 0;
         }
     }
 
@@ -210,10 +214,14 @@ public class TrafficToolEssentialsSettings : ModSetting
             var gameManager = Game.SceneFlow.GameManager.instance;
             if (Mod.m_World != null && gameManager != null && gameManager.gameMode == Game.GameMode.Game)
             {
-                Mod.m_World.GetOrCreateSystemManaged<Systems.FlowRivers.FlowRiversSystem>().Enabled = value;
+                // V443.38: nicht mehr Enabled direkt — das System kombiniert Feature (dieses Property) und
+                // die Standalone-Welle des GW-Dashboards (FlowRiversSystem.RefreshEnabled, eine Formel-Quelle).
+                Mod.m_World.GetOrCreateSystemManaged<Systems.FlowRivers.FlowRiversSystem>().SetFeatureEnabled(value);
             }
             // V427.2 (F2): Offenes Ingame-Panel sofort synchronisieren (Muster m_MainPanelBinding, s.u. m_SuppressCanaryWarning)
             Systems.UI.UISystem.m_FlowRiversStateBinding?.Update();
+            // V443.38 (M-1 GW-Dashboard-Audit): Dashboard-Binding pushen damit flowRiversOn sofort aktuell ist.
+            Systems.UI.UISystem.m_GwDashboardStateBinding?.Update();
         }
     }
 
@@ -365,6 +373,45 @@ public class TrafficToolEssentialsSettings : ModSetting
 
     [SettingsUIHideByCondition(typeof(TrafficToolEssentialsSettings), "IsTrue")]
     public int m_LaneCrossCostScale { get; private set; } // V443.26 (F-7), s. m_UnsafeCrosswalkCostScale
+
+    // V443.48: Extra Clear Time — verlaengert die Gelb-Phase (Ending-State) pro Phasenwechsel.
+    // Im Ending-State gilt SafeStop: Fahrzeuge in der Kreuzung duerfen raus, keine neuen rein.
+    // Checkbox aktiviert/deaktiviert das Feature, Slider bestimmt die Dauer (1-5 TL-Ticks ≈ 1-5.3s).
+    // Default: deaktiviert, Slider 1 (= bei Aktivierung sofort Vanilla-Gelb-Niveau fuer Custom-Phasen).
+    // DynPhase-kompatibel, GW-kompatibel, kein Schema-Bump (Settings-Pipeline).
+    [SettingsUISection(kTabGeneral, kGroupSimulation)]
+    public bool m_ExtraClearTimeEnabledOption
+    {
+        get => m_ExtraClearTimeEnabled;
+        set
+        {
+            m_ExtraClearTimeEnabled = value;
+            Systems.UI.UISystem.m_SimSettingsStateBinding?.Update();
+        }
+    }
+
+    [SettingsUIHideByCondition(typeof(TrafficToolEssentialsSettings), "IsTrue")]
+    public bool m_ExtraClearTimeEnabled { get; private set; }
+
+    [SettingsUISection(kTabGeneral, kGroupSimulation)]
+    // V443.49: Slider 0-5 (nicht 1-5). 0 = Vanilla-Gelb (Basis 2 Ticks), 1-5 = Extra obendrauf.
+    [SettingsUISlider(min = 0f, max = 5f, step = 1f, unit = "integer", updateOnDragEnd = true)]
+    [SettingsUIDisableByCondition(typeof(TrafficToolEssentialsSettings), nameof(IsExtraClearTimeDisabled))]
+    public int m_ExtraClearTimeTicksOption
+    {
+        get => m_ExtraClearTimeTicks;
+        set
+        {
+            m_ExtraClearTimeTicks = System.Math.Clamp(value, 0, 5);
+            Systems.UI.UISystem.m_SimSettingsStateBinding?.Update();
+        }
+    }
+
+    [SettingsUIHideByCondition(typeof(TrafficToolEssentialsSettings), "IsTrue")]
+    public int m_ExtraClearTimeTicks { get; private set; }
+
+    /// <summary>V443.48: Slider disabled wenn Extra Clear Time deaktiviert.</summary>
+    public bool IsExtraClearTimeDisabled() => !m_ExtraClearTimeEnabled;
 
     /// <summary>
     /// V442.53: Live-Anwendung der Pathfinding-Kosten bei Slider-Aenderung.
@@ -691,6 +738,8 @@ public class TrafficToolEssentialsSettings : ModSetting
         m_UnsafeUTurnCostScale = 100;     // V442.53: 100% = Vanilla (Behaviour 50)
         m_TurningCostScale = 100;         // V442.54: 100% = Vanilla (Comfort 1)
         m_LaneCrossCostScale = 100;       // V442.54: 100% = Vanilla (Comfort 2)
+        m_ExtraClearTimeEnabled = false;  // V443.48: Default deaktiviert (Legacy-Verhalten)
+        m_ExtraClearTimeTicks = 0;        // V443.49: 0 = Vanilla-Gelb (Basis 2 Ticks), Slider addiert obendrauf
         m_SuppressCanaryWarningVersion = "";
         m_CompatibilityMode = false; // V426.108 (SET-1): Ensure default is off
         m_PanelTransparency = 0;    // V443.18: Default opak (User kann in Mod-Options justieren)
@@ -725,7 +774,8 @@ public class TrafficToolEssentialsSettings : ModSetting
                $"DepotZones={m_DepotZonesEnabled}, Colorblind={m_FlowRiversColorblind}, " +
                $"CWCost={m_UnsafeCrosswalkCostScale}%, UTCost={m_UnsafeUTurnCostScale}%, " +
                $"TurnCost={m_TurningCostScale}%, LCCost={m_LaneCrossCostScale}%, " +
-               $"PanelTransp={m_PanelTransparency}%"; // V443.18
+               $"PanelTransp={m_PanelTransparency}%, " +
+               $"ExtraClear={m_ExtraClearTimeEnabled}/{m_ExtraClearTimeTicks}t"; // V443.48
     }
 
     /// <summary>

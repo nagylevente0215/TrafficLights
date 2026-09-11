@@ -278,6 +278,27 @@
   GWP_DB_MinDurationTooltip: "Bei 50% ist die Mindestdauer erreicht. Die Phase kann ab hier jederzeit wechseln. Der blinkende Bereich zeigt, dass auf einen günstigen Wechselzeitpunkt gewartet wird.",
   GWP_DB_PhaseXofY: "Phase {0} von {1}",
 
+  // V443.38: GW-Dashboard Karten-Overlay
+  GWP_MAP_Section: 'Kartenansicht',
+  GWP_MAP_PhaseOverlay: 'Phasen aller Kreuzungen',
+  GWP_MAP_Wave: 'Grüne Welle auf der Karte',  // V443.49: Legacy-Key behalten (Abwaertskompatibilitaet)
+  GWP_MAP_WaveVis: 'Grüne Welle auf der Karte visualisieren',
+  GWP_MAP_WaveLive: 'im Blickfeld',
+  GWP_MAP_WaveNone: 'nicht im Blickfeld',
+  GWP_MAP_WaveCalc: 'wird berechnet…',
+  GWP_MAP_WaveFlowOn: 'Verkehrsfluss aktiv',
+  GWP_MAP_TT_PhaseOverlay: 'Zeigt die aktive Phase jeder Kreuzung der Gruppe auf der Karte: grün = Sync-Phase (die Welle ist dort), orange = andere Phase. Ringe markieren Auswahl, Referenz und 0s-Korridor.',
+  GWP_MAP_TT_Wave: 'Zeichnet die Wellenlinie des Verkehrsfluss-Werkzeugs entlang der Gruppe, ohne die Verkehrsbänder. Die Welle läuft von der Referenz (0s) in Richtung steigender Offsets.',
+  GWP_MAP_LegendSelected: 'Ausgewählt',
+  GWP_MAP_LegendRef: 'Referenz',
+  GWP_MAP_LegendSync: '0s-Korridor',
+  GWP_MAP_LegendMember: 'Mitglied',
+  GWP_MAP_LegendGreen: 'Sync-Phase aktiv',
+  GWP_MAP_LegendOther: 'andere Phase',
+  GWP_MAP_WaveNoneHint: 'Kein Korridor dieser Gruppe liegt im aktuellen Kartenausschnitt. Näher an die Kreuzungen zoomen.',
+  GWP_MAP_SyncCorridorHint: 'Alle Kreuzungen schalten gleichzeitig (0s-Korridor). Die Welle hat keine Richtung.',
+  GWP_MAP_DirectionHint: 'Wellenrichtung: von der Referenz (0s) in Richtung steigender Offsets.',
+
   // V147: Traffic Summary
   TrafficSummary: "Verkehrsübersicht",
   VehiclesPerHour: "Ø Durchsatz",
@@ -904,7 +925,8 @@
   // V442.49: Tab-spezifische Info-Banner-Texte
   GWP_InfoBannerIntersection: "Weise diese Kreuzung einer Sync-Gruppe zu und stelle den Offset für das Grüne-Welle-Timing ein.",
   GWP_InfoBannerGroups: "Verwalte Sync-Gruppen. Kreuzungen in derselben Gruppe teilen einen gemeinsamen Basiszyklus.",
-  GWP_InfoBannerDashboard: "Live-Übersicht aller Kreuzungen in der aktiven Sync-Gruppe.",
+  GWP_InfoBannerDashboard: "Live-Übersicht. Wellenrichtung: von der Referenz (0s) in Richtung steigender Offsets.",
+  GWP_InfoBannerDashboardSync: "0s-Korridor — alle Kreuzungen schalten gleichzeitig, keine Wellenrichtung.",
   GWP_Tab2Placeholder: "Gruppen-Verwaltung — kommt in V420.75",
   GWP_Tab3Placeholder: "Live-Dashboard — kommt in V420.75",
   // V426.91 (C-9): Cycle-Diff Warnung im Green-Wave-Panel
@@ -1044,4 +1066,12 @@
   SIM_ConflictDetail: "Slider-Werte skalieren relativ zum kombinierten Ausgangswert.",
   // V442.61: TTE komplett deaktiviert bei Fremd-Mod
   SIM_ConflictDisabled: "TTE-Pathfinding-Kosten wurden automatisch deaktiviert. Die andere Mod übernimmt die Wegfindung — TTE greift hier nicht ein.",
+  // V443.48: Extra Clear Time (Kreuzungsraeumzeit)
+  SIM_Off: "aus",
+  SIM_ExtraClearSeparator: "Kreuzungsräumzeit",
+  SIM_ExtraClearEnabledLabel: "Kreuzungsräumzeit",
+  SIM_ExtraClearTicksLabel: "Zusätzliche Gelbzeit",
+  SIM_ExtraClearTicksDesc: "Zusätzliche Sekunden auf die Vanilla-Gelbphase (~2s). Jeder Punkt = ca. +1 Sekunde.",
+  SIM_ExtraClearInfoBanner: "Verlängert die Gelbphase über den Vanilla-Standard hinaus. Fahrzeuge räumen die Kreuzung, neue fahren nicht ein.",
+  SIM_ExtraClearDisabledHint: "In den Simulationseinstellungen aktivieren",
 };

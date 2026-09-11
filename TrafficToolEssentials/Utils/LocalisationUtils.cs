@@ -164,6 +164,10 @@ public class LocalisationUtils
         dictionary.Add(Mod.m_Settings.GetOptionLabelLocaleID("m_TurningCostScaleOption"), this.GetString("TurningCostLabel")); // V442.54
         dictionary.Add(Mod.m_Settings.GetOptionLabelLocaleID("m_LaneCrossCostScaleOption"), this.GetString("LaneCrossCostLabel")); // V442.54
         dictionary.Add(Mod.m_Settings.GetOptionLabelLocaleID("m_PanelTransparencyOption"), this.GetString("PanelTransparencyLabel")); // V443.18
+        dictionary.Add(Mod.m_Settings.GetOptionLabelLocaleID("m_ExtraClearTimeEnabledOption"), this.GetString("ExtraClearTimeEnabledLabel")); // V443.48
+        dictionary.Add(Mod.m_Settings.GetOptionDescLocaleID("m_ExtraClearTimeEnabledOption"), this.GetString("ExtraClearTimeEnabledDesc")); // V443.48
+        dictionary.Add(Mod.m_Settings.GetOptionLabelLocaleID("m_ExtraClearTimeTicksOption"), this.GetString("ExtraClearTimeTicksLabel")); // V443.48
+        dictionary.Add(Mod.m_Settings.GetOptionDescLocaleID("m_ExtraClearTimeTicksOption"), this.GetString("ExtraClearTimeTicksDesc")); // V443.48
         dictionary.Add(Mod.m_Settings.GetOptionLabelLocaleID("m_ForceNodeUpdate"), this.GetString("ForceAllNodesUpdateLabel"));
         dictionary.Add(Mod.m_Settings.GetOptionLabelLocaleID("m_ReleaseChannel"), this.GetString("ReleaseChannel"));
         dictionary.Add(Mod.m_Settings.GetOptionLabelLocaleID("m_TleVersion"), "Traffic Tool Essentials");

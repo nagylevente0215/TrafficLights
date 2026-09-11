@@ -710,6 +710,7 @@ public partial class FlowRiversSystem
         // wie m_Cache ([ReadOnly], Swap main-thread nach Complete — identisches Regime).
         [ReadOnly] public NativeList<HotspotInstance> m_HotspotCache;
         [ReadOnly] public NativeList<GwSegment> m_GwSegments; // V442.32: GW-Wellenlinie (Front)
+        public uint m_GwFilterGroupId; // V443.55: 0 = alle Gruppen, >0 = nur diese Gruppe rendern
 
         public void Execute()
         {
@@ -786,11 +787,18 @@ public partial class FlowRiversSystem
                 float gwFocusDist = m_HotspotZoomScale * ZOOM_REF_HEIGHT; // ungeclampte Skala (0.30..6.0) => 270..5400 m
                 int gwNeed = 0;
                 for (int g = 0; g < m_GwSegments.Length; g++)
+                {
+                    // V443.55: nur selektierte Gruppe rendern (0 = alle)
+                    if (m_GwFilterGroupId > 0 && m_GwSegments[g].m_GroupId != m_GwFilterGroupId) continue;
                     gwNeed += (GwSegCount(m_GwSegments[g], gwFocusDist, 1f) + 1) * 4;
+                }
                 if (gwNeed > GW_MESH_MAX_VERTS)
                     gwStretch = gwNeed / (float)GW_MESH_MAX_VERTS;
                 for (int g = 0; g < m_GwSegments.Length; g++)
+                {
+                    if (m_GwFilterGroupId > 0 && m_GwSegments[g].m_GroupId != m_GwFilterGroupId) continue;
                     EmitGreenWaveLine(m_GwSegments[g], gwFocusDist, gwStretch);
+                }
             }
             m_BoundsOut[3] = new float3(m_Verts.Length - gwVertsBefore, m_GwSegments.Length, gwStretch);
             // V442.19→V442.23: Hotspot-Scheiben IMMER (auch ohne Boote), NACH den Booten
@@ -1351,9 +1359,18 @@ public partial class FlowRiversSystem
                 float2 dir = math.normalizesafe(CurveDerivative(seg.m_Curve, t).xz, new float2(0f, 1f));
                 float2 right = new float2(dir.y, -dir.x);
                 float phi = kWave * (seg.m_Anchor + seg.m_Dir * s) - omega * tWave;
-                float off = amp * math.sin(phi) * seg.m_Dir; // V442.33 (1): Ketten-Richtung, s. Kopf
+                // V443.46: Amplituden-Taper fuer Stern-Segmente (Node-Link, >=3-Arm-Kreuzungen).
+                // Das Segment laeuft von der Arm-Kante (t=0, volle Amplitude) zum Node-Center (t=1).
+                // smoothstep(1, 0.4, t) = 1.0 bei t<=0.4, sanft auf 0 bei t=1 — die Welle "laeuft ein"
+                // statt mit voller Auslenkung auf andere Arme am Center zu prallen.
+                float taper = seg.m_IsNodeLink ? math.smoothstep(1f, 0.4f, t) : 1f;
+                float off = amp * taper * math.sin(phi) * seg.m_Dir; // V442.33 (1): Ketten-Richtung, s. Kopf
                 float2 q = p.xz + right * off;
-                float h = TerrainUtils.SampleHeight(ref m_TerrainHeightData, new float3(q.x, p.y, q.y));
+                // V443.55: Terrain an der MITTELLINIE (p) statt der Wellen-versetzten Position (q) samplen.
+                // Seitliche Versetzung (off) ist ~1-2m, Terrain aendert sich kaum lateral → Fehler
+                // vernachlaessigbar. Aber: stabile Positionen = bessere Cache-Coherence im HeightData-
+                // Textur-Lookup (kein sin-bedingter Wobble) + spart den float3-Konstruktor pro Vertex.
+                float h = TerrainUtils.SampleHeight(ref m_TerrainHeightData, p);
                 float y = math.max(p.y, h) + RIBBON_LIFT + 0.06f;
                 float crest = 0.5f + 0.5f * math.cos(phi); // 1 am Wellenberg
                 byte aCore = (byte)(math.saturate(GW_LINE_ALPHA * (1f - GW_LINE_PULSE + GW_LINE_PULSE * crest)) * 255f + 0.5f);

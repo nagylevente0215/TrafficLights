@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.Collections.Generic;
 using Unity.Entities;
 using Unity.Collections;
@@ -466,6 +466,9 @@ namespace C2VM.TrafficToolEssentials.Systems.Transit
 
         // Cached data (updated periodically)
         private Dictionary<Entity, TransitLineData> m_LineDataCache = new Dictionary<Entity, TransitLineData>();
+        // V443.39 (B-5): Lauf-Stempel fuer das In-Place-Update (s. TransitLineData.SeenGeneration); monoton,
+        // kein Reset noetig (ein Clear des Caches macht alte Stempel ohnehin gegenstandslos).
+        private uint m_ProcessGeneration = 0;
         private TransitSummary m_Summary = new TransitSummary();
 
         // V418.95: History für aggregierte ÖPNV-Daten (Pattern wie VehicleStatsSystem)
@@ -873,7 +876,9 @@ namespace C2VM.TrafficToolEssentials.Systems.Transit
                 };
 
                 // V418.37: Schedule AND Complete in same frame - no memory leak possible!
-                job.Schedule(entities.Length, 4).Complete();
+                // V443.56 (R1): base.Dependency sichert gegen parallele Vanilla-Writer auf
+                // BufferLookup<Passenger>/RouteVehicle/LayoutElement (Race-Klasse V443.44).
+                job.Schedule(entities.Length, 4, base.Dependency).Complete();
 
                 // V400.17: CRITICAL! ComponentLookup KOMPLETT NEU HOLEN nach Job Write-Back
                 m_HistoryLookup = GetComponentLookup<TransitHistoryComponent>(false);
@@ -881,8 +886,9 @@ namespace C2VM.TrafficToolEssentials.Systems.Transit
                 // V400.19: Memory Barrier für CPU-Cache-Synchronisation
                 Thread.MemoryBarrier();
 
-                // Cache leeren und neu befüllen
-                m_LineDataCache.Clear();
+                // V443.39 (B-5): KEIN m_LineDataCache.Clear() mehr — ProcessJobResults aktualisiert die
+                // Eintraege in-place und entfernt verschwundene Linien per Generation-Stempel. Die
+                // Summary wird weiterhin von null aufsummiert (UpdateSummary je Linie).
                 m_Summary.TotalLines = 0;
                 m_Summary.TotalVehicles = 0;
                 m_Summary.TotalPassengers = 0;
@@ -966,6 +972,15 @@ namespace C2VM.TrafficToolEssentials.Systems.Transit
         /// </summary>
         private void ProcessJobResults(NativeArray<TransitLineRawData> results)
         {
+            // V443.39 (B-5 Perf): IN-PLACE-UPDATE statt "Clear + new TransitLineData je Linie" alle 3 s
+            // (~60 KB GC je Lauf bei vielen Linien). Bestehende Eintraege werden wiederverwendet, nur
+            // neue Linien allokieren ein Objekt; Strings (Name/CustomLineNumber) entstehen nur bei
+            // Aenderung. Linien, die in diesem Lauf fehlen (geloescht oder !IsValid), werden am Ende ueber
+            // den Generation-Stempel entfernt — das ersetzt das fruehere m_LineDataCache.Clear() im Aufrufer.
+            // Die Dictionary-Enumerationsreihenfolge (GetAllLines/GetLinesByType) ist anzeige-irrelevant:
+            // das Frontend sortiert selbst (transit-operations/index.tsx:4063, naturalCompare), und alle
+            // Binding-Hashes sind werte-basiert (UISystem.TransitOperationsBindings.cs:586-617).
+            m_ProcessGeneration++;
             for (int i = 0; i < results.Length; i++)
             {
                 var raw = results[i];
@@ -973,6 +988,13 @@ namespace C2VM.TrafficToolEssentials.Systems.Transit
 
                 var lineEntity = raw.Entity;
                 var transitType = (TransitType)raw.TransitTypeId;
+
+                if (!m_LineDataCache.TryGetValue(lineEntity, out var lineData))
+                {
+                    lineData = new TransitLineData { Entity = lineEntity };
+                    m_LineDataCache[lineEntity] = lineData;
+                }
+                lineData.SeenGeneration = m_ProcessGeneration;
 
                 // Get line name (must be on main thread — uses managed NameSystem)
                 // V443.12: GetRenderedLabelName is the WRONG method for TransportLines —
@@ -982,19 +1004,32 @@ namespace C2VM.TrafficToolEssentials.Systems.Transit
                 // Fix: try CustomName first (user-defined), fall back to line number.
                 // The CustomName check matches GetRenderedLabelName's first path (Decomp
                 // NameSystem.cs:245-248) without hitting the GetId() fallback.
-                string lineName = raw.LineNumber.ToString();
+                // V443.39 (B-5): Custom-Name nur bei Inhaltswechsel zuweisen; LineNumber.ToString() nur,
+                // wenn der Fallback-Name fehlt, die Nummer wechselte oder ein Setter ihn entwertet hat.
+                string customName = null;
                 if (m_NameSystemValid)
                 {
                     try
                     {
-                        if (m_NameSystem.TryGetCustomName(lineEntity, out string customName)
-                            && !string.IsNullOrEmpty(customName))
+                        if (m_NameSystem.TryGetCustomName(lineEntity, out string cn)
+                            && !string.IsNullOrEmpty(cn))
                         {
-                            lineName = customName;
+                            customName = cn;
                         }
                         // else: keep line number (e.g. "42") — better than the prefab tool name
                     }
                     catch { }
+                }
+                if (customName != null)
+                {
+                    if (!string.Equals(lineData.Name, customName, StringComparison.Ordinal))
+                        lineData.Name = customName;
+                    lineData.NameIsLineNumber = false;
+                }
+                else if (!lineData.NameIsLineNumber || lineData.LineNumber != raw.LineNumber || lineData.Name == null)
+                {
+                    lineData.Name = raw.LineNumber.ToString();
+                    lineData.NameIsLineNumber = true;
                 }
 
                 // Get history arrays from ECS component
@@ -1051,33 +1086,58 @@ namespace C2VM.TrafficToolEssentials.Systems.Transit
                         passengerTrend = math.clamp(((float)(raw.TotalPassengers - oldVal) / oldVal) * 100f, -999f, 999f);
                 }
 
-                var lineData = new TransitLineData
+                // V443.39 (B-5): CustomLineNumber — FixedString-Rohwert vergleichen (kein Alloc); GetLabel()
+                // (= ToString) nur bei Aenderung. Ergebnis identisch zu GetCustomLineNumber(lineEntity).
+                if (m_LineCustomLabelLookup.TryGetComponent(lineEntity, out var customLabel))
                 {
-                    Entity = lineEntity,
-                    Name = lineName,
-                    LineNumber = raw.LineNumber,
-                    CustomLineNumber = GetCustomLineNumber(lineEntity),
-                    Type = transitType,
-                    Color = raw.LineColor,
-                    VehicleCount = raw.VehicleCount,
-                    CurrentPassengers = raw.TotalPassengers,
-                    WaitingPassengers = raw.WaitingPassengers,
-                    Capacity = raw.TotalCapacity,
-                    OccupancyPercent = occupancyPercent,
-                    MaxOccupancy24h = raw.CachedMax48h,
-                    StopCount = raw.StopCount,
-                    PassengerHistory = cachedHistoryArray,
-                    PassengerTrend = passengerTrend,
-                    OneHourTrend = raw.OneHourTrend,
-                    MiniHistory = cachedMiniArray,
-                    WaitingMiniHistory = cachedWaitingMiniArray,
-                    AssignedDepotZoneId = raw.AssignedDepotZoneId,
-                    IsDepotZoneEnabled = raw.IsDepotZoneEnabled
-                };
+                    if (!lineData.HasCustomLabelRaw || !customLabel.m_Label.Equals(lineData.CustomLabelRaw))
+                    {
+                        lineData.CustomLabelRaw = customLabel.m_Label;
+                        lineData.HasCustomLabelRaw = true;
+                        lineData.CustomLineNumber = customLabel.GetLabel();
+                    }
+                }
+                else if (lineData.HasCustomLabelRaw || lineData.CustomLineNumber != null)
+                {
+                    lineData.HasCustomLabelRaw = false;
+                    lineData.CustomLabelRaw = default;
+                    lineData.CustomLineNumber = null;
+                }
 
-                m_LineDataCache[lineEntity] = lineData;
+                // V443.39 (B-5): restliche Felder in-place (billige Wert-/Referenz-Zuweisungen; die drei
+                // History-Arrays sind die oben wiederverwendeten Cache-Arrays, wie bisher).
+                lineData.LineNumber = raw.LineNumber;
+                lineData.Type = transitType;
+                lineData.Color = raw.LineColor;
+                lineData.VehicleCount = raw.VehicleCount;
+                lineData.CurrentPassengers = raw.TotalPassengers;
+                lineData.WaitingPassengers = raw.WaitingPassengers;
+                lineData.Capacity = raw.TotalCapacity;
+                lineData.OccupancyPercent = occupancyPercent;
+                lineData.MaxOccupancy24h = raw.CachedMax48h;
+                lineData.StopCount = raw.StopCount;
+                lineData.PassengerHistory = cachedHistoryArray;
+                lineData.PassengerTrend = passengerTrend;
+                lineData.OneHourTrend = raw.OneHourTrend;
+                lineData.MiniHistory = cachedMiniArray;
+                lineData.WaitingMiniHistory = cachedWaitingMiniArray;
+                lineData.AssignedDepotZoneId = raw.AssignedDepotZoneId;
+                lineData.IsDepotZoneEnabled = raw.IsDepotZoneEnabled;
+
                 UpdateSummary(lineData);
             }
+
+            // V443.39 (B-5): verschwundene Linien entfernen (ersetzt das fruehere Clear vor dem Lauf).
+            // m_KeysToRemoveCache wird von CleanupOrphanedData (laeuft danach) ohnehin zuerst geleert.
+            m_KeysToRemoveCache.Clear();
+            foreach (var kv in m_LineDataCache)
+            {
+                if (kv.Value.SeenGeneration != m_ProcessGeneration)
+                    m_KeysToRemoveCache.Add(kv.Key);
+            }
+            foreach (var staleKey in m_KeysToRemoveCache)
+                m_LineDataCache.Remove(staleKey);
+            m_KeysToRemoveCache.Clear();
         }
 
         /// <summary>
@@ -1352,12 +1412,16 @@ namespace C2VM.TrafficToolEssentials.Systems.Transit
             if (m_LineDataCache.TryGetValue(lineEntity, out var lineData))
             {
                 lineData.CustomLineNumber = string.IsNullOrWhiteSpace(customNumber) ? null : customNumber.Trim();
+                lineData.HasCustomLabelRaw = false; // V443.39 (B-5): Rohwert beim naechsten Lauf vom Entity nachziehen
                 RebuildLinesByTypeCache();
             }
         }
 
         /// <summary>
         /// V413.5: Get custom line label, or null if not set (uses cached Lookup for performance)
+        /// V443.39 (B-5): Seit dem In-Place-Update ohne Aufrufer im 3-s-Lauf (ProcessJobResults vergleicht
+        /// den FixedString-Rohwert und ruft GetLabel() nur bei Aenderung). Bleibt als Referenz-Semantik
+        /// dieses Vergleichs und als oeffentlicher Einzel-Abruf erhalten.
         /// </summary>
         public string GetCustomLineNumber(Entity lineEntity)
         {
@@ -1385,6 +1449,10 @@ namespace C2VM.TrafficToolEssentials.Systems.Transit
                 if (m_LineDataCache.TryGetValue(lineEntity, out var lineData))
                 {
                     lineData.Name = newName?.Trim() ?? "";
+                    // V443.39 (B-5): Fallback-Marker entwerten — der naechste Lauf entscheidet neu zwischen
+                    // Custom-Name und LineNumber-Fallback (ein leerer Name faellt so wie bisher nach <=3 s
+                    // auf die Liniennummer zurueck).
+                    lineData.NameIsLineNumber = false;
                     RebuildLinesByTypeCache();
                 }
 
@@ -1434,6 +1502,19 @@ namespace C2VM.TrafficToolEssentials.Systems.Transit
         public int[] WaitingMiniHistory; // V399.11: Waiting passengers mini history
         public int AssignedDepotZoneId; // V400.32: Depot zone assignment (0 = none)
         public bool IsDepotZoneEnabled; // V400.56: Per-line depot zone toggle
+
+        // V443.39 (B-5 Perf): Buchhaltung fuer das In-Place-Update in TransitOperationsSystem.ProcessJobResults
+        // (nur dort und in den Setter-Pfaden SetLineName/SetCustomLineNumber geschrieben, nie ins JSON).
+        // SeenGeneration: Stempel des letzten ProcessJobResults-Laufs, der die Linie gesehen hat — Eintraege
+        //   mit aelterem Stempel sind verschwundene/ungueltige Linien und werden nach dem Lauf entfernt.
+        // NameIsLineNumber: Name ist der LineNumber.ToString()-Fallback (kein Custom-Name) — der String wird
+        //   dann nur bei Nummernwechsel neu allokiert. Setter-Pfade setzen false (naechster Lauf entscheidet neu).
+        // CustomLabelRaw/HasCustomLabelRaw: FixedString-Rohwert hinter CustomLineNumber — Vergleich ohne
+        //   Allokation, GetLabel() (= ToString) nur bei Aenderung.
+        internal uint SeenGeneration;
+        internal bool NameIsLineNumber;
+        internal FixedString64Bytes CustomLabelRaw;
+        internal bool HasCustomLabelRaw;
     }
 
     public class TransitSummary

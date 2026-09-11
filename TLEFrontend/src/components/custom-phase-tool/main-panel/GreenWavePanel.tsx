@@ -112,12 +112,10 @@ interface IntersectionInfo {
   isWaiting?: boolean;  // V421.00: Phase minimum reached, waiting for switch
   isReference?: boolean;
   position?: number;
-  edgeCount?: number;
-  totalLanes?: number;
-  leftLanes?: number;
-  straightLanes?: number;
-  rightLanes?: number;
-  pedestrianLanes?: number;
+  // V443.40 (N-5): pos (V443.38 entfernt), edgeCount, totalLanes, leftLanes, straightLanes,
+  // rightLanes, pedestrianLanes (V443.39 entfernt) — alle aus dem Interface entfernt.
+  // pos: Overlay-Ringe laufen ueber GwDashboardBindings.DrawGroupPhaseOverlay, nicht ueber Screen-Badges.
+  // Lane-Stats: V15-Vorsatz, Backend befuellte sie nie (IntersectionInfo-Felder nie zugewiesen).
 }
 
 interface SyncGroup {
@@ -141,6 +139,24 @@ interface MainPanelData {
   syncSettings: SyncSettings | null;
   syncGroups: SyncGroup[];
 }
+
+// V443.38: Karten-Zustand des Dashboards (Backend UISystem.GwDashboardBindings.cs, event-getrieben gepusht).
+// waveState = FlowRiversSystem.GreenWaveState: 0 aus, 1 rechnet, 2 Korridore im Ausschnitt, 3 keine.
+interface GwDashboardState {
+  dashboardActive: boolean;
+  phaseOverlay: boolean;
+  waveStandalone: boolean;
+  waveState: number;
+  flowRiversOn: boolean;
+}
+
+const defaultGwDashboardState: GwDashboardState = {
+  dashboardActive: false,
+  phaseOverlay: true,
+  waveStandalone: false,
+  waveState: 0,
+  flowRiversOn: false,
+};
 
 interface GreenWavePanelProps {
   onClose: () => void;
@@ -351,6 +367,148 @@ const InfoTile = styled.div`
     margin-right: 0;
   }
 `;
+
+// =============================================================================
+// V443.38: KARTEN-SEKTION im Dashboard — Toggle-Kacheln nach Flow-Rivers-Konvention
+// (flow-rivers/index.tsx ToggleTile/TileIconBox/TileLabel/TileBadge/TileHint: Icon-Box
+// links, Label flex, Checkmark rechts als zweites Aktiv-Signal). Inline hier gebaut, KEIN
+// Import aus dem Flow-Rivers-Panel (Panels halten ihre Styled Components je Datei).
+// =============================================================================
+
+const MapTile = styled.div<{ $active: boolean }>`
+  display: flex;
+  flex-direction: row;
+  align-items: center;
+  padding: 7rem 10rem;
+  margin-bottom: 6rem;
+  cursor: pointer;
+  background: ${p => p.$active ? 'rgba(50, 180, 110, 0.16)' : 'rgba(0, 0, 0, 0.15)'};
+  border: 1rem solid ${p => p.$active ? 'rgba(50, 180, 110, 0.45)' : BORDER};
+  &:hover {
+    background: ${p => p.$active ? 'rgba(50, 180, 110, 0.22)' : 'rgba(255, 255, 255, 0.05)'};
+  }
+`;
+
+const MapTileIconBox = styled.div`
+  width: 28rem;
+  height: 28rem;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: rgba(0, 0, 0, 0.25);
+  margin-right: 10rem;
+  flex-shrink: 0;
+`;
+
+const MapTileLabel = styled.div<{ $active: boolean }>`
+  flex: 1 1 0%;
+  min-width: 0;
+  font-size: 12rem;
+  font-weight: 500;
+  line-height: 1.2;
+  color: ${p => p.$active ? 'rgba(220, 255, 235, 0.95)' : TEXT_PRIMARY};
+`;
+
+// Zustands-Badge (Flow-Rivers TileBadge-Toene): warm = rechnet, live = im Bild, none = Hinweis/grau
+const MapTileBadge = styled.div<{ $tone: 'warm' | 'live' | 'none' }>`
+  font-size: 9rem;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.4rem;
+  padding: 3rem 7rem;
+  margin-left: 8rem;
+  margin-right: 6rem;
+  flex-shrink: 0;
+  white-space: nowrap;
+  color: ${p => p.$tone === 'live' ? 'rgba(120, 230, 170, 1)' : p.$tone === 'warm' ? 'rgba(240, 190, 90, 1)' : TEXT_SECONDARY};
+  background: ${p => p.$tone === 'live' ? 'rgba(50, 180, 110, 0.15)' : p.$tone === 'warm' ? 'rgba(240, 190, 90, 0.12)' : 'rgba(255, 255, 255, 0.06)'};
+  border: 1rem solid ${p => p.$tone === 'live' ? 'rgba(50, 180, 110, 0.4)' : p.$tone === 'warm' ? 'rgba(240, 190, 90, 0.35)' : BORDER};
+`;
+
+const MapHint = styled.div`
+  font-size: 10rem;
+  line-height: 1.35;
+  color: ${TEXT_SECONDARY};
+  padding: 0 4rem;
+  margin-top: 2rem;
+  margin-bottom: 6rem;
+`;
+
+// Legende: EINE Zeile je Element (Container explizit ROW — Cohtml-Default ist column, V442.31-Lehre)
+// V443.46: Legende poliert — dezenter Trenner zwischen Ring- und Lane-Zeile,
+// leicht mehr Padding, feinere Typografie fuer bessere Lesbarkeit im Panel.
+const MapLegendRow = styled.div`
+  display: flex;
+  flex-direction: row;
+  align-items: center;
+  padding: 3rem 0;
+  &:first-child {
+    padding-bottom: 4rem;
+    border-bottom: 1rem solid rgba(255, 255, 255, 0.06);
+    margin-bottom: 2rem;
+  }
+`;
+
+const MapLegendItem = styled.div`
+  display: flex;
+  flex-direction: row;
+  align-items: center;
+  flex: 1 1 0%;
+  min-width: 0;
+  margin-right: 6rem;
+  font-size: 9.5rem;
+  color: ${TEXT_SECONDARY};
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+`;
+
+// Karten-Farben — Formel-Quelle mit dem Backend-Overlay (UISystem.GwDashboardBindings.cs GW_RING_*/GW_LANE_*)
+// und den Index-Badges dieses Panels (dbCardIndex/-Ref/-Sync).
+const MAP_RING_SELECTED = 'rgba(255, 255, 255, 0.95)';
+const MAP_RING_REF = 'rgba(255, 180, 0, 0.95)';
+const MAP_RING_SYNC = 'rgba(80, 160, 255, 0.95)';
+const MAP_RING_MEMBER = WERDER_GREEN_LIGHT;
+// V443.46: MAP_RING_BREAK entfernt — 1-Hop-Erkennung markierte Segment-Schnittstellen faelschlich.
+// Bruchstellen-Indikator braucht einen vollen Chain-Walk (eigener Feature-Bau).
+const MAP_LANE_GREEN = WERDER_GREEN_LIGHT;
+// V443.46: Amber-Gold — Ampel-Metapher (Gruen=Sync, Gold=Andere). Distinct vom Unzugewiesen-Orange
+// (gedimmt, 30% Opacity) durch hoehere Deckkraft und gelblicheren Ton.
+const MAP_LANE_OTHER = 'rgba(225, 186, 51, 0.95)';
+
+// Ring-Swatch (Kontur) fuer Kreuzungs-Marker, Balken-Swatch fuer Lane-Farben
+const MapRingSwatch = ({ c }: { c: string }) => (
+  <svg width="12" height="12" viewBox="0 0 12 12" fill="none" style={{ marginRight: '5rem', flexShrink: 0 }}>
+    <circle cx="6" cy="6" r="4.2" stroke={c} strokeWidth="2" />
+  </svg>
+);
+
+const MapLaneSwatch = ({ c }: { c: string }) => (
+  <svg width="12" height="12" viewBox="0 0 12 12" fill="none" style={{ marginRight: '5rem', flexShrink: 0 }}>
+    <rect x="1" y="4.5" width="10" height="3" fill={c} />
+  </svg>
+);
+
+// Kachel-Icons (18er-Familie, schlanke Strokes — TTE-Designsprache)
+const IconPhasesMap = ({ c }: { c: string }) => (
+  <svg width="18" height="18" viewBox="0 0 24 24" fill="none">
+    <path d="M12 3v7M12 14v7M3 12h7M14 12h7" stroke={c} strokeWidth="2" strokeLinecap="round" />
+    <circle cx="12" cy="12" r="2.2" stroke={c} strokeWidth="1.8" />
+    <circle cx="5" cy="5" r="1.5" fill={c} />
+    <circle cx="19" cy="19" r="1.5" fill={c} />
+  </svg>
+);
+
+const IconWaveMap = ({ c }: { c: string }) => (
+  <svg width="18" height="18" viewBox="0 0 24 24" fill="none">
+    <path d="M2 12 C 5 6, 8 6, 11 12 S 17 18, 22 12" stroke={c} strokeWidth="2" strokeLinecap="round" />
+    <circle cx="2.8" cy="12" r="1.8" fill={c} />
+    <circle cx="11.5" cy="12" r="1.8" fill={c} />
+    <circle cx="21" cy="12" r="1.8" fill={c} />
+  </svg>
+);
+
+const MAP_ICON_DIM = 'rgba(255, 255, 255, 0.55)';
 
 // =============================================================================
 // STYLE-OBJEKT (Cohtml-konform)
@@ -1286,6 +1444,8 @@ const OffsetIcon = ({ size = 14, color = TEXT_DIM }: { size?: number; color?: st
 // =============================================================================
 
 const mainPanel$ = bindValue<string>("C2VM.TLE", "GetMainPanel", "{}");
+// V443.38: Karten-Zustand des Dashboards (Phasen-Overlay / Standalone-Welle / Wellen-Status)
+const gwDashboardState$ = bindValue<string>("C2VM.TLE", "tle.gwDashboardState", "{}");
 
 // =============================================================================
 // COMPONENT
@@ -1320,6 +1480,11 @@ export default function GreenWavePanel({ onClose }: GreenWavePanelProps) {
   useEffect(() => {
     return () => {
       if (toastTimeoutRef.current) clearTimeout(toastTimeoutRef.current);
+      // V443.49: Karten-Visualisierungen bei Panel-Close abschalten (Jens-Feedback:
+      // permanente Welle soll dem Verkehrsfluss vorbehalten sein). Tab-Wechsel INNERHALB
+      // des Panels behaelt die Welle — nur das Panel-Unmount raeumt ab.
+      trigger('C2VM.TLE', 'tle.setGwWaveStandalone', false);
+      trigger('C2VM.TLE', 'tle.setGwPhaseOverlay', false);
     };
   }, []);
 
@@ -1339,6 +1504,21 @@ export default function GreenWavePanel({ onClose }: GreenWavePanelProps) {
 
   const syncSettings = mainPanelData?.syncSettings ?? null;
   const syncGroups = mainPanelData?.syncGroups ?? [];
+
+  // V443.38: Karten-Zustand (Parse nur bei echter Binding-Aenderung — Flow-Rivers-Muster V441.14)
+  const gwDashboardJson = useValue(gwDashboardState$);
+  const mapState: GwDashboardState = useMemo(() => {
+    try {
+      const parsed = JSON.parse(gwDashboardJson || '{}');
+      return {
+        dashboardActive: parsed.dashboardActive ?? defaultGwDashboardState.dashboardActive,
+        phaseOverlay: parsed.phaseOverlay ?? defaultGwDashboardState.phaseOverlay,
+        waveStandalone: parsed.waveStandalone ?? defaultGwDashboardState.waveStandalone,
+        waveState: parsed.waveState ?? defaultGwDashboardState.waveState,
+        flowRiversOn: parsed.flowRiversOn ?? defaultGwDashboardState.flowRiversOn,
+      };
+    } catch { return defaultGwDashboardState; }
+  }, [gwDashboardJson]);
 
   const currentGroup = useMemo(() => {
     if (!syncSettings || syncSettings.syncGroupId <= 0) return null;
@@ -1563,7 +1743,9 @@ export default function GreenWavePanel({ onClose }: GreenWavePanelProps) {
           {hoveredInfo || (
             activeTab === 'intersection' ? t("GWP_InfoBannerIntersection", "Assign this intersection to a sync group and adjust its offset for green wave timing.")
             : activeTab === 'groups' ? t("GWP_InfoBannerGroups", "Manage sync groups. Intersections in the same group share one base cycle.")
-            : t("GWP_InfoBannerDashboard", "Live overview of all intersections in the active sync group.")
+            : activeTab === 'dashboard' && allZeroOffset
+              ? t("GWP_InfoBannerDashboardSync", "0s corridor — all intersections switch simultaneously, no wave direction.")
+              : t("GWP_InfoBannerDashboard", "Live overview. Wave direction: from the reference (0s) towards rising offsets.")
           )}
         </div>
       </div>
@@ -1979,6 +2161,84 @@ export default function GreenWavePanel({ onClose }: GreenWavePanelProps) {
                     </div>
                   </div>
                 </div>
+
+                {/* V443.38: KARTE — Phasen-Overlay aller Gruppen-Kreuzungen + Standalone-Welle
+                    (Backend: UISystem.GwDashboardBindings.cs / FlowRiversSystem.SetGreenWaveStandalone).
+                    Kacheln nach Flow-Rivers-Konvention; Legende erklaert Ring- und Lane-Farben der Karte. */}
+                {(() => {
+                  const phaseLabel = t('GWP_MAP_PhaseOverlay', 'Phases of all intersections');
+                  // V443.49: "visualisieren" ergaenzt (Jens-Feedback); Badge "Im Blickfeld" ENTFERNT
+                  // (AI-typisch, nicht praktisch — Checkbox-Haken + aktiver/inaktiver State reichen).
+                  const waveLabel = t('GWP_MAP_WaveVis', 'Visualize green wave on the map');
+                  // V443.49: Nur noch die WARN-Badges behalten (Berechnung/nicht sichtbar/FlowActive),
+                  // der "in view"-Badge (tone='live') ist entfernt.
+                  const waveBadge: { tone: 'warm' | 'none'; text: string } | null =
+                    mapState.waveStandalone
+                      ? (mapState.waveState === 3
+                          ? { tone: 'none', text: t('GWP_MAP_WaveNone', 'not in view') }
+                          : mapState.waveState < 2
+                            ? { tone: 'warm', text: t('GWP_MAP_WaveCalc', 'calculating…') }
+                            : null)
+                      : mapState.flowRiversOn
+                        ? { tone: 'none', text: t('GWP_MAP_WaveFlowOn', 'Traffic Flow active') }
+                        : null;
+                  // V443.38 (M-6): waveState > 0 statt flowRiversOn — Hint nur wenn tatsaechlich eine Welle sichtbar ist.
+                  const waveVisible = mapState.waveStandalone || mapState.waveState > 0;
+                  return (
+                    <div style={S.section}>
+                      {/* V443.49: "Karte" → "Kartenansicht" (Jens: "Karte" allein wenig intuitiv) */}
+                      <div style={S.sectionTitle}>{t('GWP_MAP_Section', 'Map view')}</div>
+                      {/* V443.46: Beide Toggles ZUERST, Legende DARUNTER permanent (Jens-Feedback Testrunde).
+                          Vorher: Legende eingeklappt hinter Phase-Toggle → Einschalten verschob den Wave-Button nach unten.
+                          Jetzt: Toggles stabil, Legende permanent sobald mindestens ein Overlay aktiv. User erkennt
+                          die Farbbedeutung sofort ohne erst den Toggle anzuklicken. */}
+                      <MapTile
+                        $active={mapState.phaseOverlay}
+                        onClick={() => trigger('C2VM.TLE', 'tle.setGwPhaseOverlay', !mapState.phaseOverlay)}
+                        onMouseEnter={() => handleInfoHover(t('GWP_MAP_TT_PhaseOverlay', 'Shows each group intersection\'s active phase on the map: green = sync phase (the wave is there), orange = other phase. Rings mark selection, reference and 0s corridor.'))}
+                        onMouseLeave={handleInfoLeave}
+                      >
+                        <MapTileIconBox><IconPhasesMap c={mapState.phaseOverlay ? WERDER_GREEN_LIGHT : MAP_ICON_DIM} /></MapTileIconBox>
+                        <MapTileLabel $active={mapState.phaseOverlay}>{phaseLabel}</MapTileLabel>
+                        {mapState.phaseOverlay && <SyncCheckmark />}
+                      </MapTile>
+                      <MapTile
+                        $active={mapState.waveStandalone}
+                        onClick={() => trigger('C2VM.TLE', 'tle.setGwWaveStandalone', !mapState.waveStandalone)}
+                        onMouseEnter={() => handleInfoHover(t('GWP_MAP_TT_Wave', 'Wave line along the group corridor — from the reference (0s) towards rising offsets, without the full traffic ribbons.'))}
+                        onMouseLeave={handleInfoLeave}
+                      >
+                        <MapTileIconBox><IconWaveMap c={mapState.waveStandalone ? WERDER_GREEN_LIGHT : MAP_ICON_DIM} /></MapTileIconBox>
+                        <MapTileLabel $active={mapState.waveStandalone}>{waveLabel}</MapTileLabel>
+                        {waveBadge && <MapTileBadge $tone={waveBadge.tone}>{waveBadge.text}</MapTileBadge>}
+                        {mapState.waveStandalone && <SyncCheckmark />}
+                      </MapTile>
+                      {/* Permanente Legende — sichtbar sobald Phase-Overlay ODER Wave aktiv */}
+                      {(mapState.phaseOverlay || waveVisible) && (
+                        <div style={{ marginTop: '6rem', padding: '0 4rem' }}>
+                          {/* V443.49: Legende symmetrisch — Zeile 1: links/center/rechts, Zeile 2: links/rechts (Jens-Feedback) */}
+                          <MapLegendRow>
+                            <MapLegendItem><MapRingSwatch c={MAP_RING_SELECTED} />{t('GWP_MAP_LegendSelected', 'Selected')}</MapLegendItem>
+                            <MapLegendItem style={{ justifyContent: 'center' }}><MapRingSwatch c={MAP_RING_REF} />{t('GWP_MAP_LegendRef', 'Reference')}</MapLegendItem>
+                            <MapLegendItem style={{ justifyContent: 'flex-end', marginRight: 0 }}>
+                              <MapRingSwatch c={allZeroOffset ? MAP_RING_SYNC : MAP_RING_MEMBER} />
+                              {allZeroOffset ? t('GWP_MAP_LegendSync', '0s corridor') : t('GWP_MAP_LegendMember', 'Member')}
+                            </MapLegendItem>
+                          </MapLegendRow>
+                          <MapLegendRow>
+                            <MapLegendItem><MapLaneSwatch c={MAP_LANE_GREEN} />{t('GWP_MAP_LegendGreen', 'Sync phase active')}</MapLegendItem>
+                            <MapLegendItem style={{ justifyContent: 'flex-end', marginRight: 0 }}><MapLaneSwatch c={MAP_LANE_OTHER} />{t('GWP_MAP_LegendOther', 'other phase')}</MapLegendItem>
+                          </MapLegendRow>
+                          {/* V443.49: Wellenrichtungs-Text ENTFERNT (Jens-Feedback: lebt im Info-Header).
+                              0s-Korridor-Erkennung bleibt ueber allZeroOffset im Info-Header-Text. */}
+                          {mapState.waveStandalone && mapState.waveState === 3 && (
+                            <MapHint>{t('GWP_MAP_WaveNoneHint', 'No corridor of this group lies in the current map view — zoom closer to the intersections.')}</MapHint>
+                          )}
+                        </div>
+                      )}
+                    </div>
+                  );
+                })()}
 
                 {/* Kreuzungs-Cards */}
                 {currentGroup.intersections && currentGroup.intersections.map((intersection) => (

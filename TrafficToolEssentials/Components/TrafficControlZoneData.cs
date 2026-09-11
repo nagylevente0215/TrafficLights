@@ -380,7 +380,7 @@ public struct TrafficControlZoneData : IComponentData, ISerializable
         // V426.108 (DZS-1): Truncate on read to prevent ArgumentException from corrupt/future saves
         string safeZoneName = zoneName ?? "";
         while (safeZoneName.Length > 0 && System.Text.Encoding.UTF8.GetByteCount(safeZoneName) > 61)
-            safeZoneName = safeZoneName.Substring(0, safeZoneName.Length - 1);
+            safeZoneName = Utils.StringUtils.TrimLastCodePoint(safeZoneName); // V443.43: Surrogate-safe
         m_ZoneName = new FixedString64Bytes(safeZoneName);
         reader.Read(out m_PointCount);
         reader.Read(out m_IsActive);

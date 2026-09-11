@@ -107,5 +107,9 @@
     "LaneCrossCostLabel": "Lane changes",
     "LaneCrossCostDesc": "Cost for each lane change along the entire route, not just at intersections. 0% = frequent lane changes, 100% = default, 300%+ = earlier lane commitment, fewer last-second merges. Affects new route calculations.",
     "PanelTransparencyLabel": "Panel transparency",
-    "PanelTransparencyDesc": "Transparency of TTE panels, independent of the game UI transparency setting. 0% = fully visible, 100% = fully transparent."
+    "PanelTransparencyDesc": "Transparency of TTE panels, independent of the game UI transparency setting. 0% = fully visible, 100% = fully transparent.",
+    "ExtraClearTimeEnabledLabel": "Intersection clear time",
+    "ExtraClearTimeEnabledDesc": "Extends the yellow phase at all signals city-wide. Vehicles clear the intersection, new ones stop entering. Green wave stays in sync. Global setting — applies to all save games.",
+    "ExtraClearTimeTicksLabel": "Extra clear time",
+    "ExtraClearTimeTicksDesc": "Extra seconds on top of the vanilla yellow phase (~2s) per signal change. Each point = approx. +1 second. 0 = vanilla, 5 = approx. 7 seconds yellow."
 }

@@ -315,6 +315,46 @@ namespace C2VM.TrafficToolEssentials.Systems.Overlay
             }
         }
 
+        /// <summary>
+        /// V443.38 (GW-Dashboard Phasen-Overlay): Ring (Kreis-KONTUR) um eine Kreuzung — Marker fuer
+        /// Referenz / 0s-Korridor / Mitglied / Auswahl. Hoehe je Stuetzpunkt wie AddBezier: Node-Hoehe,
+        /// auf Terrain angehoben, aber maximal +0.5 m darueber (Bruecken bleiben auf Bruecken-Niveau),
+        /// +0.15 m Lift gegen Z-Fighting. 40 Segmente = glatt bis ~40 m Radius.
+        /// </summary>
+        public void AddRing(float3 center, float radius, float thickness, Color color)
+        {
+            const int segments = 40;
+            int verticesCount = m_LineVertices.Count;
+            float rIn = math.max(0.1f, radius - thickness * 0.5f);
+            float rOut = radius + thickness * 0.5f;
+            for (int i = 0; i < segments; i++)
+            {
+                float ang = (float)i / segments * math.PI * 2f;
+                float cs = math.cos(ang), sn = math.sin(ang);
+                Vector3 pIn = new Vector3(center.x + cs * rIn, center.y, center.z + sn * rIn);
+                Vector3 pOut = new Vector3(center.x + cs * rOut, center.y, center.z + sn * rOut);
+                float tIn = SampleRawTerrainHeight(pIn);
+                float tOut = SampleRawTerrainHeight(pOut);
+                pIn.y = math.min(math.max(pIn.y, tIn), pIn.y + 0.5f) + 0.15f;
+                pOut.y = math.min(math.max(pOut.y, tOut), pOut.y + 0.5f) + 0.15f;
+                m_LineVertices.Add(pIn);
+                m_LineVertices.Add(pOut);
+                m_LineColors.Add(color);
+                m_LineColors.Add(color);
+            }
+            for (int i = 0; i < segments; i++)
+            {
+                int a = verticesCount + i * 2;
+                int b = verticesCount + ((i + 1) % segments) * 2;
+                m_LineIndices.Add(a);
+                m_LineIndices.Add(a + 1);
+                m_LineIndices.Add(b);
+                m_LineIndices.Add(a + 1);
+                m_LineIndices.Add(b + 1);
+                m_LineIndices.Add(b);
+            }
+        }
+
         public void AddBounds(Bounds3 bounds, Color color, float scale = 1f)
         {
             Vector3 centre = (bounds.min + bounds.max) / 2;

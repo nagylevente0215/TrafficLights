@@ -67,7 +67,7 @@
     "FlowRiversInfoviewTitle": "Análisis de flujo de tráfico",
     "FlowRiversInfomodeTitle": "Atenuar el mapa en gris",
     "FlowRiversInfomodeTooltip": "Atenúa la ciudad en gris para que resalten las bandas de flujo de tráfico. Al desactivarlo (casilla o la X de arriba) se restauran los colores normales; las bandas siguen visibles. Para reactivarlo, selecciona de nuevo esta vista de información o alterna el flujo de tráfico en el menú TTE.",
-    "Simulation": "Simulation",
+    "Simulation": "Simulación",
     "PathfindingConflictLabel": "Mod de pathfinding detectado",
     "PathfindingConflictDesc": "Se ha detectado otro mod que modifica los costes de pathfinding. Los controles de simulación de abajo están desactivados para evitar conflictos. TTE no modificará los costes de pathfinding mientras el otro mod esté activo.",
     "UnsafeCrosswalkCostLabel": "Cruce sin semáforo",
@@ -107,5 +107,9 @@
     "PrioritisePublicCarTooltip": "Si está activado, los autobuses en carriles de transporte público reciben una prioridad de señal más alta. Si está desactivado, los autobuses en carriles de transporte público se tratan como vehículos normales.",
     "PrioritiseTrackTooltip": "Activo de forma predeterminada. Los tranvías reciben una prioridad de señal más alta que los vehículos. Al desactivarlo, los tranvías se clasifican como vehículos regulares, lo que puede dar a otros usuarios de la vía más tiempo en verde. Los trenes conservan su prioridad independientemente de este ajuste.",
     "TRANSIT_Intersections": "Intersecciones",
-    "TimerTooltip": "Tiempo transcurrido / duración objetivo de la fase en curso, en segundos. La duración objetivo está limitada por los ajustes de mínimo y máximo."
+    "TimerTooltip": "Tiempo transcurrido / duración objetivo de la fase en curso, en segundos. La duración objetivo está limitada por los ajustes de mínimo y máximo.",
+    "ExtraClearTimeEnabledLabel": "Tiempo de despeje",
+    "ExtraClearTimeEnabledDesc": "Extiende la fase amarilla en todos los semáforos de la ciudad. Los vehículos despejan la intersección, los nuevos no entran. La onda verde se mantiene sincronizada. Ajuste global — aplica a todas las partidas.",
+    "ExtraClearTimeTicksLabel": "Tiempo de despeje adicional",
+    "ExtraClearTimeTicksDesc": "Segundos adicionales sobre la fase amarilla vanilla (~2s) por cambio de semáforo. Cada punto = aprox. +1 segundo. 0 = vanilla, 5 = aprox. 7 segundos."
 }

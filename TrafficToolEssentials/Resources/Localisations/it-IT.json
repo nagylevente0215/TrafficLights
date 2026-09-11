@@ -6,7 +6,7 @@
     "Advanced": "Avanzate",
     "About": "Informazioni",
     "TrafficCenter": "Operazioni di traffico",
-    "Reset": "Reset",
+    "Reset": "Ripristina",
     "LocaleLabel": "Lingua",
     "LocaleDesc": "Lingua dell'interfaccia della mod. «Auto» segue la lingua del gioco.",
     "CompatibilityModeLabel": "Modalità compatibilità",
@@ -67,7 +67,7 @@
     "FlowRiversInfoviewTitle": "Analisi del flusso di traffico",
     "FlowRiversInfomodeTitle": "Attenua la mappa in grigio",
     "FlowRiversInfomodeTooltip": "Attenua la città in grigio per far risaltare le bande del flusso di traffico. Disattivando (casella o X in alto) tornano i colori normali; le bande restano visibili. Per riattivare: seleziona di nuovo questa vista informativa o attiva/disattiva il flusso di traffico nel menu TTE.",
-    "Simulation": "Simulation",
+    "Simulation": "Simulazione",
     "PathfindingConflictLabel": "Mod di pathfinding rilevata",
     "PathfindingConflictDesc": "È stata rilevata un'altra mod che modifica i costi di pathfinding. I cursori di simulazione qui sotto sono disattivati per evitare conflitti. TTE non modificherà i costi di pathfinding finché l'altra mod è attiva.",
     "UnsafeCrosswalkCostLabel": "Attraversamento senza semaforo",
@@ -107,5 +107,9 @@
     "PrioritisePublicCarTooltip": "Se attivo, gli autobus sulle corsie del trasporto pubblico ricevono una priorità del segnale più alta. Se disattivato, gli autobus sulle corsie del trasporto pubblico vengono trattati come veicoli normali.",
     "PrioritiseTrackTooltip": "Attivo per impostazione predefinita. I tram ricevono una priorità del segnale più alta rispetto ai veicoli. Disattivandolo, i tram vengono classificati come veicoli regolari, il che può dare ad altri utenti della strada più tempo di verde. I treni mantengono la loro priorità indipendentemente da questa impostazione.",
     "TRANSIT_Intersections": "Incroci",
-    "TimerTooltip": "Tempo trascorso / durata obiettivo della fase in corso, in secondi. La durata obiettivo è limitata dalle impostazioni minima e massima."
+    "TimerTooltip": "Tempo trascorso / durata obiettivo della fase in corso, in secondi. La durata obiettivo è limitata dalle impostazioni minima e massima.",
+    "ExtraClearTimeEnabledLabel": "Tempo di sgombero incrocio",
+    "ExtraClearTimeEnabledDesc": "Prolunga la fase gialla a tutti i semafori della città. I veicoli sgomberano l'incrocio, quelli nuovi si fermano. L'onda verde resta sincronizzata. Impostazione globale — vale per tutti i salvataggi.",
+    "ExtraClearTimeTicksLabel": "Tempo di sgombero extra",
+    "ExtraClearTimeTicksDesc": "Secondi extra sulla fase gialla vanilla (~2s) per cambio semaforico. Ogni punto = ca. +1 secondo. 0 = vanilla, 5 = ca. 7 secondi."
 }

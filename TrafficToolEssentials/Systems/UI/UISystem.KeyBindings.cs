@@ -289,8 +289,8 @@ public partial class UISystem : UISystemBase
     /// <summary>
     /// V443.31: Hauptfenster in den Funktionsauswahl-State bringen (dort leben alle Sub-Fenster). Aus Main/Empty/
     /// CustomPhase ist das exakt der bestehende Frontend-Pfad CallSetMainPanelState(1) (TrafficPanel-Schliessen,
-    /// JunctionSelection-Zurueck): SetMainPanelState speichert die selektierte Kreuzung (UpdateEntity) und
-    /// deaktiviert das Werkzeug. Bewusst OHNE Umweg ueber Hidden — der wuerde im Frontend alle Sub-Fenster
+    /// JunctionSelection-Zurueck): SetMainPanelState speichert die selektierte Kreuzung (UpdateEntity), gibt
+    /// die Selektion frei (V443.44) und deaktiviert das Werkzeug. Bewusst OHNE Umweg ueber Hidden — der wuerde im Frontend alle Sub-Fenster
     /// schliessen und mit dem nachfolgenden Kommando um die Effekt-Reihenfolge konkurrieren.
     /// </summary>
     private void EnsureFunctionSelectionState()

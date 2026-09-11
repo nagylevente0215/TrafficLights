@@ -40,6 +40,14 @@ public partial class UISystem : UISystemBase
     private ValueBinding<int> m_ClipboardCountBinding;
     // V422.27b: m_SourceEdgeCount entfernt (nie genutzt — Paste nutzt Math.Min pro Phase)
 
+    // V443.39 (A-3 perf): Cached ScreenPoint dictionary and key map — eliminates
+    // per-frame Dictionary allocation + 3x float.ToString string interpolation per position.
+    // WorldPosition.key erzeugt pro Aufruf $"{x:0.0},{y:0.0},{z:0.0}" = 3 ToString + Interpolation.
+    // Bei ~10 Positionen x 60fps = ~1800 Strings/s. Key-Cache: String wird pro Position EINMAL erzeugt.
+    // Dictionary-Cache: kein new Dictionary<> pro Frame. Zusammen: 0.3-0.7 MB/s GC eliminiert.
+    private Dictionary<string, UITypes.ScreenPoint> m_ScreenPointCache = new();
+    private Dictionary<UITypes.WorldPosition, string> m_WorldPositionKeyCache = new();
+
     // V420.17: History data cache to reduce GC pressure
     private float[] m_CachedHistoryData = System.Array.Empty<float>();
     private Entity m_CachedHistoryEntity = Entity.Null;
@@ -78,6 +86,10 @@ public partial class UISystem : UISystemBase
         // V442.77: DynPhase-Log-State — Entity-Referenz nach Load ungültig
         m_DynPhaseLogEntity = Entity.Null;
         m_DynPhaseLogRound = 0;
+
+        // V443.39 (A-3 perf): ScreenPoint-Caches — WorldPositions aendern sich nach Load
+        m_ScreenPointCache.Clear();
+        m_WorldPositionKeyCache.Clear();
 
         Mod.LogDebug("[UIBindings] V421.02: Caches reset for savegame hot reload");
     }
@@ -168,8 +180,9 @@ public partial class UISystem : UISystemBase
         AddBinding(new CallBinding<string, string>("C2VM.TLE", "CallSetDynamicPhaseMode", CallSetDynamicPhaseMode));
         AddBinding(new CallBinding<string, string>("C2VM.TLE", "CallResetDynPhaseLearning", CallResetDynPhaseLearning)); // V442.96
 
-        // Dashboard live updates
-        AddBinding(new TriggerBinding<bool>("C2VM.TLE", "SetDashboardActive", (active) => { m_GreenWaveDashboardActive = active; }));
+        // Dashboard live updates — V443.38: Flag + Overlay-Refresh + State-Push (UISystem.GwDashboardBindings.cs);
+        // bis V443.37 war m_GreenWaveDashboardActive ein reines Write-only-Feld ohne Leser.
+        AddBinding(new TriggerBinding<bool>("C2VM.TLE", "SetDashboardActive", SetGreenWaveDashboardActive));
 
         AddBinding(new CallBinding<string, string>("C2VM.TLE", "CallAddWorldPosition", CallAddWorldPosition));
         AddBinding(new CallBinding<string, string>("C2VM.TLE", "CallRemoveWorldPosition", CallRemoveWorldPosition));
@@ -232,9 +245,17 @@ public partial class UISystem : UISystemBase
 
             string trimmed = label?.Trim() ?? "";
 
-            // V426.53: Guard against FixedString64Bytes overflow (max 61 UTF-8 bytes)
+            // V426.53: Truncate to FixedString64Bytes capacity (max 61 UTF-8 bytes).
+            // V443.37: FixedString64Bytes(string) wirft bei Ueberlauf NICHT (Decomp:
+            // CopyFromTruncated, CheckCopyError ist [Conditional] — nie aktiv); dieses Gate
+            // ist Netz-Sicherheit fuer korrekte Laengen, nicht Exception-Vermeidung.
+            // V443.37: Kuerzen per StringInfo statt Substring — Surrogate-Pairs nicht zerschneiden.
             while (trimmed.Length > 0 && System.Text.Encoding.UTF8.GetByteCount(trimmed) > 61)
-                trimmed = trimmed.Substring(0, trimmed.Length - 1);
+            {
+                var si = new System.Globalization.StringInfo(trimmed);
+                if (si.LengthInTextElements <= 0) break;
+                trimmed = si.SubstringByTextElements(0, si.LengthInTextElements - 1);
+            }
 
             if (string.IsNullOrWhiteSpace(trimmed))
             {
@@ -252,9 +273,13 @@ public partial class UISystem : UISystemBase
                     EntityManager.AddComponentData(target, comp);
             }
 
-            // V426.80: Sofortiger IO-Binding Refresh nach Name-Änderung.
-            // Ohne das wartet das Frontend bis zu 5s (300-Frame-Zyklus) auf die neue JSON.
-            // Bei pausiertem Spiel kommt das Update OHNE diesen Fix NIE (frameIndex-Gate).
+            // V426.80 / V443.37: Hash-Cache invalidieren + IO-Binding Refresh nach Name-Aenderung.
+            // Ohne die Hash-Invalidierung wird der gecachte JSON zurueckgegeben (Label ist NICHT
+            // im Hash enthalten, nur VPH-Daten + TickCount) — der Name erschien erst nach ~10s.
+            // V443.39 (B-2): Dieser Update()-Aufruf laeuft im Trigger-Kontext => der Getter baut hier
+            // nicht mehr selbst, sondern stellt den Force-Refresh, den UISystem.OnUpdate im naechsten
+            // Frame ausfuehrt (Hash ist dann int.MinValue => garantierter Rebuild + Push).
+            m_LastIntersectionOverviewHash = int.MinValue;
             m_IntersectionOverviewBinding?.Update();
         }
         catch (System.Exception ex)
@@ -286,14 +311,29 @@ public partial class UISystem : UISystemBase
                 // V442.93: ONE buffer lookup instead of two back-to-back identical
                 // TryGetBuffer calls (same entity, same buffer — the second was a
                 // leftover duplicate).
+                // V443.55: GW-Kreuzungen zeigen die reale Festzeit-Formel (Min+1+Uebergang je Phase),
+                // Nicht-GW-Kreuzungen behalten (Min+Max)/2 als Schaetzung (dort greift Max).
+                // FORMEL-QUELLE: SyncGroupSystem.GwPhaseTicks (Min+1 + m_GwTransitionTicks).
+                // Die Formel hier ist ein SPIEGEL — bei Aenderung an GwPhaseTicks/m_GwTransitionTicks
+                // MUSS diese Stelle mitgezogen werden (Doktrin §6, geteilte Formel-Quellen).
+                // m_GwTransitionTicks = 2 + ECT + 2 (Ending-Basis + ExtraClearTicks + Changing + Beginning).
+                bool isGreenWave = ctl.m_UseSyncedCycle && ctl.m_SyncGroupId > 0;
                 uint totalCycleDuration = 0;
                 int phaseCount = 0;
+                // V443.55: ECT-Wert aus Settings lesen (identisch zu SGS.UpdateSync + ExtraData)
+                var settings = Mod.m_Settings;
+                int uiEct = (settings != null && settings.m_ExtraClearTimeEnabled)
+                    ? System.Math.Clamp(settings.m_ExtraClearTimeTicks, 0, 5) : 0;
+                uint uiGwTransition = (uint)(2 + uiEct + 2); // Spiegel: SGS.m_GwTransitionTicks
                 if (EntityManager.TryGetBuffer(m_SelectedEntity, true, out DynamicBuffer<CustomPhaseData> phaseBuffer))
                 {
                     phaseCount = phaseBuffer.Length;
                     for (int i = 0; i < phaseBuffer.Length; i++)
                     {
-                        totalCycleDuration += (uint)((phaseBuffer[i].m_MinimumDuration + phaseBuffer[i].m_MaximumDuration) / 2);
+                        if (isGreenWave)
+                            totalCycleDuration += (uint)phaseBuffer[i].m_MinimumDuration + 1 + uiGwTransition;
+                        else
+                            totalCycleDuration += (uint)((phaseBuffer[i].m_MinimumDuration + phaseBuffer[i].m_MaximumDuration) / 2);
                     }
                 }
                 
@@ -361,17 +401,30 @@ public partial class UISystem : UISystemBase
                     try
                     {
                         groups = m_SyncGroupSystem.GetAllGroups(Allocator.Temp);
+                        // V443.40 (N-1 Perf): Alle Gruppen-Mitgliederzahlen in EINEM Scan statt G separaten
+                        // CountIntersectionsInGroup-Aufrufen (je ToEntityArray + Loop). Bei G=10 Gruppen
+                        // und 200 Entities: 9 redundante Scans (~29 KB/s GC) eliminiert.
+                        var groupMemberCounts = m_SyncGroupSystem.CountAllGroupMembers();
                         syncGroups = new object[groups.Length];
                         for (int i = 0; i < groups.Length; i++)
                         {
-                        // Get intersection details for this group
-                        var intersections = m_SyncGroupSystem.GetIntersectionsInGroup(groups[i].m_GroupId);
-                        var intersectionData = new object[intersections.Count];
+                        // V443.39 (B-1 Perf): Mitglieder-Details NUR fuer die Gruppe der selektierten Kreuzung.
+                        // Frontend-Beweis [SICHER]: `intersections` wird ausschliesslich ueber `currentGroup`
+                        // (= syncGroups.find(g => g.groupId === syncSettings.syncGroupId)) gelesen —
+                        // GreenWavePanel.tsx:1512/1524/2223/2347; SyncSection.tsx:245 liest nur groupName/
+                        // intersectionCount; die Gruppenliste (GreenWavePanel.tsx:2020-2085) nur groupId/
+                        // groupName/intersectionCount/baseCycleDuration. Fremde Gruppen kosteten bisher je
+                        // einen vollen CTL-Scan (GetIntersectionsInGroup: ToEntityArray + 2x List<uint> je
+                        // Mitglied) PRO SEKUNDE — jetzt leeres Array (Interface-Feld ist optional).
+                        bool isOwnGroup = groups[i].m_GroupId == ctl.m_SyncGroupId;
+                        var intersections = isOwnGroup ? m_SyncGroupSystem.GetIntersectionsInGroup(groups[i].m_GroupId) : null;
+                        int memberCount = intersections != null ? intersections.Count : 0;
+                        var intersectionData = memberCount > 0 ? new object[memberCount] : System.Array.Empty<object>();
                         
                         // V211: Find reference offset for relative calculation
                         // Reference is the first after sorting (lowest offset)
                         ushort referenceOffset = 0;
-                        for (int j = 0; j < intersections.Count; j++)
+                        for (int j = 0; j < memberCount; j++)
                         {
                             if (intersections[j].IsReference)
                             {
@@ -380,41 +433,19 @@ public partial class UISystem : UISystemBase
                             }
                         }
                         
-                        for (int j = 0; j < intersections.Count; j++)
+                        for (int j = 0; j < memberCount; j++)
                         {
-                            // Get edge statistics for this intersection
-                            int edgeCount = 0;
-                            int totalLanes = 0;
-                            int leftLanes = 0;
-                            int straightLanes = 0;
-                            int rightLanes = 0;
-                            int pedestrianLanes = 0;
-                            
-                            // V199.3: Use try-finally to ALWAYS dispose NativeList, even on exception
-                            Unity.Collections.NativeList<NodeUtils.EdgeInfo> edgeInfoList = default;
-                            try
-                            {
-                                edgeInfoList = NodeUtils.GetEdgeInfoList(Allocator.Temp, intersections[j].Entity, this);
-                                edgeCount = edgeInfoList.Length;
-                                for (int e = 0; e < edgeInfoList.Length; e++)
-                                {
-                                    var edge = edgeInfoList[e];
-                                    leftLanes += edge.m_CarLaneLeftCount + edge.m_PublicCarLaneLeftCount;
-                                    straightLanes += edge.m_CarLaneStraightCount + edge.m_PublicCarLaneStraightCount;
-                                    rightLanes += edge.m_CarLaneRightCount + edge.m_PublicCarLaneRightCount;
-                                    pedestrianLanes += edge.m_PedestrianLaneStopLineCount;
-                                }
-                                totalLanes = leftLanes + straightLanes + rightLanes;
-                            }
-                            catch { /* Ignore errors, use defaults */ }
-                            finally
-                            {
-                                // V206: CRITICAL FIX - Use NodeUtils.Dispose to also dispose inner m_SubLaneInfoList
-                                // edgeInfoList.Dispose() only disposes the list, not the nested SubLaneInfoLists!
-                                if (edgeInfoList.IsCreated)
-                                    NodeUtils.Dispose(edgeInfoList);
-                            }
-                            
+                            // V443.39 (B-1 Perf): Lane-Statistik je Mitglied (edgeCount/totalLanes/leftLanes/
+                            // straightLanes/rightLanes/pedestrianLanes, "Extended stats V15") ERSATZLOS ENTFERNT —
+                            // sie lief als volle NodeUtils.GetEdgeInfoList-Topologie-Analyse (managed, inkl.
+                            // NativeList/HashMap-Allokationen) fuer JEDES Mitglied bei JEDEM 1-Hz-Refresh.
+                            // Beweis "kein Konsument" [SICHER, zwei Methoden]: (1) src-Grep — die sechs Namen
+                            // existieren nur als optionale Interface-Felder (GreenWavePanel.tsx IntersectionInfo),
+                            // die Karten-Render-Stelle (GreenWavePanel.tsx:2223-2338) liest sie nicht;
+                            // (2) dist-Bundle-Grep 0 Treffer (Kontrolle: `intersectionCount` 10 Treffer).
+                            // Auch SyncGroupSystem.IntersectionInfo.EdgeCount/..LaneCount wurden nie befuellt.
+                            // Gleiches Muster wie die V443.38-Entfernung von `pos` direkt darunter.
+
                             // V211: Calculate RELATIVE offset (my offset - reference offset)
                             // This matches what the backend actually does:
                             // - Reference: 0s (goes immediately)
@@ -422,7 +453,12 @@ public partial class UISystem : UISystemBase
                             ushort absOffset = intersections[j].CycleOffset;
                             int relativeOffset = absOffset - referenceOffset;
                             if (relativeOffset < 0) relativeOffset = 0; // Shouldn't happen, but safety
-                            
+
+                            // V443.38 (M-8 Audit): pos-Feld + WorldPosition ENTFERNT — kein Frontend-Konsument;
+                            // der vorherige Kommentar beschrieb eine nicht existierende Badge-Registrierung
+                            // (stale Kommentar, aktive Falle). Overlay-Ringe laufen ueber das Backend
+                            // (GwDashboardBindings.DrawGroupPhaseOverlay), nicht ueber Screen-Badges.
+
                             intersectionData[j] = new
                             {
                                 index = intersections[j].Index,
@@ -437,14 +473,8 @@ public partial class UISystem : UISystemBase
                                 isSyncPhaseActive = intersections[j].IsSyncPhaseActive,
                                 isWaiting = intersections[j].IsWaiting,  // V421.00
                                 isReference = intersections[j].IsReference,
-                                position = intersections[j].Position,
-                                // Extended stats (V15)
-                                edgeCount = edgeCount,
-                                totalLanes = totalLanes,
-                                leftLanes = leftLanes,
-                                straightLanes = straightLanes,
-                                rightLanes = rightLanes,
-                                pedestrianLanes = pedestrianLanes
+                                position = intersections[j].Position
+                                // V443.39 (B-1): Extended stats (V15) entfernt — s. Kommentar am Schleifenkopf.
                             };
                         }
                         
@@ -453,7 +483,10 @@ public partial class UISystem : UISystemBase
                             groupId = groups[i].m_GroupId,
                             groupName = groups[i].GetName(),
                             baseCycleDuration = groups[i].m_BaseCycleDuration,
-                            intersectionCount = m_SyncGroupSystem.CountIntersectionsInGroup(groups[i].m_GroupId),
+                            // V443.39 (B-1): eigene Gruppe zaehlt aus der eben geholten Mitgliederliste.
+                            // V443.40 (N-1): fremde Gruppen ueber den Batch-Cache (CountAllGroupMembers,
+                            // EIN Scan fuer ALLE Gruppen statt je einem pro Gruppe).
+                            intersectionCount = isOwnGroup ? memberCount : (groupMemberCounts.TryGetValue(groups[i].m_GroupId, out var gmc) ? gmc : 0),
                             groupTimer = groups[i].m_GroupTimer,
                             intersections = intersectionData,
                             // Time window settings
@@ -525,8 +558,14 @@ public partial class UISystem : UISystemBase
                     var occupiedCarLanes = new System.Collections.Generic.HashSet<Entity>();  // V420.28.4
 
                     // V179: Update TypeHandle for LaneObject access
+                    // V443.42 (NF-1 Audit-Fix): CompleteDependency VOR den TypeHandle-Lookups —
+                    // m_LaneObject/m_Controller/m_CarLane/m_SubLane werden von Sim-Jobs geschrieben
+                    // (Fahrzeug-Navigation, LaneSystem). Ohne Complete koennten die Lookups stale
+                    // oder inkonsistente Daten lesen (Bestand seit V179, gedeckt durch UISystem-
+                    // Ordering NACH SimulationSystemGroup — aber KEIN Beweis, s. B-2 TypeHandle.cs:75-78).
+                    CompleteDependency();
                     m_TypeHandle.Update(this);
-                    
+
                     foreach (var edgeInfo in edgeInfoArray)
                     {
                         totalDirections += edgeInfo.m_CarLaneLeftCount + 
@@ -758,8 +797,9 @@ public partial class UISystem : UISystemBase
                 // selektierten Kreuzung genau EINMAL pro Berechnungsrunde ins Log, sobald
                 // Debug-Logging in den Options aktiv ist. Rundenwechsel-Erkennung über
                 // (Entity, Round); StringBuilder-Alloc nur im Log-Fall (GC-harmlos, selten).
-                // Einheiten: tgt/d in Sekunden, flow = Meter Fahrleistung pro Gruen-Tick,
-                // dem = mittlere gewichtete Warteschlangen-Belegung des Fensters.
+                // Einheiten: tgt/d in Sekunden, flow = dimensionsloser Durchfahrts-Anteil pro
+                // Gruen-Tick (NICHT Meter — V443.45 DynPhase-Audit B-1, s. CSM:428-436),
+                // dem = mittlere gewichtete Warteschlangen-Belegung des Fensters (DOMINANT).
                 // V442.84 (Pre-Flight-Fund): Round FRISCH vom Entity lesen (V421.00-Muster) —
                 // der UI-Cache m_CustomTrafficLights wird nur bei Selektion/Setter-Bindings
                 // aktualisiert, NIE von der Simulation; mit Cache-Round feuerte der Log genau
@@ -1154,19 +1194,30 @@ public partial class UISystem : UISystemBase
 
     protected Dictionary<string, UITypes.ScreenPoint> GetScreenPoint()
     {
-        Dictionary<string, UITypes.ScreenPoint> screenPointDictionary = [];
+        // V443.39 (A-3 perf): Dictionary + String-Key-Cache statt pro-Frame-Allokation.
+        // Vorher: new Dictionary + implicit operator string (3x float.ToString + Interpolation)
+        // pro Position pro Frame = 0.3-0.7 MB/s GC. Jetzt: Dictionary wird wiederverwendet (Clear),
+        // String-Keys werden pro WorldPosition EINMAL erzeugt und gecacht.
+        m_ScreenPointCache.Clear();
         m_Camera = Camera.main;
         m_ScreenHeight = Screen.height;
         // V421.11: Kamerahöhe für Zoom-basierte Panel-Skalierung
         float cameraHeight = m_Camera.transform.position.y;
         foreach (var wp in m_WorldPositionList)
         {
-            if (!screenPointDictionary.ContainsKey(wp))
+            // V443.39: Key-Cache — WorldPosition.key erzeugt pro Aufruf einen neuen String;
+            // Positionen aendern sich nur bei Add/Remove (Selektion), nicht pro Frame.
+            if (!m_WorldPositionKeyCache.TryGetValue(wp, out var key))
             {
-                screenPointDictionary[wp] = new UITypes.ScreenPoint(m_Camera.WorldToScreenPoint(wp), m_ScreenHeight, cameraHeight);
+                key = wp.key;
+                m_WorldPositionKeyCache[wp] = key;
+            }
+            if (!m_ScreenPointCache.ContainsKey(key))
+            {
+                m_ScreenPointCache[key] = new UITypes.ScreenPoint(m_Camera.WorldToScreenPoint(wp), m_ScreenHeight, cameraHeight);
             }
         }
-        return screenPointDictionary;
+        return m_ScreenPointCache;
     }
 
     protected Dictionary<Entity, NativeArray<NodeUtils.EdgeInfo>> GetEdgeInfo()
@@ -1339,7 +1390,7 @@ public partial class UISystem : UISystemBase
         {
             uint groupId = m_CustomTrafficLights.m_SyncGroupId;
             m_SyncGroupSystem.UpdateGroupBaseCycle(groupId); // BaseCycle-Anzeige aktualisieren
-            m_SyncGroupSystem.ForceGroupResync(groupId);     // gruppenweiter BARRIER-Neustart
+            m_SyncGroupSystem.ForceGroupResync(groupId);     // gruppenweiter BARRIER-Neustart (V443.41: setzt intern CycleWarningsDirty)
         }
 
         // V442.79: DynPhase-Messfenster nach Struktur-Edit neu starten (Zessons [2]).
@@ -1876,6 +1927,17 @@ public partial class UISystem : UISystemBase
             }
             customPhaseDataBuffer[index] = newValue;
 
+            // V443.41 (A-4 Perf): Duration-Aenderungen speisen die GW-Cycle-Mismatch-Warnung ((Min+Max)/2-Summe,
+            // SyncGroupSystem.ComputeCycleWarnings), loesen aber BEWUSST keinen ForceGroupResync aus (Thrash,
+            // s. NotifyPhaseTopologyChanged) — deshalb hier der direkte Dirty-Trigger. ExcludeFromDynPhase
+            // schreibt Min/Max ebenfalls (Restore/Takeover oben); mit aufgenommen, damit JEDER Min/Max-Schreiber
+            // dieses Handlers gedeckt ist, unabhaengig von der GW/DynPhase-Exklusivitaets-Praemisse.
+            // Unconditional (auch ohne Gruppe): ein Recompute je Slider-COMMIT (release, nicht drag) ist billig.
+            if (input.key == "MinimumDuration" || input.key == "MaximumDuration" || input.key == "ExcludeFromDynPhase")
+            {
+                m_SyncGroupSystem.SetCycleWarningsDirty();
+            }
+
             m_MainPanelBinding.Update();
             UpdateEdgeInfo(m_SelectedEntity);
             UpdateEntity(addUpdated: false);
@@ -1922,6 +1984,7 @@ public partial class UISystem : UISystemBase
         foreach (var pos in posArray)
         {
             m_WorldPositionList.Remove(pos);
+            m_WorldPositionKeyCache.Remove(pos); // V443.42 (N-4 Audit): Key-Cache mitbereinigen
         }
         // V422.27: m_CameraPosition = float.MaxValue entfernt (V422.26 updatet ScreenPoints jeden Frame)
         return "";
@@ -2420,6 +2483,11 @@ public partial class UISystem : UISystemBase
             // CRITICAL FIX: Also update the class member to keep it in sync!
             // Without this, UpdateEntity() would overwrite with old data when switching intersections.
             m_CustomTrafficLights = ctl;
+
+            // V443.41 (A-4 Perf): Mitgliedschaft/Sync-Flag geaendert => Cycle-Warnungen neu. NOETIG, weil die
+            // ForceGroupResync-Aufrufe unten den Fall "useSyncedCycle=false bei UNVERAENDERTER Gruppe" nicht
+            // treffen (beide Bedingungen dort sind dann falsch) — die Entity faellt aber aus der Warnung heraus.
+            m_SyncGroupSystem.SetCycleWarningsDirty();
 
             // V427.5 (F2): Flow-Rivers-Green-Wave-Overlay invalidieren — Sync-Aenderungen passieren auf
             // NODE-Entities ohne Updated-Tag, das Edge-Gate des Overlays sieht sie sonst nicht (Pause!).

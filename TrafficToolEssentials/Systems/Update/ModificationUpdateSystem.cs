@@ -20,7 +20,11 @@ public partial class ModificationUpdateSystem : GameSystemBase
         {
             if (EntityManager.HasComponent<Game.Net.TrafficLights>(m_UISystem.m_SelectedEntity))
             {
-                m_UISystem.RedrawGizmo();
+                // V443.44: Gizmo nur in den Gizmo-States (Formel-Quelle UISystem.IsGizmoPanelState, s. SimulationUpdate)
+                if (m_UISystem.IsGizmoPanelState)
+                {
+                    m_UISystem.RedrawGizmo();
+                }
                 m_UISystem.UpdateEdgeInfo(m_UISystem.m_SelectedEntity);
             }
             else

@@ -51,6 +51,30 @@ using LaneSignalFlags = Game.Net.LaneSignalFlags;
 
 namespace C2VM.TrafficToolEssentials.Systems.TrafficLightSystems.Initialisation;
 
+// V443.47 (N7, Decomp-Analyse — kein Code geaendert): Verhaeltnis zu Vanillas Game.Net.TrafficLightInitializationSystem.
+// Beide Systeme laufen in Modification4B (Decomp Game.Common/SystemOrder.cs:182; Mod.cs SystemSetup:
+// UpdateBefore<Patched, Vanilla>), beide mit Query All=TrafficLights + Any=Updated (Decomp :731-735 vs. OnCreate
+// unten). Dass Vanilla-Init TTEs LaneSignal-Masken NICHT ueberschreibt, sichern ZWEI Schalter in Mod.cs — nicht die
+// Reihenfolge:
+//   NORMALMODUS (Kompat-Option aus, Default): Mod.SetCompatibilityMode(false) setzt Vanilla-Init UND Vanillas
+//     TrafficLightSystem auf Enabled=false (Mod.cs SetCompatibilityMode; initial am Ende von SystemSetup). Vanilla-
+//     Init laeuft NIE. Dieses System initialisiert JEDE TrafficLights+Updated-Node — auch nie angefasste OHNE
+//     CustomTrafficLights: fuer deren Chunks ist customTrafficLightsArray leer, Execute faellt auf ModDefault und
+//     leitet das Pattern aus den Settings ab (m_DefaultSplitPhasing / AlwaysGreenKerbsideTurn / ExclusivePedestrian).
+//     Die CTL-Komponente wird dabei NICHT angelegt (Rueckschreiben nur in vorhandene Arrays) — die Node bleibt
+//     "unberuehrt", das Default-Pattern wird bei jedem Re-Init neu aus den Settings gelesen (Settings-Aenderung +
+//     m_ForceNodeUpdate greift sofort). Nur EIN Schreiber => kein Race.
+//   KOMPAT-MODUS (Kompat-Option an): Vanilla-Init ist Enabled, seine private m_TrafficLightsQuery traegt aber per
+//     Reflection None=CustomTrafficLights (Mod.cs SystemSetup, EntityQueryUtils.UpdateEntityQuery); dieses System
+//     filtert umgekehrt All+=CustomTrafficLights (SetCompatibilityMode unten). Disjunkte Mengen => kein Schreiber-
+//     Konflikt; UpdateBefore ist nur Zusatzsicherung. Nie angefasste Nodes bekommen Vanilla-Init (Vanilla-Pattern) —
+//     DefaultSplitPhasing greift dort BEWUSST nicht (Options-Text CompatibilityModeDesc: "City-wide default settings
+//     are not applied in compatibility mode"). Schlaegt der Reflection-Zugriff fehl (Feld umbenannt), wirft
+//     EntityQueryUtils beim Mod-Load (NullReference auf fieldInfo) — laut, kein stilles Race.
+// Vanilla-Init selbst (Decomp Execute :137-179) ueberschreibt m_GroupMask/m_Default jeder von FillLaneBuffers (:285-365,
+// Signal-Lanes ohne SecondaryLane, Slaves ueber die Master-Range) erfassten Lane (:587-607) — liefe es auf einer
+// TTE-Node, waeren TTEs Masken weg und die ExtraLaneSignal-Semantik (Yield/IgnorePriority) verwaist. Deshalb duerfen
+// die beiden Schalter (Enabled + None=CTL) nie ohne Ersatz entfernt werden.
 [CompilerGenerated]
 public partial class PatchedTrafficLightInitializationSystem : Game.GameSystemBase
 {
@@ -221,7 +245,10 @@ public partial class PatchedTrafficLightInitializationSystem : Game.GameSystemBa
                     trafficLights.m_Flags &= ~(TrafficLightFlags.MoveableBridge | TrafficLightFlags.IsSubNode);
                 }
 
-                CustomTrafficLights customTrafficLights = i < customTrafficLightsArray.Length ? customTrafficLights = customTrafficLightsArray[i] : new CustomTrafficLights(CustomTrafficLights.Patterns.ModDefault);
+                // V443.47 (N2): redundante Innen-Zuweisung ("? customTrafficLights = customTrafficLightsArray[i]") entfernt —
+                // der Zuweisungsausdruck lieferte denselben Wert, den die aeussere Zuweisung ohnehin uebernimmt. Semantik identisch.
+                // Chunks OHNE CustomTrafficLights liefern ein leeres Array (Laenge 0) => ModDefault-Zweig unten (s. Kopfkommentar N7).
+                CustomTrafficLights customTrafficLights = i < customTrafficLightsArray.Length ? customTrafficLightsArray[i] : new CustomTrafficLights(CustomTrafficLights.Patterns.ModDefault);
                 if (customTrafficLights.GetPatternOnly() == CustomTrafficLights.Patterns.ModDefault)
                 {
                     uint defaultPattern = (uint) CustomTrafficLights.Patterns.Vanilla;
@@ -287,6 +314,11 @@ public partial class PatchedTrafficLightInitializationSystem : Game.GameSystemBa
                             ProcessVehicleLaneGroups(vehicleLanes, groups, flag, out groupCount);
                             ProcessPedestrianLaneGroups(subLanes, pedestrianLanes, groups, flag, ref groupCount);
                         }
+                        // V443.47 (N1): ERSTER von zwei Aufrufen — lane-SCHREIBEND (groups gefuellt): schreibt die
+                        // Vanilla-Gruppenmasken in die LaneSignals und einen VORLAEUFIGEN m_SignalGroupCount (noch
+                        // ohne die Zusatzphasen von AddExclusivePedestrianPhase unten). Nur hier kann der V426.89-
+                        // Beginning-Neustart greifen (Guard groups.Length > 0 in der Methode). Der zweite Aufruf am
+                        // Ende der Schleife zieht den FINALEN groupCount nach — Begruendung dort.
                         InitializeTrafficLights(subLanes, groups, groupCount, flag, flag2, ref trafficLights);
                         groups.Clear();
                     }
@@ -315,6 +347,17 @@ public partial class PatchedTrafficLightInitializationSystem : Game.GameSystemBa
                     customTrafficLightsArray[i] = customTrafficLights;
                 }
 
+                // V443.47 (N1): ZWEITER Aufruf — IMMER, und IMMER mit LEEREM groups (Vanilla-Zweig: Clear oben; alle
+                // anderen Zweige fuellen groups nie). Er schreibt KEINE Lane, sondern uebernimmt den FINALEN groupCount
+                // in m_SignalGroupCount (einziger Setzer im Projekt, Methode unten) und prueft Current/Next dagegen:
+                //   - CustomPhase (groupCount = customPhaseDatas.Length), SplitPhasing und ProtectedCentreTurn schreiben
+                //     ihre Lanes selbst und koennen die PRIVATE Job-Methode nicht rufen => dies ist ihr EINZIGER Setzer.
+                //   - Vanilla-Zweig: AddExclusivePedestrianPhase erhoeht groupCount (ref, ++ bei neuer Ped-Gruppe),
+                //     AddAlwaysGreenKerbsideTurn liest ihn nur => c2 >= c1; der Count des ersten Aufrufs waere sonst stale.
+                // Kein Ueberschreiben des ersten Aufrufs: alle nach ihm moeglichen Current/Next sind <= c1 <= c2 (ohne
+                // Reset aus dem Save-Zustand, mit V426.89-Reset 0/1 bei c1 >= 1) => der Guard loest nicht erneut aus;
+                // bei c1 == 0 lief bereits der erste Aufruf im None-Zweig. Bei leerem groups nimmt der V426.89-Guard
+                // bewusst den None-Zweig (Kommentar in der Methode) — das ist der Grund, warum beide Aufrufe bleiben.
                 InitializeTrafficLights(subLanes, groups, groupCount, flag, flag2, ref trafficLights);
                 nativeArray3[i] = trafficLights;
                 groups.Clear();
@@ -765,19 +808,24 @@ public partial class PatchedTrafficLightInitializationSystem : Game.GameSystemBa
             trafficLights.m_SignalGroupCount = (byte)math.min(16, groupCount);
             if (trafficLights.m_CurrentSignalGroup > trafficLights.m_SignalGroupCount || trafficLights.m_NextSignalGroup > trafficLights.m_SignalGroupCount)
             {
-                if (trafficLights.m_SignalGroupCount > 0 && groups.Length > 0)
+                if (trafficLights.m_SignalGroupCount > 0)
                 {
                     // V426.89 (TRUE-CAUSE): Definierter Neustart bei Phase 1 statt State=None.
                     // None → UpdateLaneSignal default-Zweig (PatchedTrafficLightSystem.cs:1079-1081) →
                     // m_Signal=LaneSignalType.None = "keine Ampel" → Verkehr fließt frei (~1 Sim-Tick).
-                    // Beginning+NextGroup=1 erzeugt in der folgenden groups-Schleife stattdessen sichere
-                    // Signale (Phase-1-Lanes Yield/Go, Rest Stop, PatchedTrafficLightSystem.cs:997-1008),
-                    // und beide State Machines (Legacy :254-262 + Custom) gehen sauber Beginning→Ongoing(1).
-                    // GUARD groups.Length>0: nur der lane-schreibende Vanilla-/Bridge-Pfad (Z.286) erzeugt
-                    // das sichtbare None-Fenster — diese Kreuzungen sind NICHT green-wave-synchronisiert.
-                    // Bei leerem groups (CustomPhase/Split/ProtectedCentreTurn, Lanes anderweitig geschrieben)
-                    // bleibt None erhalten, damit die avoid-respektierende None→Beginning-Erholung den
-                    // Green-Wave-Sync nicht stört.
+                    // Beginning+NextGroup=1 erzeugt sichere Signale im naechsten Sim-Tick
+                    // (Phase-1-Lanes Yield/Go, Rest Stop, PatchedTrafficLightSystem.cs:997-1008),
+                    // und beide State Machines gehen sauber Beginning→Ongoing(1).
+                    //
+                    // V443.56: groups.Length>0 Guard ENTFERNT. Der Guard verhinderte Beginning bei
+                    // CustomPhase/Split/ProtectedCentreTurn (groups leer, Lanes von ProcessLanes
+                    // geschrieben) und setzte stattdessen None — Fussgaenger-Release + Deadlock.
+                    // Grund fuer den alten Guard war die None→Beginning-Erholung fuer den GW-Sync.
+                    // Seit V443.50 nutzt der GW-Sync BARRIER + ForceGroupResync (NotifyPhaseTopology-
+                    // Changed im selben UI-Trigger), nicht mehr None→Beginning. Der Guard ist OBSOLET.
+                    // ProcessLanes schreibt die Signale VOR diesem Aufruf (UpdateLaneSignal Z163);
+                    // im 1-Frame-Fenster sind alle Lanes Stop (CSG > neue Phasen → Bit nicht gesetzt),
+                    // ab dem naechsten Sim-Tick gilt Beginning/Phase 1 → sicher.
                     trafficLights.m_CurrentSignalGroup = 0;
                     trafficLights.m_NextSignalGroup = 1;
                     trafficLights.m_Timer = 0;
@@ -785,8 +833,7 @@ public partial class PatchedTrafficLightInitializationSystem : Game.GameSystemBa
                 }
                 else
                 {
-                    // 0 Signalgruppen ODER kein lane-schreibender Pfad → Vanilla-None beibehalten (sicher;
-                    // bei 0 Phasen ist das die C-7-Domäne, bei CustomPhase kein init-None-Write).
+                    // 0 Signalgruppen: echtes None (nichts zu steuern, C-7-Domaene).
                     trafficLights.m_CurrentSignalGroup = 0;
                     trafficLights.m_NextSignalGroup = 0;
                     trafficLights.m_Timer = 0;
@@ -1014,6 +1061,17 @@ public partial class PatchedTrafficLightInitializationSystem : Game.GameSystemBa
         base.Dependency = dependency;
     }
 
+    // V443.47 (N3, Analyse — kein Code geaendert): RequireForUpdate (OnCreate) haelt die URSPRUENGLICHE Query
+    // (All=TrafficLights, Any=Updated); die hier zugewiesene Kompat-Query (All+=CustomTrafficLights) ersetzt nur
+    // das Feld, nicht die Required-Liste. Folge im Kompat-Modus: OnUpdate laeuft, sobald IRGENDEINE
+    // TrafficLights+Updated-Node existiert, und schedult den Job auf der CTL-gefilterten Query — ist die leer,
+    // ist das ein Schedule ueber 0 Chunks (No-op). Kein Bug, weil (a) die Required-Query eine OBERMENGE der
+    // Kompat-Query ist: hat die Kompat-Query Entities, hat die Required-Query sie auch => OnUpdate wird nie
+    // faelschlich blockiert, kein Funktionsverlust; (b) der leere Schedule nur in Frames mit Updated-Nodes
+    // anfaellt (seltene Struktur-Aenderungen, kein Dauerkostenpunkt); (c) GetEntityQuery per Desc GECACHT ist
+    // (Decomp Unity.Entities SystemState.cs:507-523: CompareQuery-Treffer liefert die bestehende Instanz) =>
+    // kein Query-Leak beim Umschalten, und enable=false liefert exakt die OnCreate-Instanz zurueck.
+    // Gleiches Muster in PatchedTrafficLightSystem.SetCompatibilityMode. Bewusst NICHT umgebaut (heisser Herd).
     public void SetCompatibilityMode(bool enable)
     {
         if (enable)

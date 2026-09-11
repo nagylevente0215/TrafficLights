@@ -52,7 +52,7 @@ namespace C2VM.TrafficToolEssentials.Components
                 // V426.108 (DZS-1): Truncate on read to prevent ArgumentException from corrupt saves
                 string safeLabel = label ?? "";
                 while (safeLabel.Length > 0 && System.Text.Encoding.UTF8.GetByteCount(safeLabel) > 61)
-                    safeLabel = safeLabel.Substring(0, safeLabel.Length - 1);
+                    safeLabel = Utils.StringUtils.TrimLastCodePoint(safeLabel); // V443.43: Surrogate-safe
                 m_Label = new FixedString64Bytes(safeLabel);
             }
             else
