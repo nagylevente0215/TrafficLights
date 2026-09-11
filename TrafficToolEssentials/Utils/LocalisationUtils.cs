@@ -182,6 +182,26 @@ public class LocalisationUtils
         dictionary.Add(Mod.m_Settings.GetOptionLabelLocaleID("m_IntersectionsTabKeyboardBinding"), this.GetString("IntersectionsTabKeyboardBindingLabel"));
         dictionary.Add(Mod.m_Settings.GetOptionLabelLocaleID("m_FlowRiversToggleKeyboardBinding"), this.GetString("FlowRiversToggleKeyboardBindingLabel"));
         dictionary.Add(Mod.m_Settings.GetOptionLabelLocaleID("m_SimSettingsToggleKeyboardBinding"), this.GetString("SimSettingsToggleKeyboardBindingLabel"));
+        // V443.56: Binding-Key + Hint Locale-IDs — der Konflikt-Dialog und In-Game-Hints nutzen einen
+        // ANDEREN Key-Format als die Option-Labels (Decomp ModSetting.cs:358-365).
+        // Ohne diese Registrierung zeigt der Konflikt-Dialog den rohen Binding-Pfad.
+        dictionary.Add(Mod.m_Settings.GetBindingMapLocaleID(), "Traffic Tool Essentials");
+        dictionary.Add(Mod.m_Settings.GetBindingKeyLocaleID(TrafficToolEssentialsSettings.kKeyboardBindingMainPanelToggle), this.GetString("MainPanelToggleKeyboardBindingLabel"));
+        dictionary.Add(Mod.m_Settings.GetBindingKeyLocaleID(TrafficToolEssentialsSettings.kKeyboardBindingIntersectionTool), this.GetString("IntersectionToolKeyboardBindingLabel"));
+        dictionary.Add(Mod.m_Settings.GetBindingKeyLocaleID(TrafficToolEssentialsSettings.kKeyboardBindingOverviewTab), this.GetString("OverviewTabKeyboardBindingLabel"));
+        dictionary.Add(Mod.m_Settings.GetBindingKeyLocaleID(TrafficToolEssentialsSettings.kKeyboardBindingTransitTab), this.GetString("TransitTabKeyboardBindingLabel"));
+        dictionary.Add(Mod.m_Settings.GetBindingKeyLocaleID(TrafficToolEssentialsSettings.kKeyboardBindingIndividualTab), this.GetString("IndividualTabKeyboardBindingLabel"));
+        dictionary.Add(Mod.m_Settings.GetBindingKeyLocaleID(TrafficToolEssentialsSettings.kKeyboardBindingIntersectionsTab), this.GetString("IntersectionsTabKeyboardBindingLabel"));
+        dictionary.Add(Mod.m_Settings.GetBindingKeyLocaleID(TrafficToolEssentialsSettings.kKeyboardBindingFlowRiversToggle), this.GetString("FlowRiversToggleKeyboardBindingLabel"));
+        dictionary.Add(Mod.m_Settings.GetBindingKeyLocaleID(TrafficToolEssentialsSettings.kKeyboardBindingSimSettingsToggle), this.GetString("SimSettingsToggleKeyboardBindingLabel"));
+        dictionary.Add(Mod.m_Settings.GetBindingKeyHintLocaleID(TrafficToolEssentialsSettings.kKeyboardBindingMainPanelToggle), this.GetString("MainPanelToggleKeyboardBindingLabel"));
+        dictionary.Add(Mod.m_Settings.GetBindingKeyHintLocaleID(TrafficToolEssentialsSettings.kKeyboardBindingIntersectionTool), this.GetString("IntersectionToolKeyboardBindingLabel"));
+        dictionary.Add(Mod.m_Settings.GetBindingKeyHintLocaleID(TrafficToolEssentialsSettings.kKeyboardBindingOverviewTab), this.GetString("OverviewTabKeyboardBindingLabel"));
+        dictionary.Add(Mod.m_Settings.GetBindingKeyHintLocaleID(TrafficToolEssentialsSettings.kKeyboardBindingTransitTab), this.GetString("TransitTabKeyboardBindingLabel"));
+        dictionary.Add(Mod.m_Settings.GetBindingKeyHintLocaleID(TrafficToolEssentialsSettings.kKeyboardBindingIndividualTab), this.GetString("IndividualTabKeyboardBindingLabel"));
+        dictionary.Add(Mod.m_Settings.GetBindingKeyHintLocaleID(TrafficToolEssentialsSettings.kKeyboardBindingIntersectionsTab), this.GetString("IntersectionsTabKeyboardBindingLabel"));
+        dictionary.Add(Mod.m_Settings.GetBindingKeyHintLocaleID(TrafficToolEssentialsSettings.kKeyboardBindingFlowRiversToggle), this.GetString("FlowRiversToggleKeyboardBindingLabel"));
+        dictionary.Add(Mod.m_Settings.GetBindingKeyHintLocaleID(TrafficToolEssentialsSettings.kKeyboardBindingSimSettingsToggle), this.GetString("SimSettingsToggleKeyboardBindingLabel"));
         dictionary.Add(Mod.m_Settings.GetOptionLabelLocaleID("m_ResetBindings"), this.GetString("ResetBindingsLabel"));
         dictionary.Add(Mod.m_Settings.GetOptionDescLocaleID("m_LocaleOption"), this.GetString("LocaleDesc"));
         dictionary.Add(Mod.m_Settings.GetOptionDescLocaleID("m_CompatibilityModeOption"), this.GetString("CompatibilityModeDesc"));

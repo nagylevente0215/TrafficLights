@@ -6,7 +6,7 @@ Customize traffic light phases, synchronize green waves, visualize real-time tra
 
 **Compatibility:** Version 1.6.*
 
-## Latest Update: 3.2.3 "Performance"
+## Latest Update: 3.2.4 "Thistle"
 
 ### New Features
 

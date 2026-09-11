@@ -2250,7 +2250,9 @@ public partial class FlowRiversSystem : GameSystemBase
         m_VehicleSampleSystem = World.GetOrCreateSystemManaged<VehicleSampleSystem>(); // V427.7
         m_TerrainSystem = World.GetOrCreateSystemManaged<TerrainSystem>(); // V427.13b
         m_ToolSystem = World.GetOrCreateSystemManaged<Game.Tools.ToolSystem>(); // V442.10 (Zessons [5])
-        m_UISystem = World.GetOrCreateSystemManaged<UI.UISystem>(); // V443.55: GW-Gruppen-Filter
+        // V443.56: m_UISystem NICHT in OnCreate holen — das triggert UISystem.OnCreate VOR
+        // Mod.m_Settings (Z259 in Mod.cs), und SetupKeyBindings scheitert an null-Settings.
+        // Stattdessen lazy: m_UISystem?.m_GwOverlayGroupId (Z3947) ist null-safe.
         // V442.12 (Abrundungs-Review, "erweitertes Problem"): ZWEI-WEGE-KOPPLUNG — klickt der
         // User UNSEREN Infoview im Vanilla-Panel an, waehrend Flow Rivers AUS ist, bekaeme er
         // nur Grau ohne Baender (halbes Feature). Der Handler schaltet das Feature dann ein
@@ -3944,6 +3946,8 @@ public partial class FlowRiversSystem : GameSystemBase
         // (bestehendes 1-Frame-Latenz-Muster: kein Loch, kein Stall). Tier 0/1: volle Rate.
         int pulseEvery = m_GovernorTier >= 4 ? 3 : m_GovernorTier >= 2 ? 2 : 1;
         // V443.55: GW-Welle nur fuer die selektierte Sync-Gruppe rendern (Dashboard-Filter)
+        // V443.56: Lazy-Init (nicht in OnCreate — das triggert UISystem.OnCreate vor Mod.m_Settings)
+        if (m_UISystem == null) m_UISystem = World.GetOrCreateSystemManaged<UI.UISystem>();
         m_GwFilterGroupId = m_UISystem?.m_GwOverlayGroupId ?? 0;
         if ((m_PulseFrameCounter++ % pulseEvery) == 0)
         {
