@@ -13,6 +13,7 @@ import styled from 'styled-components';
 import engine from 'cohtml/cohtml';
 
 import { LocaleContext } from '@/context';
+import { TrafficRulesIcon } from '@/components/traffic-rules/icons'; // V444.0
 import { getString } from '@/localisations';
 import { MainPanelState } from '@/constants';
 
@@ -310,10 +311,11 @@ interface FunctionSelectionProps {
   onOpenTransitOps?: () => void;
   onOpenFlowRivers?: () => void;  // V427.1: Flow Rivers
   onOpenSimSettings?: () => void;  // V442.55: Simulationseinstellungen
+  onOpenTrafficRules?: () => void;  // V444.0: Traffic Rules (Service Time Windows)
   onClose?: () => void;
 }
 
-export default function FunctionSelection({ onOpenTransitOps, onOpenFlowRivers, onOpenSimSettings, onClose }: FunctionSelectionProps) {
+export default function FunctionSelection({ onOpenTransitOps, onOpenFlowRivers, onOpenSimSettings, onOpenTrafficRules, onClose }: FunctionSelectionProps) {
   const locale = useContext(LocaleContext);
 
   // Helper fuer lokalisierte Strings
@@ -384,6 +386,14 @@ export default function FunctionSelection({ onOpenTransitOps, onOpenFlowRivers, 
               <SimSettingsIcon />
             </IconBox>
             <ButtonText>{t('SIM_MenuButton', 'Simulationseinstellungen')}</ButtonText>
+          </FunctionButton>
+
+          {/* V444.0: Traffic Rules (Service Time Windows) */}
+          <FunctionButton onClick={onOpenTrafficRules ?? (() => {})}>
+            <IconBox>
+              <TrafficRulesIcon />
+            </IconBox>
+            <ButtonText>{t('TR_MenuButton', 'Traffic Rules')}</ButtonText>
           </FunctionButton>
 
           {/* Button 3: Traffic Control Zones — Coming Soon */}

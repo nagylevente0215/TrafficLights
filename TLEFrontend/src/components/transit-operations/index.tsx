@@ -7,6 +7,7 @@ import { bindValue, useValue, trigger } from 'cs2/api'; // V426.113: trigger hin
 import { LocaleContext } from '@/context';
 import { getString } from '@/localisations';
 import Scrollable from '@/components/common/scrollable';
+import Info from '@/components/common/icons/info';
 import IntersectionOverview from '@/components/intersection-overview';
 import {
   OPS_AMBER, OPS_AMBER_LIGHT,
@@ -89,6 +90,42 @@ if (typeof document !== 'undefined') {
 const formatNumber = (num: number): string => {
   if (num >= 1000) return num.toString().replace(/\B(?=(\d{3})+(?!\d))/g, '.');
   return num.toString();
+};
+
+// V445.0: Fahrzeug-Bedarf (vehicleStats.*Need aus ServiceDemandSystem): -1 = noch keine Daten (nach Load bis zum
+// ersten Zyklus bzw. ohne persistierten Ring eine Spielstunde), undefined = altes/fehlendes Binding -> Gedankenstrich.
+// V445.1 ZWEI-ZUSTANDS-KONZEPT: Die Bedarfsleiste zeigt nicht "42 nötig", sondern die DIFFERENZ zur Flotte der Kachel:
+//   delta = bedarf - flotte.  delta > 0 = BEDARF ("+12" fehlen; Amber, Rot ab +50 % der Flotte oder ganz ohne Flotte),
+//   delta <= 0 = GEDECKT ("−5" Reserve, "0" exakt gedeckt; Grün). Icon und Farbe wechseln mit dem Zustand.
+//   measured = needMeasured-Bit des Backends: 0 = Fallback-Modell (keine Flotte, kein Einsatz im Fenster) -> "≈"-Präfix.
+//   Die Bedarfszahl ist das HINTERGRUNDRAUSCHEN der Stadt (Median-Peak / EMA-Stau, V445.1) — akute Spitzen verreißen
+//   sie nicht; Reserve-Entscheidungen (wie viel Versicherung gegen Großbrände) bleiben beim Spieler.
+type NeedState = 'none' | 'short' | 'critical' | 'covered';
+interface NeedView { state: NeedState; text: string; color: string; }
+const NEED_COLORS = {
+  short: '#F59E0B',                     // TTE-Amber: fehlende Fahrzeuge
+  critical: '#EF4444',                  // TTE-Rot: mehr als +50 % der Flotte fehlen oder keine Flotte
+  covered: '#22C55E',                   // TTE-Grün: gedeckt / Reserve
+  none: 'rgba(255, 255, 255, 0.35)',    // keine Daten
+};
+const needView = (need: unknown, fleet: unknown, measured: boolean): NeedView => {
+  if (typeof need !== 'number' || need < 0) return { state: 'none', text: '—', color: NEED_COLORS.none };
+  const f = (typeof fleet === 'number' && fleet > 0) ? fleet : 0;
+  const delta = need - f;
+  const approx = measured ? '' : '≈';
+  if (delta > 0) {
+    const critical = f === 0 || delta * 2 > f;
+    return {
+      state: critical ? 'critical' : 'short',
+      text: `${approx}+${formatNumber(delta)}`,
+      color: critical ? NEED_COLORS.critical : NEED_COLORS.short,
+    };
+  }
+  return {
+    state: 'covered',
+    text: delta === 0 ? `${approx}0` : `${approx}−${formatNumber(-delta)}`,
+    color: NEED_COLORS.covered,
+  };
 };
 
 // V397: Trend from backend percentage value
@@ -352,6 +389,37 @@ const Tab = styled.div<{ $active?: boolean; $isLast?: boolean; $length?: number 
     color: ${(p: { $active?: boolean; $isLast?: boolean; $length?: number }) => p.$active ? OPS_AMBER_LIGHT : 'var(--textColor)'};
     background: ${(p: { $active?: boolean; $isLast?: boolean; $length?: number }) => p.$active ? 'rgba(0, 0, 0, 0.2)' : 'rgba(255, 255, 255, 0.04)'};
   }
+`;
+
+// V445.1: InfoBanner (Vorbild traffic-rules/index.tsx V444.0, identische Masse/Farben/Verhalten).
+// Feste Hoehe 52rem + overflow hidden, dynamische Schriftgroesse fuer lange Uebersetzungen.
+// Liegt ZWISCHEN TabBar und Scrollable — scrollt nicht mit.
+const TransitInfoBanner = styled.div`
+  height: 52rem;
+  display: flex;
+  flex-direction: row;
+  align-items: center;
+  padding: 8rem 12rem;
+  border-bottom: 1rem solid rgba(50, 180, 110, 0.2);
+  background: rgba(50, 180, 110, 0.08);
+  flex-shrink: 0;
+  overflow: hidden;
+`;
+
+const transitInfoIconStyle: React.CSSProperties = {
+  width: '20rem',
+  height: '20rem',
+  marginRight: '10rem',
+  flexShrink: 0,
+  opacity: 0.7,
+};
+
+const TransitInfoText = styled.div`
+  line-height: 1.3;
+  color: rgba(255, 255, 255, 0.85);
+  flex: 1 1 0%;
+  min-width: 0;
+  font-size: 11rem;
 `;
 
 // ============================================
@@ -728,6 +796,58 @@ const IvCargoIcon = ({ color = '#ffffff' }: { color?: string }) => (
   </svg>
 );
 
+// V445.1: Icons der Bedarfsleiste (18×18 viewBox, Farbe über Prop, strokeWidth 1.5, round caps — TTE-Icon-Konvention).
+// BEDARF-Zustand: Gauge mit Nadel oben rechts (V444.20-Entwurf B, bisher inline).
+// GEDECKT-Zustand: drei Entwürfe. AKTIV ist Entwurf C (NeedCoveredGaugeCheckIcon): derselbe Gauge-Bogen wie im
+// Bedarf-Zustand, Haken statt Nadel — "dasselbe Messgerät, andere Aussage", der Blick springt beim Zustandswechsel
+// nicht auf eine fremde Form. Entwurf A (Haken im Kreis) und B (Gauge, Nadel unten links) bleiben als Komponenten
+// für den Entscheid; Wechsel = eine Zeile in der Bedarfsleiste (siehe `view.state === 'covered' ? ... : ...`).
+const NeedGaugeIcon = ({ color }: { color: string }) => (
+  <svg width="14" height="14" viewBox="0 0 18 18" fill="none" stroke={color} strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" style={{ flexShrink: 0 }}>
+    <path d="M2 14.5 A7 7 0 0 1 16 14.5" />
+    <line x1="1.5" y1="14.5" x2="16.5" y2="14.5" strokeWidth="1.2" />
+    <line x1="9" y1="14.5" x2="12.5" y2="6" />
+    <circle cx="9" cy="14.5" r="1.3" fill={color} stroke="none" />
+  </svg>
+);
+// Entwurf A: Haken im Kreis ("erledigt / gedeckt")
+const NeedCoveredCheckIcon = ({ color }: { color: string }) => (
+  <svg width="14" height="14" viewBox="0 0 18 18" fill="none" stroke={color} strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" style={{ flexShrink: 0 }}>
+    <circle cx="9" cy="9" r="7" />
+    <path d="M5.5 9.2 L8 11.7 L12.8 6.6" />
+  </svg>
+);
+// Entwurf B: Gauge mit Nadel unten links (invertierter Bedarf — Zeiger im Ruhebereich)
+const NeedCoveredGaugeLowIcon = ({ color }: { color: string }) => (
+  <svg width="14" height="14" viewBox="0 0 18 18" fill="none" stroke={color} strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" style={{ flexShrink: 0 }}>
+    <path d="M2 14.5 A7 7 0 0 1 16 14.5" />
+    <line x1="1.5" y1="14.5" x2="16.5" y2="14.5" strokeWidth="1.2" />
+    <line x1="9" y1="14.5" x2="4.6" y2="11.2" />
+    <circle cx="9" cy="14.5" r="1.3" fill={color} stroke="none" />
+  </svg>
+);
+// Entwurf C (aktiv): Gauge-Bogen + Haken statt Nadel (Haken liegt vollständig innerhalb des Bogens, r = 7 um (9, 14.5))
+const NeedCoveredGaugeCheckIcon = ({ color }: { color: string }) => (
+  <svg width="14" height="14" viewBox="0 0 18 18" fill="none" stroke={color} strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" style={{ flexShrink: 0 }}>
+    <path d="M2 14.5 A7 7 0 0 1 16 14.5" />
+    <line x1="1.5" y1="14.5" x2="16.5" y2="14.5" strokeWidth="1.2" />
+    <path d="M6.2 10.6 L8.4 12.8 L11.8 8.4" />
+  </svg>
+);
+
+// V445.2: Timer-Icon fuer den None-State (Entwurf C — Kreis mit Zeigern + Ticks, "Messung laeuft").
+// Ersetzt den bisherigen Strich "—" waehrend das System Daten sammelt. Zessons-Entscheid.
+const NeedTimerIcon = ({ color }: { color: string }) => (
+  <svg width="14" height="14" viewBox="0 0 18 18" fill="none" stroke={color} strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" style={{ flexShrink: 0 }}>
+    <circle cx="9" cy="9" r="7" />
+    <line x1="9" y1="9" x2="6.5" y2="5.5" />
+    <line x1="9" y1="9" x2="13" y2="6" />
+    <circle cx="9" cy="9" r="1" fill={color} stroke="none" />
+    <line x1="9" y1="2.5" x2="9" y2="3.8" strokeWidth="1.2" />
+    <line x1="9" y1="14.2" x2="9" y2="15.5" strokeWidth="1.2" />
+  </svg>
+);
+
 // V443.18: Service-Farben auf TTE-Palette umgestellt (alle wärmer)
 const SERVICE_COLORS = {
   ambulance: SVC_AMBULANCE,     // Rettungs-Rot (weicher)
@@ -748,6 +868,7 @@ const ServiceRow = styled.div`
 // V416.10: Service Cards mit festem Abstand (kein space-between!)
 // V419.20: Kacheln vergrößert (112 → 119rem) für bessere Container-Ausfüllung
 // Berechnung: 7 × 119rem + 6 × 8rem = 881rem (Container: 882rem)
+// V445.2: cursor:pointer + active-Feedback (Klick oeffnet Vanilla-Baumenue)
 const ServiceCardCompact = styled.div`
   display: flex;
   flex-direction: column;
@@ -3704,6 +3825,27 @@ export default function TransitOperationsPanel({ onClose, onOpenDepotZones, expa
     }
   }, [sortColumn]);
 
+  // V445.1: Hover-Info fuer das InfoBanner (Flow-Rivers-Pattern: onMouseEnter setzt Text, onMouseLeave zurueck)
+  const [hoveredInfo, setHoveredInfo] = useState<string | null>(null);
+  const handleInfoHover = useCallback((text: string) => setHoveredInfo(text), []);
+  const handleInfoLeave = useCallback(() => setHoveredInfo(null), []);
+
+  // V445.2: Service Tile Click — oeffnet Vanilla-Baumenue fuer den jeweiligen Service-Typ.
+  // Ablauf: (1) Panel schliessen via onClose(), (2) Backend-Trigger fuer Baumenue.
+  // Das Panel-Close feuert den Cleanup-Effect (tle.setTransitPanelVisible=false),
+  // der Backend-Trigger oeffnet danach das Vanilla-Toolbar-Menue.
+  // Debounce: useRef-Timestamp verhindert Doppelklick-Trigger (500ms Cooldown).
+  const lastServiceClickRef = useRef<number>(0);
+  const handleServiceTileClick = useCallback((serviceType: string) => {
+    const now = Date.now();
+    if (now - lastServiceClickRef.current < 500) return; // Debounce
+    lastServiceClickRef.current = now;
+    // 1. Transit-Panel schliessen (React-Unmount -> Cleanup-Effect)
+    onClose();
+    // 2. Backend-Trigger: Vanilla-Baumenue oeffnen (schliesst auch Main/TrafficRules-Panels backend-seitig)
+    trigger('C2VM.TLE', 'tle.openServiceBuildMenu', serviceType);
+  }, [onClose]);
+
   // V399.17: Auto-refresh every 3 seconds (was 10s — backend now throttles at 3s)
   const [tick, setTick] = useState(0);
 
@@ -4056,6 +4198,8 @@ export default function TransitOperationsPanel({ onClose, onOpenDepotZones, expa
   void DistRow; void DistLabel; void DistBarOuter; void DistBarFill; void DistValue; void DistPct; void DistSection;
   void ChartWrap; void OV_HeroIcon; void OV_GaugeIcon; void OV_CargoIcon; void OV_VehicleIcon16; void OV_GaugeHeaderLeft; void OV_GaugeSubtitle; void OV_GaugeIconWrap;
   void VEHICLE_CATEGORIES;
+  // V445.1: Alternative GEDECKT-Icons der Bedarfsleiste (Entwürfe A/B) — bleiben für den Design-Entscheid im Code
+  void NeedCoveredCheckIcon; void NeedCoveredGaugeLowIcon;
 
   // V418.62: Memoize sorted lines to avoid sort on every render
   const sortedTransitLines = useMemo(() => {
@@ -4088,11 +4232,28 @@ export default function TransitOperationsPanel({ onClose, onOpenDepotZones, expa
   const t = useCallback((key: string, fallback?: string) =>
     getString(locale, key) || fallback || key, [locale]);
 
+  // V445.1: Info-Banner mit Hover-Wechsel (Vorbild traffic-rules V444.0 / Flow-Rivers)
+  const defaultBannerText = activeTab === 'overview'
+    ? t('TRANSIT_InfoOverview', 'Overview of vehicles, traffic volume and key metrics for your city.')
+    : activeTab === 'transit'
+    ? t('TRANSIT_InfoTransit', 'Public transit lines with utilization, passenger counts and operational metrics.')
+    : activeTab === 'individual'
+    ? t('TRANSIT_InfoIndividual', 'City service vehicle fleets at a glance. Fleet recommendation shows if your capacity is sufficient.')
+    : t('TRANSIT_InfoIntersections', 'Intersection overview with signal control, traffic load and configuration options.');
+  const infoBannerText = hoveredInfo || defaultBannerText;
+  // V445.2: Dynamische Schriftgroesse — skaliert in BEIDE Richtungen: kurzer Text wird groesser, langer kleiner.
+  // 52rem Bannerhoehe bei line-height 1.3 und 16rem Padding = ~36rem fuer Text → max ~2 Zeilen bei 13rem.
+  const infoBannerFontSize = infoBannerText.length > 150 ? '9rem'
+    : infoBannerText.length > 120 ? '10rem'
+    : infoBannerText.length > 80 ? '11rem'
+    : infoBannerText.length > 50 ? '12rem'
+    : '13rem';
+
   return (
     <PanelContainer>
       <PanelHeader>
         <HeaderLeft>
-          <LiveBadge>
+          <LiveBadge onMouseEnter={() => handleInfoHover(t('TRANSIT_HH_Live'))} onMouseLeave={handleInfoLeave}>
             <LiveDot />
             <LiveText>{t('TRANSIT_Live')}</LiveText>
           </LiveBadge>
@@ -4121,6 +4282,34 @@ export default function TransitOperationsPanel({ onClose, onOpenDepotZones, expa
         </Tab>
       </TabBar>
 
+      {/* V445.1: Info-Banner — fester Header je Tab, scrollt nicht mit (Vorbild traffic-rules V444.0) */}
+      <TransitInfoBanner>
+        <div style={transitInfoIconStyle}><Info /></div>
+        <TransitInfoText style={{ fontSize: infoBannerFontSize }}>
+          {infoBannerText}
+        </TransitInfoText>
+      </TransitInfoBanner>
+
+      {/* V445.2b: TLE-Fork-Warnung — Vorbild traffic-panel UnassignedLanesWarning (amber, SVG-Ausrufezeichen) */}
+      {vehicleStats.legacyFork && (
+        <div style={{
+          display: 'flex', flexDirection: 'row' as const, alignItems: 'center',
+          padding: '8rem 12rem',
+          background: 'rgba(220, 160, 60, 0.1)',
+          borderBottom: '1rem solid rgba(220, 160, 60, 0.3)',
+          flexShrink: 0,
+        }}>
+          <svg viewBox="0 0 24 24" fill="none" stroke="rgba(220, 160, 60, 0.9)" strokeWidth="2" style={{ width: '20rem', height: '20rem', marginRight: '10rem', opacity: 0.7, flexShrink: 0 }}>
+            <circle cx="12" cy="12" r="10" />
+            <line x1="12" y1="8" x2="12" y2="13" />
+            <circle cx="12" cy="16" r="1" fill="rgba(220, 160, 60, 0.9)" />
+          </svg>
+          <div style={{ fontSize: '11rem', lineHeight: 1.3, color: 'rgba(220, 160, 60, 0.9)' }}>
+            {t('TRANSIT_LegacyForkWarning', 'An incompatible mod was detected. Please disable it to avoid issues.')}
+          </div>
+        </div>
+      )}
+
       <Scrollable>
         {/* ============ OVERVIEW ============ */}
         {/* V418.83 → V426.94 (B3-1): display:none ersetzt durch &&-Gating. Versteckte Tabs wurden
@@ -4134,7 +4323,8 @@ export default function TransitOperationsPanel({ onClose, onOpenDepotZones, expa
             {/* Row 1: Hero Cards */}
           <OV_Row>
             {/* ÖPNV Fahrgäste — V443.18: Kornblumen-Hauch-Tönung */}
-            <OV_HeroCard style={{ background: 'rgba(100,152,220,0.06)', borderColor: 'rgba(100,152,220,0.18)' }}>
+            <OV_HeroCard style={{ background: 'rgba(100,152,220,0.06)', borderColor: 'rgba(100,152,220,0.18)' }}
+              onMouseEnter={() => handleInfoHover(t('TRANSIT_HH_Passengers'))} onMouseLeave={handleInfoLeave}>
               <OV_HeroHeader>
                 <div>
                   <OV_HeroTitle>{t('TRANSIT_Passengers')}</OV_HeroTitle>
@@ -4172,9 +4362,9 @@ export default function TransitOperationsPanel({ onClose, onOpenDepotZones, expa
             </OV_HeroCard>
 
             {/* ÖPNV Netzwerk Summary */}
-            <OV_HeroCard>
+            <OV_HeroCard onMouseEnter={() => handleInfoHover(t('TRANSIT_HH_Network'))} onMouseLeave={handleInfoLeave}>
               <OV_HeroTitle style={{ textAlign: 'center' }}>{t('TRANSIT_Network')}</OV_HeroTitle>
-              <OV_TransportTileRow>
+              <OV_TransportTileRow onMouseEnter={() => handleInfoHover(t('TRANSIT_HH_TransportTile'))} onMouseLeave={handleInfoLeave}>
                 <OV_TransportTile>
                   <OV_MiniBusIcon />
                   <OV_TransportCount $digits={String(transitData.busLines || 0).length}>
@@ -4201,14 +4391,14 @@ export default function TransitOperationsPanel({ onClose, onOpenDepotZones, expa
                 </OV_TransportTile>
               </OV_TransportTileRow>
               <OV_StatTileRow>
-                <OV_StatTile>
+                <OV_StatTile onMouseEnter={() => handleInfoHover(t('TRANSIT_HH_Vehicles'))} onMouseLeave={handleInfoLeave}>
                   <OV_StatTileValue>
                     <OV_BusIcon16 color="#e8e8e8" />
                     <OV_StatTileNumber>{transitData.totalVehicles || 0}</OV_StatTileNumber>
                   </OV_StatTileValue>
                   <OV_StatTileLabel>{t('TRANSIT_Vehicles')}</OV_StatTileLabel>
                 </OV_StatTile>
-                <OV_StatTile>
+                <OV_StatTile onMouseEnter={() => handleInfoHover(t('TRANSIT_HH_Occupancy'))} onMouseLeave={handleInfoLeave}>
                   <OV_StatTileValue>
                     <OV_ChartIcon16 color="#fbbf24" />
                     <OV_StatTileNumber $color="#fbbf24">
@@ -4221,7 +4411,8 @@ export default function TransitOperationsPanel({ onClose, onOpenDepotZones, expa
             </OV_HeroCard>
 
             {/* Individualverkehr — V443.18: Kupfer-Hauch-Tönung */}
-            <OV_HeroCard style={{ background: 'rgba(205,158,88,0.06)', borderColor: 'rgba(205,158,88,0.18)' }}>
+            <OV_HeroCard style={{ background: 'rgba(205,158,88,0.06)', borderColor: 'rgba(205,158,88,0.18)' }}
+              onMouseEnter={() => handleInfoHover(t('TRANSIT_HH_Individual'))} onMouseLeave={handleInfoLeave}>
               <OV_HeroHeader>
                 <OV_CarIcon24 color="rgba(205,158,88,1)" />
                 <div style={{ textAlign: 'right' }}>
@@ -4279,7 +4470,7 @@ export default function TransitOperationsPanel({ onClose, onOpenDepotZones, expa
               const flowColor = noData ? 'rgba(255,255,255,0.25)' :
                 flowT >= 0.667 ? '#4ade80' : flowT >= 0.333 ? '#fbbf24' : '#ef4444';
               return (
-              <OV_GaugePanel>
+              <OV_GaugePanel onMouseEnter={() => handleInfoHover(t('TRANSIT_HH_TrafficFlow'))} onMouseLeave={handleInfoLeave}>
                 <OV_GaugeHeader>
                   <OV_GaugeTitleGroup>
                     <OV_GaugeTitle>{t('TRANSIT_TrafficFlow')}</OV_GaugeTitle>
@@ -4309,7 +4500,7 @@ export default function TransitOperationsPanel({ onClose, onOpenDepotZones, expa
             })()}
 
             {/* Straßenzustand */}
-            <OV_GaugePanel>
+            <OV_GaugePanel onMouseEnter={() => handleInfoHover(t('TRANSIT_HH_RoadCondition'))} onMouseLeave={handleInfoLeave}>
               <OV_GaugeHeader>
                 <OV_RoadIcon color="#8b9099" />
                 <OV_GaugeTitle>{t('TRANSIT_RoadCondition')}</OV_GaugeTitle>
@@ -4347,7 +4538,8 @@ export default function TransitOperationsPanel({ onClose, onOpenDepotZones, expa
               </OV_TTEHeader>
               <OV_TTEGrid>
                 {/* V443.18: Intersections — $on bei count>0 = Werder-Grün */}
-                <OV_TTEBadge $on={(transitData.tteIntersections ?? 0) > 0}>
+                <OV_TTEBadge $on={(transitData.tteIntersections ?? 0) > 0}
+                  onMouseEnter={() => handleInfoHover(t('TRANSIT_HH_TTEIntersections'))} onMouseLeave={handleInfoLeave}>
                   <OV_TTEBadgeIcon>
                     <OV_IntersectionIcon color="#a78bfa" />
                   </OV_TTEBadgeIcon>
@@ -4356,7 +4548,8 @@ export default function TransitOperationsPanel({ onClose, onOpenDepotZones, expa
                 </OV_TTEBadge>
 
                 {/* V443.18: Green Wave — $on bei count>0 */}
-                <OV_TTEBadge $on={(transitData.greenWaveGroups ?? 0) > 0}>
+                <OV_TTEBadge $on={(transitData.greenWaveGroups ?? 0) > 0}
+                  onMouseEnter={() => handleInfoHover(t('TRANSIT_HH_TTEGreenWave'))} onMouseLeave={handleInfoLeave}>
                   <OV_TTEBadgeIcon>
                     <OV_GreenWaveIcon color="#4ade80" />
                   </OV_TTEBadgeIcon>
@@ -4365,7 +4558,8 @@ export default function TransitOperationsPanel({ onClose, onOpenDepotZones, expa
                 </OV_TTEBadge>
 
                 {/* V443.18: Depot Zones — $on bei count>0 */}
-                <OV_TTEBadge $on={(transitData.depotZones ?? 0) > 0}>
+                <OV_TTEBadge $on={(transitData.depotZones ?? 0) > 0}
+                  onMouseEnter={() => handleInfoHover(t('TRANSIT_HH_TTEDepotZones'))} onMouseLeave={handleInfoLeave}>
                   <OV_TTEBadgeIcon>
                     <OV_DepotZoneIcon color="#fbbf24" />
                   </OV_TTEBadgeIcon>
@@ -4374,7 +4568,8 @@ export default function TransitOperationsPanel({ onClose, onOpenDepotZones, expa
                 </OV_TTEBadge>
 
                 {/* Traffic Control Zones — DUMMY */}
-                <OV_TTEBadge $disabled>
+                <OV_TTEBadge $disabled
+                  onMouseEnter={() => handleInfoHover(t('TRANSIT_HH_TTEControlZones'))} onMouseLeave={handleInfoLeave}>
                   <OV_TTEBadgeIcon>
                     <OV_TrafficControlIcon color="#6b7280" />
                   </OV_TTEBadgeIcon>
@@ -4385,7 +4580,7 @@ export default function TransitOperationsPanel({ onClose, onOpenDepotZones, expa
             </OV_TTEPanel>
 
             {/* Cargo */}
-            <OV_CargoPanel>
+            <OV_CargoPanel onMouseEnter={() => handleInfoHover(t('TRANSIT_HH_Cargo'))} onMouseLeave={handleInfoLeave}>
               <OV_CargoHeader>
                 <OV_PackageIcon color="#f97316" />
                 <OV_CargoTitle style={{ marginLeft: '6rem' }}>{t('TRANSIT_CargoLoad')}</OV_CargoTitle>
@@ -4417,7 +4612,7 @@ export default function TransitOperationsPanel({ onClose, onOpenDepotZones, expa
               ))}
             </SubTabBar>
 
-            <StatsRow>
+            <StatsRow onMouseEnter={() => handleInfoHover(t('TRANSIT_HH_Summary'))} onMouseLeave={handleInfoLeave}>
               <MiniStat>
                 <MiniStatVal>{transitLineSummary.count}</MiniStatVal>
                 <MiniStatLbl>{t('TRANSIT_Lines')}</MiniStatLbl>
@@ -4439,18 +4634,23 @@ export default function TransitOperationsPanel({ onClose, onOpenDepotZones, expa
                 <HeaderCell $width={COL.name} $divider $sortable $active={sortColumn === 'name'} onClick={() => handleSort('name')}>
                   <SortIcon active={sortColumn === 'name'} asc={sortColumn === 'name' && sortDirection === 'asc'} />{t('TRANSIT_HeaderLine')}
                 </HeaderCell>
-                <HeaderCell $width={COL.vehicles} $align="center" $divider $sortable onClick={() => handleSort('vehicles')} style={{ fontSize: getHeaderFontSize(t('TRANSIT_HeaderVehicles', 'Veh'), COL.vehicles) }}>
+                <HeaderCell $width={COL.vehicles} $align="center" $divider $sortable onClick={() => handleSort('vehicles')} style={{ fontSize: getHeaderFontSize(t('TRANSIT_HeaderVehicles', 'Veh'), COL.vehicles) }}
+                  onMouseEnter={() => handleInfoHover(t('TRANSIT_HH_ColVehicles'))} onMouseLeave={handleInfoLeave}>
                   <SortIcon active={sortColumn === 'vehicles'} asc={sortColumn === 'vehicles' && sortDirection === 'asc'} />{t('TRANSIT_HeaderVehicles')}
                 </HeaderCell>
-                <HeaderCell $width={COL.pax} $align="center" $divider $sortable onClick={() => handleSort('passengers')} style={{ fontSize: getHeaderFontSize(t('TRANSIT_HeaderPax', 'Pax'), COL.pax) }}>
+                <HeaderCell $width={COL.pax} $align="center" $divider $sortable onClick={() => handleSort('passengers')} style={{ fontSize: getHeaderFontSize(t('TRANSIT_HeaderPax', 'Pax'), COL.pax) }}
+                  onMouseEnter={() => handleInfoHover(t('TRANSIT_HH_ColPax'))} onMouseLeave={handleInfoLeave}>
                   <SortIcon active={sortColumn === 'passengers'} asc={sortColumn === 'passengers' && sortDirection === 'asc'} />{t('TRANSIT_HeaderPax')}
                 </HeaderCell>
-                <HeaderCell $width={COL.paxChart} $align="center" $divider>{t('TRANSIT_HeaderPax1h')}</HeaderCell>
-                <HeaderCell $width={COL.waiting} $align="center" $divider $sortable onClick={() => handleSort('waitingPassengers')} style={{ fontSize: getHeaderFontSize(t('TRANSIT_HeaderWaiting', 'Wait'), COL.waiting) }}>
+                <HeaderCell $width={COL.paxChart} $align="center" $divider
+                  onMouseEnter={() => handleInfoHover(t('TRANSIT_HH_Pax1h'))} onMouseLeave={handleInfoLeave}>{t('TRANSIT_HeaderPax1h')}</HeaderCell>
+                <HeaderCell $width={COL.waiting} $align="center" $divider $sortable onClick={() => handleSort('waitingPassengers')} style={{ fontSize: getHeaderFontSize(t('TRANSIT_HeaderWaiting', 'Wait'), COL.waiting) }}
+                  onMouseEnter={() => handleInfoHover(t('TRANSIT_HH_Waiting1h'))} onMouseLeave={handleInfoLeave}>
                   <SortIcon active={sortColumn === 'waitingPassengers'} asc={sortColumn === 'waitingPassengers' && sortDirection === 'asc'} />{t('TRANSIT_HeaderWaiting')}
                 </HeaderCell>
                 <HeaderCell $width={COL.waitChart} $align="center" $divider>{t('TRANSIT_HeaderWaiting1h')}</HeaderCell>
-                <HeaderCell $width={COL.occupancy} $align="center" $sortable onClick={() => handleSort('occupancy')} style={{ fontSize: getHeaderFontSize(t('TRANSIT_HeaderOccupancy', 'Occ'), COL.occupancy) }}>
+                <HeaderCell $width={COL.occupancy} $align="center" $sortable onClick={() => handleSort('occupancy')} style={{ fontSize: getHeaderFontSize(t('TRANSIT_HeaderOccupancy', 'Occ'), COL.occupancy) }}
+                  onMouseEnter={() => handleInfoHover(t('TRANSIT_HH_OccupancyBar'))} onMouseLeave={handleInfoLeave}>
                   <SortIcon active={sortColumn === 'occupancy'} asc={sortColumn === 'occupancy' && sortDirection === 'asc'} />{t('TRANSIT_HeaderOccupancy')}
                 </HeaderCell>
                 <HeaderCell $width={COL.expand}></HeaderCell>
@@ -4517,7 +4717,7 @@ export default function TransitOperationsPanel({ onClose, onOpenDepotZones, expa
                         </OccLabel>
                       </OccWrap>
                       {/* Col 9: Expand (COL.expand) */}
-                      <ExpandIcon>
+                      <ExpandIcon onMouseEnter={() => handleInfoHover(t('TRANSIT_HH_Expand'))} onMouseLeave={handleInfoLeave}>
                         {expandedLines.has(line.id) ? '[-]' : '[+]'}
                       </ExpandIcon>
                     </LineRow>
@@ -4525,7 +4725,7 @@ export default function TransitOperationsPanel({ onClose, onOpenDepotZones, expa
                     {expandedLines.has(line.id) && (
                       <LineDetails>
                         <DetailStatsRow>
-                          <DetailStatCell>
+                          <DetailStatCell onMouseEnter={() => handleInfoHover(t('TRANSIT_HH_Stops'))} onMouseLeave={handleInfoLeave}>
                             <DetailStatValue>{line.stops || '?'}</DetailStatValue>
                             <DetailStatLabel>{t('TRANSIT_Stops')}</DetailStatLabel>
                           </DetailStatCell>
@@ -4533,7 +4733,7 @@ export default function TransitOperationsPanel({ onClose, onOpenDepotZones, expa
                             <DetailStatValue>{formatNumber(line.passengers || 0)}</DetailStatValue>
                             <DetailStatLabel>{t('TRANSIT_Passengers')}</DetailStatLabel>
                           </DetailStatCell>
-                          <DetailStatCell>
+                          <DetailStatCell onMouseEnter={() => handleInfoHover(t('TRANSIT_HH_Capacity'))} onMouseLeave={handleInfoLeave}>
                             <DetailStatValue>{formatNumber(line.capacity || 0)}</DetailStatValue>
                             <DetailStatLabel>{t('TRANSIT_Capacity')}</DetailStatLabel>
                           </DetailStatCell>
@@ -4547,11 +4747,11 @@ export default function TransitOperationsPanel({ onClose, onOpenDepotZones, expa
                             </DetailStatValue>
                             <DetailStatLabel>{t('TRANSIT_Occupancy')}</DetailStatLabel>
                           </DetailStatCell>
-                          <DetailStatCell>
+                          <DetailStatCell onMouseEnter={() => handleInfoHover(t('TRANSIT_HH_Max24h'))} onMouseLeave={handleInfoLeave}>
                             <DetailStatValue>{formatNumber(line.maxOccupancy24h || 0)}</DetailStatValue>
                             <DetailStatLabel>{t('TRANSIT_Max24h')}</DetailStatLabel>
                           </DetailStatCell>
-                          <DetailStatCell $isLast>
+                          <DetailStatCell $isLast onMouseEnter={() => handleInfoHover(t('TRANSIT_HH_Trend1h'))} onMouseLeave={handleInfoLeave}>
                             <TrendBadge $dir={getTrendDir(line.oneHourTrend || 0)}>
                               {getTrendArrow(getTrendDir(line.oneHourTrend || 0))}
                               {' '}
@@ -4562,7 +4762,7 @@ export default function TransitOperationsPanel({ onClose, onOpenDepotZones, expa
                         </DetailStatsRow>
 
                         {/* 48h chart */}
-                        <ChartContainer>
+                        <ChartContainer onMouseEnter={() => handleInfoHover(t('TRANSIT_HH_Chart48h'))} onMouseLeave={handleInfoLeave}>
                           <AreaChart
                             data={line.history || []}
                             currentValue={line.passengers}
@@ -4580,6 +4780,7 @@ export default function TransitOperationsPanel({ onClose, onOpenDepotZones, expa
                             {/* V413.14: Hover via CSS, nicht JS State */}
                             <ToolCard
                               $active={(line.depotZoneId ?? 0) > 0 && line.depotZoneEnabled !== false}
+                              onMouseEnter={() => handleInfoHover(t('TRANSIT_HH_DepotToggle'))} onMouseLeave={handleInfoLeave}
                               onClick={(e: React.MouseEvent) => {
                                 e.stopPropagation();
                                 handleOpenDepotZonesForLine(line.id, line.name || `${t('TRANSIT_LineDefault')} ${line.lineNumber}`);
@@ -4622,7 +4823,7 @@ export default function TransitOperationsPanel({ onClose, onOpenDepotZones, expa
                             </ToolCard>
 
                             {/* Fahrplan Card (Coming Soon) */}
-                            <ToolCard $disabled>
+                            <ToolCard $disabled onMouseEnter={() => handleInfoHover(t('TRANSIT_HH_Timetable'))} onMouseLeave={handleInfoLeave}>
                               <ToolCardHeader>
                                 <ToolCardIcon><TimetableIcon color="rgba(255, 255, 255, 0.4)" /></ToolCardIcon>
                                 <ToolCardTitle $disabled>{t('TRANSIT_Timetable')}</ToolCardTitle>
@@ -4659,7 +4860,8 @@ export default function TransitOperationsPanel({ onClose, onOpenDepotZones, expa
               )}
               {/* V443.19 (P4): "Mehr laden" nach IO-Muster (LoadMoreRow mit Hover) */}
               {sortedTransitLines.length > visibleLineCount && (
-                <LoadMoreRow onClick={() => setVisibleLineCount(c => Math.min(c + LINES_PAGE_SIZE, sortedTransitLines.length))}>
+                <LoadMoreRow onClick={() => setVisibleLineCount(c => Math.min(c + LINES_PAGE_SIZE, sortedTransitLines.length))}
+                  onMouseEnter={() => handleInfoHover(t('TRANSIT_HH_LoadMore'))} onMouseLeave={handleInfoLeave}>
                   {t('IO_ShowMore', 'Show more')} ({sortedTransitLines.length - visibleLineCount})
                 </LoadMoreRow>
               )}
@@ -4675,7 +4877,7 @@ export default function TransitOperationsPanel({ onClose, onOpenDepotZones, expa
             {/* V418.29: Hero Cards Row — jetzt oben */}
             <IV_HeroRow>
               {/* ===== PKW + Fahrraeder (breit, mit Bar) ===== */}
-              <IV_HeroCardWide>
+              <IV_HeroCardWide onMouseEnter={() => handleInfoHover(t('TRANSIT_HH_HeroCar'))} onMouseLeave={handleInfoLeave}>
                 {/* V418.93: Header mit Flexbox space-between fuer PKW links, Fahrraeder rechts */}
                 <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: '2rem' }}>
                   <div style={{ display: 'flex', alignItems: 'center' }}>
@@ -4726,7 +4928,7 @@ export default function TransitOperationsPanel({ onClose, onOpenDepotZones, expa
               </IV_HeroCardWide>
 
               {/* ===== LKW (breit, mit Bar) ===== */}
-              <IV_HeroCardWide>
+              <IV_HeroCardWide onMouseEnter={() => handleInfoHover(t('TRANSIT_HH_HeroTruck'))} onMouseLeave={handleInfoLeave}>
                 <IV_HeroHeader>
                   <IV_HeroIcon style={{ display: 'flex' }}><IvTruckIcon color={IV_COLORS.lkw} /></IV_HeroIcon>
                   <IV_HeroLabel style={{ fontSize: getHeroLabelFontSize(t('TRANSIT_Trucks')) }}>{t('TRANSIT_Trucks')}</IV_HeroLabel>
@@ -4770,7 +4972,7 @@ export default function TransitOperationsPanel({ onClose, onOpenDepotZones, expa
 
               {/* ===== Service + Taxis (gestapelt) ===== */}
               <IV_StackedColumn>
-                <IV_HeroCardHalf>
+                <IV_HeroCardHalf onMouseEnter={() => handleInfoHover(t('TRANSIT_HH_HeroService'))} onMouseLeave={handleInfoLeave}>
                   <IV_HeroHeaderCompact>
                     <IV_HeroIcon style={{ display: 'flex' }}><IvServiceIcon color={IV_COLORS.service} /></IV_HeroIcon>
                     <IV_HeroLabel style={{ fontSize: getHeroLabelFontSize(t('TRANSIT_Service')) }}>{t('TRANSIT_Service')}</IV_HeroLabel>
@@ -4778,7 +4980,7 @@ export default function TransitOperationsPanel({ onClose, onOpenDepotZones, expa
                   <IV_HeroValueCompact>{formatNumber(vehicleStats.serviceVehicles || 0)}</IV_HeroValueCompact>
                 </IV_HeroCardHalf>
 
-                <IV_HeroCardHalf>
+                <IV_HeroCardHalf onMouseEnter={() => handleInfoHover(t('TRANSIT_HH_HeroTaxi'))} onMouseLeave={handleInfoLeave}>
                   <IV_HeroHeaderCompact>
                     <IV_HeroIcon style={{ display: 'flex' }}><IvTaxiIcon color={IV_COLORS.taxi} /></IV_HeroIcon>
                     <IV_HeroLabel style={{ fontSize: getHeroLabelFontSize(t('TRANSIT_Taxis')) }}>{t('TRANSIT_Taxis')}</IV_HeroLabel>
@@ -4789,7 +4991,7 @@ export default function TransitOperationsPanel({ onClose, onOpenDepotZones, expa
 
               {/* ===== Passagiere + Cargo (gestapelt) ===== */}
               <IV_StackedColumn>
-                <IV_HeroCardHalf>
+                <IV_HeroCardHalf onMouseEnter={() => handleInfoHover(t('TRANSIT_HH_HeroPassengers'))} onMouseLeave={handleInfoLeave}>
                   <IV_HeroHeaderCompact>
                     <div style={{ display: 'flex', alignItems: 'center' }}>
                       <IV_HeroIcon style={{ display: 'flex' }}><IvPassengersIcon color={IV_COLORS.passengers} /></IV_HeroIcon>
@@ -4799,7 +5001,7 @@ export default function TransitOperationsPanel({ onClose, onOpenDepotZones, expa
                   <IV_HeroValueCompact>{formatNumber(vehicleStats.passengersEnRoute || 0)}</IV_HeroValueCompact>
                 </IV_HeroCardHalf>
 
-                <IV_HeroCardHalf>
+                <IV_HeroCardHalf onMouseEnter={() => handleInfoHover(t('TRANSIT_HH_HeroCargo'))} onMouseLeave={handleInfoLeave}>
                   <IV_HeroHeaderCompact>
                     <div style={{ display: 'flex', alignItems: 'center' }}>
                       <IV_HeroIcon style={{ display: 'flex' }}><IvCargoIcon color={IV_COLORS.cargo} /></IV_HeroIcon>
@@ -4817,43 +5019,111 @@ export default function TransitOperationsPanel({ onClose, onOpenDepotZones, expa
                 <IV_ServiceTitle>{t('TRANSIT_ServiceVehicles')}</IV_ServiceTitle>
               </IV_ServiceHeader>
               <IV_ServiceGrid>
-              <ServiceRow>
-                <ServiceCardCompact>
+              {/* V445.2: onClick auf jeder ServiceCard -> oeffnet Vanilla-Baumenue fuer den Service-Typ.
+                  onMouseEnter bleibt auf der Row (Hover-Info), onClick auf den einzelnen Karten. */}
+              <ServiceRow onMouseEnter={() => handleInfoHover(t('TRANSIT_HH_ServiceTile'))} onMouseLeave={handleInfoLeave}>
+                <ServiceCardCompact onClick={() => handleServiceTileClick('ambulance')}>
                   <ServiceIconCompact><SvcAmbulanceIcon color={SERVICE_COLORS.ambulance} /></ServiceIconCompact>
                   <ServiceCardContent active={vehicleStats.ambulances || 0} fleet={vehicleStats.ambulanceFleet || 0} color={SERVICE_COLORS.ambulance} />
                   <ServiceLabelCompact style={{ fontSize: getServiceLabelFontSize(t('TRANSIT_Ambulances')) }}>{t('TRANSIT_Ambulances')}</ServiceLabelCompact>
                 </ServiceCardCompact>
-                <ServiceCardCompact>
+                <ServiceCardCompact onClick={() => handleServiceTileClick('police')}>
                   <ServiceIconCompact><SvcPoliceIcon color={SERVICE_COLORS.police} /></ServiceIconCompact>
                   <ServiceCardContent active={vehicleStats.policeCars || 0} fleet={vehicleStats.policeFleet || 0} color={SERVICE_COLORS.police} />
                   <ServiceLabelCompact style={{ fontSize: getServiceLabelFontSize(t('TRANSIT_PoliceCars')) }}>{t('TRANSIT_PoliceCars')}</ServiceLabelCompact>
                 </ServiceCardCompact>
-                <ServiceCardCompact>
+                <ServiceCardCompact onClick={() => handleServiceTileClick('fire')}>
                   <ServiceIconCompact><SvcFireIcon color={SERVICE_COLORS.fire} /></ServiceIconCompact>
                   <ServiceCardContent active={vehicleStats.fireEngines || 0} fleet={vehicleStats.fireFleet || 0} color={SERVICE_COLORS.fire} />
                   <ServiceLabelCompact style={{ fontSize: getServiceLabelFontSize(t('TRANSIT_FireEngines')) }}>{t('TRANSIT_FireEngines')}</ServiceLabelCompact>
                 </ServiceCardCompact>
-                <ServiceCardCompact>
+                <ServiceCardCompact onClick={() => handleServiceTileClick('garbage')}>
                   <ServiceIconCompact><SvcGarbageIcon color={SERVICE_COLORS.garbage} /></ServiceIconCompact>
                   <ServiceCardContent active={vehicleStats.garbageTrucks || 0} fleet={vehicleStats.garbageFleet || 0} color={SERVICE_COLORS.garbage} />
                   <ServiceLabelCompact style={{ fontSize: getServiceLabelFontSize(t('TRANSIT_GarbageTrucks')) }}>{t('TRANSIT_GarbageTrucks')}</ServiceLabelCompact>
                 </ServiceCardCompact>
-                <ServiceCardCompact>
+                <ServiceCardCompact onClick={() => handleServiceTileClick('maintenance')}>
                   <ServiceIconCompact><SvcMaintenanceIcon color={SERVICE_COLORS.maintenance} /></ServiceIconCompact>
                   <ServiceCardContent active={vehicleStats.maintenanceVehicles || 0} fleet={vehicleStats.maintenanceFleet || 0} color={SERVICE_COLORS.maintenance} />
                   <ServiceLabelCompact style={{ fontSize: getServiceLabelFontSize(t('TRANSIT_MaintenanceVehicles')) }}>{t('TRANSIT_MaintenanceVehicles')}</ServiceLabelCompact>
                 </ServiceCardCompact>
-                <ServiceCardCompact>
+                <ServiceCardCompact onClick={() => handleServiceTileClick('post')}>
                   <ServiceIconCompact><SvcPostIcon color={SERVICE_COLORS.post} /></ServiceIconCompact>
                   <ServiceCardContent active={vehicleStats.postVans || 0} fleet={vehicleStats.postFleet || 0} color={SERVICE_COLORS.post} />
                   <ServiceLabelCompact style={{ fontSize: getServiceLabelFontSize(t('TRANSIT_PostVans')) }}>{t('TRANSIT_PostVans')}</ServiceLabelCompact>
                 </ServiceCardCompact>
-                <ServiceCardCompact>
+                <ServiceCardCompact onClick={() => handleServiceTileClick('hearse')}>
                   <ServiceIconCompact><SvcHearseIcon color={SERVICE_COLORS.hearse} /></ServiceIconCompact>
                   <ServiceCardContent active={vehicleStats.hearses || 0} fleet={vehicleStats.hearseFleet || 0} color={SERVICE_COLORS.hearse} />
                   <ServiceLabelCompact style={{ fontSize: getServiceLabelFontSize(t('TRANSIT_Hearses')) }}>{t('TRANSIT_Hearses')}</ServiceLabelCompact>
                 </ServiceCardCompact>
               </ServiceRow>
+              {/* V444.20: Fahrzeug-Bedarfsleiste — "Wie viele Fahrzeuge braucht die Stadt?" — V445.0: echte Daten (vehicleStats.*Need)
+                  V445.1: Zwei-Zustands-Konzept — Delta zur Flotte der Kachel (needView), Icon + Farbe wechseln:
+                  BEDARF = Gauge (Amber/Rot, "+N"), GEDECKT = Gauge mit Haken (Grün, "−N" Reserve / "0").
+                  Zuordnung zur Kachel über die Spaltenposition (gleiche Breite 119rem, gleiche Reihenfolge). */}
+              {/* V445.2: Titel linksbündig, schlicht — Legende kommt UNTER die Zahlen-Row */}
+              <div onMouseEnter={() => handleInfoHover(t('TRANSIT_HH_FleetNeed'))} onMouseLeave={handleInfoLeave} style={{
+                fontSize: '8rem', fontWeight: 600, color: 'rgba(255, 255, 255, 0.35)',
+                textTransform: 'uppercase', letterSpacing: '0.5rem',
+                marginTop: '8rem', marginBottom: '2rem',
+                alignSelf: 'flex-start',
+              }}>
+                {t('TRANSIT_FleetNeed', 'Fleet Recommendation')}
+              </div>
+              <div style={{
+                display: 'flex', flexDirection: 'row',
+              }}>
+                {[
+                  { key: 'ambulance', bit: 0, need: vehicleStats.ambulanceNeed, fleet: vehicleStats.ambulanceFleet },
+                  { key: 'police', bit: 1, need: vehicleStats.policeNeed, fleet: vehicleStats.policeFleet },
+                  { key: 'fire', bit: 2, need: vehicleStats.fireNeed, fleet: vehicleStats.fireFleet },
+                  { key: 'garbage', bit: 3, need: vehicleStats.garbageNeed, fleet: vehicleStats.garbageFleet },
+                  { key: 'maintenance', bit: 4, need: vehicleStats.maintenanceNeed, fleet: vehicleStats.maintenanceFleet },
+                  { key: 'post', bit: 5, need: vehicleStats.postNeed, fleet: vehicleStats.postFleet },
+                  { key: 'hearse', bit: 6, need: vehicleStats.hearseNeed, fleet: vehicleStats.hearseFleet },
+                ].map((svc, idx, arr) => {
+                  // needMeasured: Bit i (SVC_*-Index = Kachel-Reihenfolge) = Modell gemessen; 0 = Fallback -> "≈"
+                  const measured = (((vehicleStats.needMeasured || 0) >> svc.bit) & 1) === 1;
+                  const view = needView(svc.need, svc.fleet, measured);
+                  const dynFont = view.text.length > 4 ? '10rem' : '12rem';
+                  const tileHover = view.state === 'none'
+                    ? t('TRANSIT_HH_NeedLoading', 'Data is being collected. The demand analysis needs about one in-game hour.')
+                    : t('TRANSIT_HH_FleetNeed');
+                  return (
+                    <div key={svc.key}
+                      onMouseEnter={() => handleInfoHover(tileHover)} onMouseLeave={handleInfoLeave}
+                      style={{
+                      display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center',
+                      width: '119rem', height: '44rem',
+                      background: 'rgba(0, 0, 0, 0.15)',
+                      border: '1rem solid rgba(255, 255, 255, 0.06)',
+                      marginRight: idx < arr.length - 1 ? '8rem' : '0rem',
+                      padding: '3rem 0',
+                    }}>
+                      {view.state === 'none'
+                        ? <NeedTimerIcon color={view.color} />
+                        : view.state === 'covered'
+                        ? <NeedCoveredGaugeCheckIcon color={view.color} />
+                        : <NeedGaugeIcon color={view.color} />}
+                      {view.state !== 'none' && (
+                        <span style={{ fontSize: dynFont, fontWeight: 700, color: view.color, marginTop: '2rem' }}>
+                          {view.text}
+                        </span>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+              {/* V445.2: Farblegende unter der Bedarfsleiste — quadratische Indikatoren (TTE Live-Dot-Muster, eckig) */}
+              <div style={{ display: 'flex', flexDirection: 'row', alignItems: 'center', alignSelf: 'flex-start', marginTop: '4rem', marginBottom: '4rem' }}>
+                <div style={{ width: '6rem', height: '6rem', background: NEED_COLORS.covered, marginRight: '4rem', flexShrink: 0 }} />
+                <span style={{ fontSize: '8rem', color: 'rgba(255, 255, 255, 0.45)', marginRight: '12rem' }}>{t('TRANSIT_NeedCovered', 'Covered')}</span>
+                <div style={{ width: '6rem', height: '6rem', background: NEED_COLORS.short, marginRight: '4rem', flexShrink: 0 }} />
+                <span style={{ fontSize: '8rem', color: 'rgba(255, 255, 255, 0.45)', marginRight: '12rem' }}>{t('TRANSIT_NeedShort', 'Shortage')}</span>
+                <div style={{ width: '6rem', height: '6rem', background: NEED_COLORS.critical, marginRight: '4rem', flexShrink: 0 }} />
+                <span style={{ fontSize: '8rem', color: 'rgba(255, 255, 255, 0.45)' }}>{t('TRANSIT_NeedCritical', 'Critical')}</span>
+              </div>
               </IV_ServiceGrid>
             </ServiceSection>
 
@@ -4861,7 +5131,7 @@ export default function TransitOperationsPanel({ onClose, onOpenDepotZones, expa
             <IV_ChartWrap>
               <IV_ChartStatsRow>
                 {/* Chart links */}
-                <IV_ChartContainer>
+                <IV_ChartContainer onMouseEnter={() => handleInfoHover(t('TRANSIT_HH_Chart24h'))} onMouseLeave={handleInfoLeave}>
                   <ChartHeader>
                     <ChartTitle>{t('TRANSIT_24hTrendAll')}</ChartTitle>
                   </ChartHeader>
@@ -4882,7 +5152,7 @@ export default function TransitOperationsPanel({ onClose, onOpenDepotZones, expa
                     // → konsistenter Fallback bei noch fehlenden Daten (Panel gerade geöffnet) statt Magic-87.
                     const roadCondition = vehicleStats.roadCondition ?? 100;
                     return (
-                      <IV_GaugeCard>
+                      <IV_GaugeCard onMouseEnter={() => handleInfoHover(t('TRANSIT_HH_RoadCondition'))} onMouseLeave={handleInfoLeave}>
                         <IV_GaugeTitle>{t('TRANSIT_RoadCondition')}</IV_GaugeTitle>
                         <IV_GaugeBarWrap>
                           <IV_GaugeMarker $position={roadCondition} />

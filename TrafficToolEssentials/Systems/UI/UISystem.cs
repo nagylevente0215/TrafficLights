@@ -69,6 +69,14 @@ public partial class UISystem : UISystemBase
     internal DepotZone.DepotZoneToolSystem m_DepotZoneToolSystem;  // V400.70
     internal DepotZone.DepotZoneOverlaySystem m_DepotZoneOverlaySystem;
 
+    // V444.0: Service Time Windows — Live-Dashboard-Felder (gecached, nicht pro JSON-Aufruf lookupen)
+    internal ServiceTimeWindow.ServiceTimeWindowSystem m_ServiceTimeWindowSystem;
+    // V445.0: Service-Fahrzeug-Bedarf (m_Need[] je Service, -1 = keine Daten) — ins VehicleStats-JSON (IV-Tab Bedarfsleiste)
+    internal ServiceTimeWindow.ServiceDemandSystem m_ServiceDemandSystem;
+    // V444.1: Periodischer Push fuer Live-Dashboard (nur bei sichtbarem Panel)
+    internal bool m_TrafficRulesPanelVisible;
+    private int m_TrafficRulesLiveCounter;
+
     // V427.1: Flow Rivers (System-Referenz gehoert in die Haupt-Datei — partial class Pattern)
     internal FlowRivers.FlowRiversSystem m_FlowRiversSystem;
 
@@ -206,6 +214,8 @@ public partial class UISystem : UISystemBase
 #endif
 
         // V400.43: Depot Zone Systems (EIGENSTAENDIG)
+        m_ServiceTimeWindowSystem = World.GetOrCreateSystemManaged<ServiceTimeWindow.ServiceTimeWindowSystem>(); // V444.0
+        m_ServiceDemandSystem = World.GetOrCreateSystemManaged<ServiceTimeWindow.ServiceDemandSystem>(); // V445.0
         m_DepotZoneSystem = World.GetOrCreateSystemManaged<DepotZone.DepotZoneSystem>();
         m_DepotZoneToolSystem = World.GetOrCreateSystemManaged<DepotZone.DepotZoneToolSystem>();  // V400.70
         m_DepotZoneOverlaySystem = World.GetOrCreateSystemManaged<DepotZone.DepotZoneOverlaySystem>();
@@ -240,6 +250,13 @@ public partial class UISystem : UISystemBase
         m_PanelTransparencyBinding = new GetterValueBinding<int>("C2VM.TLE", "tle.panelTransparency",
             () => Mod.m_Settings?.m_PanelTransparencyOption ?? 0);
         AddBinding(m_PanelTransparencyBinding);
+
+        // V445.3: Button-Position (0 = Toolbar, 1 = UniversalModMenu).
+        // GetterValueBinding: Getter wird beim OnCreate ausgewertet und beim Spielstart gepusht.
+        // Aenderung im Options-Menue wirkt nach NEUSTART (kein manueller .Update()-Aufruf,
+        // weil base.OnUpdate nie laeuft — CLAUDE.md: "AddUpdateBinding funktioniert nicht").
+        AddBinding(new GetterValueBinding<int>("C2VM.TLE", "tle.buttonPosition",
+            () => (int)(Mod.m_Settings?.m_ButtonPosition ?? TrafficToolEssentialsSettings.ButtonPositionMode.Toolbar)));
 
         SetupKeyBindings();
         UpdateLocale();
@@ -279,6 +296,19 @@ public partial class UISystem : UISystemBase
             {
                 m_MainPanelBinding.Update();
                 Mod.LogDebug("[UISystem] Post-load refresh: Updated MainPanelBinding for sync groups");
+            }
+        }
+
+        // V444.1: Traffic Rules Live-Dashboard — periodischer Push (~1/Sek, nur bei sichtbarem Panel).
+        // Steuert Spielzeit-Anzeige, Status-Dots, Blocked-Counter, Rush-Countdown, 24h-Zeitleiste.
+        if (m_TrafficRulesPanelVisible && m_SimSettingsStateBinding != null)
+        {
+            m_TrafficRulesLiveCounter++;
+            if (m_TrafficRulesLiveCounter >= 60) // ~1/Sek bei 60fps
+            {
+                m_TrafficRulesLiveCounter = 0;
+                m_SimSettingsStateBinding.Update();
+                m_TrafficRulesStateBinding?.Update();
             }
         }
 
@@ -397,6 +427,10 @@ public partial class UISystem : UISystemBase
         base.OnGamePreload(purpose, mode);
         m_SelectedEntity = Entity.Null;
         m_CustomTrafficLights = new CustomTrafficLights(CustomTrafficLights.Patterns.Vanilla);
+        // V444.6: Traffic Rules Panel-Visibility reset (Audit D4-1: React-Cleanup
+        // ist beim Ladevorgang nicht garantiert, periodischer Push lief sonst weiter).
+        m_TrafficRulesPanelVisible = false;
+        m_TrafficRulesLiveCounter = 0;
     }
 
     protected override void OnGameLoadingComplete(Colossal.Serialization.Entities.Purpose purpose, GameMode mode)

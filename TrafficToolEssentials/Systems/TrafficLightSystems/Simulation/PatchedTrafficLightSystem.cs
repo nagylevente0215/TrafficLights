@@ -153,7 +153,10 @@ public partial class PatchedTrafficLightSystem : GameSystemBase
 
                 CustomTrafficLights customTrafficLights = i < customTrafficLightsArray.Length ? customTrafficLightsArray[i] : new CustomTrafficLights();
 
-                if (customTrafficLights.GetPatternOnly() == CustomTrafficLights.Patterns.CustomPhase && i < customPhaseDataBufferAccessor.Length && (trafficLights.m_Flags & TrafficLightFlags.MoveableBridge) == 0)
+                // V445.3: Leerer Buffer → Vanilla-Pfad (GW-Bug-Fix: CustomPhase mit 0 Phasen verursacht
+                // None↔Beginning-Flicker, weil GetNextSignalGroup(0 Phasen)=0 → Beginning(next=0) → None → ∞).
+                // Eine Entity mit 0 Phasen kann im Custom-Pfad nichts Sinnvolles tun — Vanilla ist sicher.
+                if (customTrafficLights.GetPatternOnly() == CustomTrafficLights.Patterns.CustomPhase && i < customPhaseDataBufferAccessor.Length && customPhaseDataBufferAccessor[i].Length > 0 && (trafficLights.m_Flags & TrafficLightFlags.MoveableBridge) == 0)
                 {
                     DynamicBuffer<CustomPhaseData> customPhaseDataBuffer = customPhaseDataBufferAccessor[i];
                     CustomStateMachine.CalculatePriority(this, subLanes, customPhaseDataBuffer);

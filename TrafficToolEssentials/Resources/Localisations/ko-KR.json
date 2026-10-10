@@ -1,4 +1,4 @@
-﻿{
+{
     "General": "일반",
     "KeyBindings": "키 설정",
     "IntersectionDefaults": "교차로 기본 설정",
@@ -111,5 +111,23 @@
     "ExtraClearTimeEnabledLabel": "교차로 정리 시간",
     "ExtraClearTimeEnabledDesc": "도시 전체의 모든 신호등에서 황색 신호 시간을 연장합니다. 차량이 교차로를 비우고, 새 차량은 진입하지 않습니다. 녹색 파도 동기화 유지. 전역 설정 — 모든 저장 파일에 적용.",
     "ExtraClearTimeTicksLabel": "추가 정리 시간",
-    "ExtraClearTimeTicksDesc": "신호 전환당 바닐라 황색(~2초) 위에 추가 초. 각 포인트 = 약 +1초. 0 = 바닐라, 5 = 약 7초."
+    "ExtraClearTimeTicksDesc": "신호 전환당 바닐라 황색(~2초) 위에 추가 초. 각 포인트 = 약 +1초. 0 = 바닐라, 5 = 약 7초.",
+    "ServiceTimeWindowsGroup": "서비스 차량 출동 시간",
+    "GarbageTimeWindowModeLabel": "쓰레기 수거",
+    "GarbageTimeWindowModeDesc": "쓰레기 수거 차량의 출동 시간을 설정합니다. 적응형은 자동으로 러시아워를 피합니다. 수동은 직접 시간대를 설정합니다.",
+    "PostTimeWindowModeLabel": "우편 배달",
+    "PostTimeWindowModeDesc": "우편 배달 차량의 출동 시간을 설정합니다. 적응형은 자동으로 러시아워를 피합니다. 수동은 직접 시간대를 설정합니다.",
+    "MaintenanceTimeWindowModeLabel": "도로 유지보수",
+    "MaintenanceTimeWindowModeDesc": "유지보수 차량의 출동 시간을 설정합니다. 적응형은 자동으로 러시아워를 피합니다. 수동은 직접 시간대를 설정합니다.",
+    "PolicePatrolTimeWindowModeLabel": "경찰 순찰",
+    "PolicePatrolTimeWindowModeDesc": "순찰차의 출동 시간을 설정합니다. 적응형은 자동으로 러시아워를 피합니다. 수동은 직접 시간대를 설정합니다. 긴급 호출은 영향받지 않습니다.",
+    "ServiceWindowFromHourLabel": "허용 시작 시간",
+    "ServiceWindowToHourLabel": "허용 종료 시간",
+    "ServiceTimeWindowModeOff": "끄기",
+    "ServiceTimeWindowModeAdaptive": "적응형",
+    "ServiceTimeWindowModeManual": "수동",
+    "ButtonPositionLabel": "버튼 위치",
+    "ButtonPositionDesc": "TTE 버튼이 표시되는 위치를 선택하세요: 도구 모음(기존) 또는 Universal Mod Menu.",
+    "ButtonPositionToolbar": "도구 모음 (기존)",
+    "ButtonPositionUMM": "Universal Mod Menu"
 }

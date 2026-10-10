@@ -3169,7 +3169,7 @@ export default function TrafficPanel({ items, onOpenGreenWave }: TrafficPanelPro
                           fontSize: '12.5rem', fontWeight: 600, marginBottom: '3rem',
                           color: isDynPhaseToggleOn ? 'rgba(120, 230, 170, 1)' : TEXT_PRIMARY
                         }}>
-                          {`${t('DynPhase_Title', 'Self-Adjusting Phases')} (Beta)`}
+                          {t('DynPhase_Title', 'Self-Adjusting Phases')}
                         </div>
                         <div style={{ fontSize: '10rem', color: TEXT_SECONDARY, lineHeight: 1.35 }}>
                           {t('DynPhase_ActiveHint', 'Phase durations are automatically adjusted based on traffic conditions.')}

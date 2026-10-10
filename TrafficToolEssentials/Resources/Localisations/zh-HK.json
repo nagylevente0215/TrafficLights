@@ -1,4 +1,4 @@
-﻿{
+{
     "General": "一般",
     "KeyBindings": "輸入設定",
     "IntersectionDefaults": "路口預設設定",
@@ -111,5 +111,23 @@
     "ExtraClearTimeEnabledLabel": "路口清空時間",
     "ExtraClearTimeEnabledDesc": "延長全城所有交通燈嘅黃燈時間。車輛清空路口，新車唔會再入。綠波保持同步。全域設定——適用於所有存檔。",
     "ExtraClearTimeTicksLabel": "額外清空時間",
-    "ExtraClearTimeTicksDesc": "每次信號轉換喺原版黃燈(~2秒)基礎上額外增加秒數。每個刻度 = 大約+1秒。0 = 原版，5 = 大約7秒。"
+    "ExtraClearTimeTicksDesc": "每次信號轉換喺原版黃燈(~2秒)基礎上額外增加秒數。每個刻度 = 大約+1秒。0 = 原版，5 = 大約7秒。",
+    "ServiceTimeWindowsGroup": "服務車輛出勤時間",
+    "GarbageTimeWindowModeLabel": "垃圾收集",
+    "GarbageTimeWindowModeDesc": "設定垃圾車嘅出勤時間。自適應模式自動避開繁忙時段。手動模式畀你自訂時間段。",
+    "PostTimeWindowModeLabel": "郵件派遞",
+    "PostTimeWindowModeDesc": "設定郵遞車嘅出勤時間。自適應模式自動避開繁忙時段。手動模式畀你自訂時間段。",
+    "MaintenanceTimeWindowModeLabel": "道路維護",
+    "MaintenanceTimeWindowModeDesc": "設定維護車輛嘅出勤時間。自適應模式自動避開繁忙時段。手動模式畀你自訂時間段。",
+    "PolicePatrolTimeWindowModeLabel": "警察巡邏",
+    "PolicePatrolTimeWindowModeDesc": "設定巡邏車嘅出勤時間。自適應模式自動避開繁忙時段。手動模式畀你自訂時間段。緊急呼叫唔受影響。",
+    "ServiceWindowFromHourLabel": "允許開始時間",
+    "ServiceWindowToHourLabel": "允許結束時間",
+    "ServiceTimeWindowModeOff": "關閉",
+    "ServiceTimeWindowModeAdaptive": "自適應",
+    "ServiceTimeWindowModeManual": "手動",
+    "ButtonPositionLabel": "按鈕位置",
+    "ButtonPositionDesc": "選擇TTE按鈕的顯示位置：工具列（傳統）或Universal Mod Menu。",
+    "ButtonPositionToolbar": "工具列（傳統）",
+    "ButtonPositionUMM": "Universal Mod Menu"
 }

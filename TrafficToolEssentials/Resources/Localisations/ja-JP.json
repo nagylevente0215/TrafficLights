@@ -1,4 +1,4 @@
-﻿{
+{
     "General": "一般",
     "KeyBindings": "キー割り当て",
     "IntersectionDefaults": "交差点のデフォルト設定",
@@ -111,5 +111,23 @@
     "ExtraClearTimeEnabledLabel": "交差点クリア時間",
     "ExtraClearTimeEnabledDesc": "市内すべての信号で黄色信号の時間を延長します。車両が交差点をクリアし、新しい車両は進入しません。青い波の同期を維持。グローバル設定——すべてのセーブに適用。",
     "ExtraClearTimeTicksLabel": "追加クリア時間",
-    "ExtraClearTimeTicksDesc": "信号切り替えごとにバニラの黄色(~2秒)に追加する秒数。各ポイント = 約+1秒。0 = バニラ、5 = 約7秒。"
+    "ExtraClearTimeTicksDesc": "信号切り替えごとにバニラの黄色(~2秒)に追加する秒数。各ポイント = 約+1秒。0 = バニラ、5 = 約7秒。",
+    "ServiceTimeWindowsGroup": "サービス車両の出動時間",
+    "GarbageTimeWindowModeLabel": "ごみ収集",
+    "GarbageTimeWindowModeDesc": "ごみ収集車の出動タイミングを設定します。アダプティブはラッシュアワーを自動的に回避します。マニュアルでは時間帯を指定できます。",
+    "PostTimeWindowModeLabel": "郵便配達",
+    "PostTimeWindowModeDesc": "郵便車の出動タイミングを設定します。アダプティブはラッシュアワーを自動的に回避します。マニュアルでは時間帯を指定できます。",
+    "MaintenanceTimeWindowModeLabel": "道路保守",
+    "MaintenanceTimeWindowModeDesc": "保守車両の出動タイミングを設定します。アダプティブはラッシュアワーを自動的に回避します。マニュアルでは時間帯を指定できます。",
+    "PolicePatrolTimeWindowModeLabel": "警察パトロール",
+    "PolicePatrolTimeWindowModeDesc": "パトカーの出動タイミングを設定します。アダプティブはラッシュアワーを自動的に回避します。マニュアルでは時間帯を指定できます。緊急通報には影響しません。",
+    "ServiceWindowFromHourLabel": "許可開始時刻",
+    "ServiceWindowToHourLabel": "許可終了時刻",
+    "ServiceTimeWindowModeOff": "オフ",
+    "ServiceTimeWindowModeAdaptive": "アダプティブ",
+    "ServiceTimeWindowModeManual": "マニュアル",
+    "ButtonPositionLabel": "ボタンの位置",
+    "ButtonPositionDesc": "TTEボタンの表示場所を選択：ツールバー（従来）またはUniversal Mod Menu。",
+    "ButtonPositionToolbar": "ツールバー（従来）",
+    "ButtonPositionUMM": "Universal Mod Menu"
 }

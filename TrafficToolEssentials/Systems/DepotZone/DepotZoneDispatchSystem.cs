@@ -367,17 +367,17 @@ public partial class DepotZoneDispatchSystem : GameSystemBase
     /// Offset 32, TransportDepotAISystem.cs:1053-1055) KONSUMIERT ihn. Mit Intervall 1 (bis V443.40)
     /// lief unser Filter in JEDEM Frame nach TVDS, also garantiert vor jedem TDAI-Read. Diese Garantie
     /// bleibt exakt erhalten, wenn wir im Frame DIREKT VOR jedem TDAI-Lauf laufen: jeder TVDS-Write bis
-    /// TDAI-1 ist dann gefiltert. Jeder andere Offset oeffnet eine 1-3-Frame-Luecke (TVDS-Write kurz vor
-    /// TDAI-Read bleibt ungefiltert => Zone-Depot spawnt fuer fremde Linie). Der einzig verbleibende
-    /// Fall (TVDS und TDAI im SELBEN Frame, TVDS-Offset 0) ist Vorbestand — Mod-Systeme laufen ohnehin
-    /// nach allen Vanilla-Systemen der Phase.
-    /// Formel: (tdaiOffset - 1) mod UPDATE_INTERVAL; bei 32 => 31 &amp; 3 = 3. Aus dem ECHTEN TDAI-System
-    /// gelesen, damit ein CS2-Patch am TDAI-Offset uns mitzieht (DOKTRIN: Mechanismus schlaegt Warnung).
+    /// V444.0 FIX (Durchrutscher-Root-Cause K-1): Die alte Formel (tdaiOffset-1)&3 = 3 liess TTE bei
+    /// Frame 31 laufen, aber TDAI laeuft bei Frame 32 — und in Frame 32 konnte TVDS NEUE Dispatches
+    /// schreiben die TTE nie sah (TTE lief dort nicht). Ergebnis: Zone-Depot spawnte fuer fremde Linien.
+    /// Fix: SELBER Frame wie TDAI (tdaiOffset & 3 = 0) + UpdateBefore in Mod.cs => Reihenfolge
+    /// Frame 32: TVDS → TTE → TDAI. Jeder TVDS-Write wird gefiltert bevor TDAI ihn konsumiert.
+    /// Aus dem ECHTEN TDAI-System gelesen, damit ein CS2-Patch uns mitzieht (Decomp :1053-1056).
     /// </summary>
     public override int GetUpdateOffset(SystemUpdatePhase phase)
     {
         int tdaiOffset = World.GetOrCreateSystemManaged<TransportDepotAISystem>().GetUpdateOffset(phase);
-        return (tdaiOffset - 1) & ((int)UPDATE_INTERVAL - 1);
+        return tdaiOffset & ((int)UPDATE_INTERVAL - 1);
     }
 
     /// <summary>
@@ -435,6 +435,7 @@ public partial class DepotZoneDispatchSystem : GameSystemBase
             m_LastZoneCount = -1;
             m_ZoneIdToEntity.Clear();
             m_DepotToZoneIdDirty = true;  // V401.27: Force rebuild after load
+            m_ZoneCacheForceRefreshCounter = 0;  // V444.0 K-3: sofortiger Force-Refresh nach Load
 
             // V418.88: Clear NativeHash containers to prevent stale Entity keys
             // (dirty-flag alone doesn't clear existing entries before rebuild)

@@ -1,4 +1,4 @@
-﻿{
+{
     "General": "Общее",
     "KeyBindings": "Горячие клавиши",
     "IntersectionDefaults": "Настройки перекрёстков по умолчанию",
@@ -111,5 +111,23 @@
     "ExtraClearTimeEnabledLabel": "Время освобождения перекрёстка",
     "ExtraClearTimeEnabledDesc": "Продлевает жёлтую фазу на всех светофорах города. Транспорт покидает перекрёсток, новый не въезжает. Зелёная волна остаётся синхронной. Глобальная настройка — действует для всех сохранений.",
     "ExtraClearTimeTicksLabel": "Дополнительное время освобождения",
-    "ExtraClearTimeTicksDesc": "Дополнительные секунды поверх ванильной жёлтой фазы (~2с) за каждую смену сигнала. Каждый пункт = прибл. +1 секунда. 0 = ваниль, 5 = прибл. 7 секунд."
+    "ExtraClearTimeTicksDesc": "Дополнительные секунды поверх ванильной жёлтой фазы (~2с) за каждую смену сигнала. Каждый пункт = прибл. +1 секунда. 0 = ваниль, 5 = прибл. 7 секунд.",
+    "ServiceTimeWindowsGroup": "Grafik sluzhebnyh transportnyh sredstv",
+    "GarbageTimeWindowModeLabel": "Vyvoz musora",
+    "GarbageTimeWindowModeDesc": "Kogda musorovozam razresheno vyezzhat'. Adaptivnyj rezhim avtomaticheski izbegaet chasov pik. Ruchnoj pozvolyaet zadat' svoi chasy.",
+    "PostTimeWindowModeLabel": "Dostavka pochty",
+    "PostTimeWindowModeDesc": "Kogda pochtovym mashinam razresheno vyezzhat'. Adaptivnyj rezhim avtomaticheski izbegaet chasov pik. Ruchnoj pozvolyaet zadat' svoi chasy.",
+    "MaintenanceTimeWindowModeLabel": "Obsluzhivanie dorog",
+    "MaintenanceTimeWindowModeDesc": "Kogda mashinam obsluzhivaniya razresheno vyezzhat'. Adaptivnyj rezhim avtomaticheski izbegaet chasov pik. Ruchnoj pozvolyaet zadat' svoi chasy.",
+    "PolicePatrolTimeWindowModeLabel": "Policejskie patruli",
+    "PolicePatrolTimeWindowModeDesc": "Kogda patrulnym mashinam razresheno vyezzhat'. Adaptivnyj rezhim avtomaticheski izbegaet chasov pik. Ruchnoj pozvolyaet zadat' svoi chasy. Ekstrennye vyzovy ne blokiruyutsya.",
+    "ServiceWindowFromHourLabel": "Razresheno s (chas)",
+    "ServiceWindowToHourLabel": "Razresheno do (chas)",
+    "ServiceTimeWindowModeOff": "Vyklyuchen",
+    "ServiceTimeWindowModeAdaptive": "Adaptivnyj",
+    "ServiceTimeWindowModeManual": "Ruchnoj",
+    "ButtonPositionLabel": "Позиция кнопки",
+    "ButtonPositionDesc": "Выберите, где отображается кнопка TTE: на панели инструментов (традиционно) или в Universal Mod Menu.",
+    "ButtonPositionToolbar": "Панель инструментов (традиционно)",
+    "ButtonPositionUMM": "Universal Mod Menu"
 }

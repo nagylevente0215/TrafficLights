@@ -30,6 +30,12 @@ public class Mod : IMod
     /// </summary>
     public static bool HasPathfindingConflict { get; set; }
 
+    // V445.2b: TLE-Fork-Erkennung — wird in OnLoad geprueft, vom Frontend ueber vehicleStats-JSON gelesen.
+    // TLE und seine Forks (gleicher Code-Ursprung wie TTE) kollidieren mit TTE bei Komponenten und
+    // System-Ersetzung. Der User wird per Warn-Banner im Panel informiert.
+    public static bool LegacyForkDetected { get; private set; }
+    public static string LegacyForkName { get; private set; } = "";
+
     // V283: Debug logging helper - only logs when debug setting is enabled
     // Use this for frequent/verbose logging that would impact performance
     public static bool IsDebugLoggingEnabled => m_Settings?.m_DebugLogging == true;
@@ -211,6 +217,11 @@ public class Mod : IMod
         // V282: Removed Type.GetType check for outdated versions - was triggering AV false positives
         // The old BepInEx-based "Traffic Lights Enhancement Alpha" is no longer in circulation
 
+        // V445.2b: TLE-Fork-Erkennung — TLE und Forks teilen den gleichen Code-Ursprung wie TTE,
+        // kollidieren aber bei Komponenten (CustomTrafficLights) und System-Ersetzung (TrafficLightSystem).
+        // Zwei Mods die dasselbe System ersetzen verursachen Race-Conditions (verschwundene Ampeln, Deadlocks).
+        DetectLegacyForks();
+
         if (GameManager.instance.modManager.TryGetExecutableAsset(this, out var asset))
         {
             LogDebug($"Current mod asset at {asset.path}");
@@ -256,6 +267,12 @@ public class Mod : IMod
         // V442.53: Pathfinding-Kosten-Modifikation (Simulationseinstellungen)
         m_World.GetOrCreateSystemManaged<C2VM.TrafficToolEssentials.Systems.PathfindCostModifierSystem>();
 
+        // V444.0: Service Time Windows — blockiert Service-Dispatch ausserhalb konfigurierter Zeitfenster
+        m_World.GetOrCreateSystemManaged<C2VM.TrafficToolEssentials.Systems.ServiceTimeWindow.ServiceTimeWindowSystem>();
+
+        // V445.0: Service-Fahrzeug-Bedarf — "Wie viele Fahrzeuge braucht die Stadt?" (Bedarfsleiste im IV-Tab)
+        m_World.GetOrCreateSystemManaged<C2VM.TrafficToolEssentials.Systems.ServiceTimeWindow.ServiceDemandSystem>();
+
         m_Settings = new TrafficToolEssentialsSettings(this); // V443.29
         m_Settings.LogSettingsDiffIfChanged(); // V442.48 (N2): Boot-Zeile — Settings einmal loggen
 
@@ -280,6 +297,36 @@ public class Mod : IMod
     /// Cleans up legacy files from the old mod name (C2VM.TrafficLightsEnhancement).
     /// This is now a backup - the static constructor should have already handled migration.
     /// </summary>
+    // V445.2b: Prueft ob ein TLE-Fork geladen ist (Assembly-Name oder Typ-Signatur).
+    // TLE und alle Forks teilen den gleichen Code-Ursprung (C2VM.TrafficLightsEnhancement) und
+    // kollidieren mit TTE bei System-Ersetzung + Entity-Komponenten. Ergebnis in LegacyForkDetected.
+    // V445.2b: Erkennung per Assembly-NAME — gezielt, kein Reflection-Scan (Performance bei grossen
+    // Modpacks; kein Risiko fuer False Positives bei Mods die zufaellig aehnliche Typen haben).
+    // Alle bekannten TLE-Forks behalten den "TrafficLightsEnhancement"-Namen im Assembly.
+    private static void DetectLegacyForks()
+    {
+        try
+        {
+            var ownAsm = typeof(Mod).Assembly;
+            foreach (var asm in System.AppDomain.CurrentDomain.GetAssemblies())
+            {
+                if (asm == ownAsm) continue;
+                string name = asm.GetName().Name ?? "";
+                if (name.Contains("TrafficLightsEnhancement") || name.Contains("TrafficLightEnhancement"))
+                {
+                    LegacyForkDetected = true;
+                    LegacyForkName = name;
+                    LogWarn($"[TTE] Mod-Konflikt: '{name}' erkannt. TTE und TLE/Forks teilen denselben Code-Kern und koennen nicht gleichzeitig laufen. Bitte einen der beiden deaktivieren.");
+                    return;
+                }
+            }
+        }
+        catch (System.Exception ex)
+        {
+            LogDebug($"[TTE] Fork detection failed: {ex.Message}");
+        }
+    }
+
     private void CleanupLegacyFiles()
     {
         
@@ -368,6 +415,21 @@ public class Mod : IMod
         // Systemen der Phase landen (Decomp UpdateSystem.cs:39-47). Das System filtert die von TVDS
         // befuellten Depot-Buffer, bevor TDAI sie konsumiert; Update-Takt/Offset s. DepotZoneDispatchSystem.GetUpdateOffset.
         updateSystem.UpdateAt<C2VM.TrafficToolEssentials.Systems.DepotZone.DepotZoneDispatchSystem>(SystemUpdatePhase.GameSimulation);
+        // V444.0 FIX (Durchrutscher K-1): DZDS muss VOR TDAI im selben Frame laufen (Offset jetzt = TDAI-Offset & 3).
+        // Ohne dieses UpdateBefore laeuft DZDS per Registrierungs-Index NACH TDAI, und TDAI spawnt ungefiltert.
+        updateSystem.UpdateBefore<C2VM.TrafficToolEssentials.Systems.DepotZone.DepotZoneDispatchSystem, Game.Simulation.TransportDepotAISystem>(SystemUpdatePhase.GameSimulation);
+
+        // V444.0: Service Time Windows — MUSS VOR den 4 Dispatch-Systemen laufen (Pre-Dispatch Cooldown).
+        // Mechanismus: m_Cooldown=2 blockiert SimulationUtils.TickServiceRequest (Decomp :180-186).
+        updateSystem.UpdateAt<C2VM.TrafficToolEssentials.Systems.ServiceTimeWindow.ServiceTimeWindowSystem>(SystemUpdatePhase.GameSimulation);
+        updateSystem.UpdateBefore<C2VM.TrafficToolEssentials.Systems.ServiceTimeWindow.ServiceTimeWindowSystem, Game.Simulation.GarbageCollectorDispatchSystem>(SystemUpdatePhase.GameSimulation);
+        updateSystem.UpdateBefore<C2VM.TrafficToolEssentials.Systems.ServiceTimeWindow.ServiceTimeWindowSystem, Game.Simulation.PostVanDispatchSystem>(SystemUpdatePhase.GameSimulation);
+        updateSystem.UpdateBefore<C2VM.TrafficToolEssentials.Systems.ServiceTimeWindow.ServiceTimeWindowSystem, Game.Simulation.MaintenanceVehicleDispatchSystem>(SystemUpdatePhase.GameSimulation);
+        updateSystem.UpdateBefore<C2VM.TrafficToolEssentials.Systems.ServiceTimeWindow.ServiceTimeWindowSystem, Game.Simulation.PolicePatrolDispatchSystem>(SystemUpdatePhase.GameSimulation);
+
+        // V445.0: Service-Fahrzeug-Bedarf — reine Beobachtung (RO-Zaehl-Jobs auf ServiceRequest/Dispatched), kein
+        // UpdateBefore noetig: die Job-Handles haengen ueber das Entities-Dependency-System hinter den Dispatch-Writern.
+        updateSystem.UpdateAt<C2VM.TrafficToolEssentials.Systems.ServiceTimeWindow.ServiceDemandSystem>(SystemUpdatePhase.GameSimulation);
 
         // V442.53: Pathfinding-Kosten-Modifikation. V442.95-Korrektur (stale seit V442.58):
         // OnUpdate LAEUFT im Spiel als Watchdog (~alle 4s, Enabled=true ab OnGameLoadingComplete,

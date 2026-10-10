@@ -1,4 +1,4 @@
-﻿{
+{
     "General": "Geral",
     "KeyBindings": "Atalhos de teclado",
     "IntersectionDefaults": "Padrões de interseção",
@@ -111,5 +111,23 @@
     "ExtraClearTimeEnabledLabel": "Tempo de limpeza do cruzamento",
     "ExtraClearTimeEnabledDesc": "Estende a fase amarela em todos os semáforos da cidade. Veículos liberam a interseção, novos param de entrar. Onda verde permanece sincronizada. Configuração global — aplica-se a todos os jogos salvos.",
     "ExtraClearTimeTicksLabel": "Tempo de limpeza extra",
-    "ExtraClearTimeTicksDesc": "Segundos extras sobre a fase amarela vanilla (~2s) por mudança de sinal. Cada ponto = aprox. +1 segundo. 0 = vanilla, 5 = aprox. 7 segundos."
+    "ExtraClearTimeTicksDesc": "Segundos extras sobre a fase amarela vanilla (~2s) por mudança de sinal. Cada ponto = aprox. +1 segundo. 0 = vanilla, 5 = aprox. 7 segundos.",
+    "ServiceTimeWindowsGroup": "Horarios de veiculos de servico",
+    "GarbageTimeWindowModeLabel": "Coleta de lixo",
+    "GarbageTimeWindowModeDesc": "Quando os caminhoes de lixo podem ser enviados. Adaptativo evita automaticamente os horarios de pico. Manual permite definir horarios especificos.",
+    "PostTimeWindowModeLabel": "Entrega de correspondencia",
+    "PostTimeWindowModeDesc": "Quando os veiculos de correio podem ser enviados. Adaptativo evita automaticamente os horarios de pico. Manual permite definir horarios especificos.",
+    "MaintenanceTimeWindowModeLabel": "Manutencao viaria",
+    "MaintenanceTimeWindowModeDesc": "Quando os veiculos de manutencao podem ser enviados. Adaptativo evita automaticamente os horarios de pico. Manual permite definir horarios especificos.",
+    "PolicePatrolTimeWindowModeLabel": "Patrulhas policiais",
+    "PolicePatrolTimeWindowModeDesc": "Quando as viaturas de patrulha podem ser enviadas. Adaptativo evita automaticamente os horarios de pico. Manual permite definir horarios especificos. Chamadas de emergencia nunca sao afetadas.",
+    "ServiceWindowFromHourLabel": "Permitido a partir de (hora)",
+    "ServiceWindowToHourLabel": "Permitido ate (hora)",
+    "ServiceTimeWindowModeOff": "Desativado",
+    "ServiceTimeWindowModeAdaptive": "Adaptativo",
+    "ServiceTimeWindowModeManual": "Manual",
+    "ButtonPositionLabel": "Posição do botão",
+    "ButtonPositionDesc": "Escolha onde o botão do TTE aparece: na barra de ferramentas (tradicional) ou no Universal Mod Menu.",
+    "ButtonPositionToolbar": "Barra de ferramentas (tradicional)",
+    "ButtonPositionUMM": "Universal Mod Menu"
 }

@@ -6,6 +6,7 @@ import { bindValue, useValue } from 'cs2/api';
 import { getModule } from 'cs2/modding';
 
 import { MainPanelState } from '@/constants';
+import { buttonPosition$ } from '../../index';
 
 import Header from './header';
 import Content from './content';
@@ -22,6 +23,7 @@ import type { TransitTab } from '@/components/transit-operations'; // V443.31: R
 import DepotZonesPanel from '@/components/depot-zones';
 import FlowRiversPanel from '@/components/flow-rivers'; // V427.1: Flow Rivers
 import SimSettingsPanel from '@/components/sim-settings'; // V442.55: Simulationseinstellungen
+import TrafficRulesPanel from '@/components/traffic-rules'; // V444.0: Traffic Rules
 
 // Import TTE icon - webpack resolves to actual path
 import tteIconPath from '@/assets/tte-icon.svg';
@@ -126,6 +128,7 @@ type TransitTabRequest = { tab: TransitTab; seq: number } | null;
 
 export default function MainPanel() {
   const [showFloatingButton, setShowFloatingButton] = useState(false);
+  const btnPositionMode = useValue(buttonPosition$); // V445.3: 0=Toolbar, 1=UMM
   const [showPanel, setShowPanel] = useState(false);
   const [showGreenWavePanel, setShowGreenWavePanel] = useState(false);
   const [showMobilityHubPanel, setShowMobilityHubPanel] = useState(false);
@@ -134,6 +137,7 @@ export default function MainPanel() {
   const [showFlowRiversPanel, setShowFlowRiversPanel] = useState(false);
   // V442.55: Simulationseinstellungen Panel state
   const [showSimSettingsPanel, setShowSimSettingsPanel] = useState(false);
+  const [showTrafficRulesPanel, setShowTrafficRulesPanel] = useState(false); // V444.0
   // V443.31: Reiter-Anforderung per Hotkey fuer die Verkehrsleitzentrale (neues Objekt je Kommando,
   // null sobald das Fenster schliesst — ein spaeteres manuelles Oeffnen startet wieder auf "Übersicht")
   const [transitTabRequest, setTransitTabRequest] = useState<TransitTabRequest>(null);
@@ -173,6 +177,7 @@ export default function MainPanel() {
     setShowMobilityHubPanel(false);
     setShowFlowRiversPanel(false); // V427.1
     setShowSimSettingsPanel(false); // V442.55
+    setShowTrafficRulesPanel(false); // V444.0
 
     // Dragging state auch resetten
     setDragging(false);
@@ -221,6 +226,7 @@ export default function MainPanel() {
       setShowMobilityHubPanel(false);
       setShowFlowRiversPanel(false); // V427.1
       setShowSimSettingsPanel(false); // V442.55
+      setShowTrafficRulesPanel(false); // V444.0
     }
   }, [panel.state]);
 
@@ -324,6 +330,8 @@ export default function MainPanel() {
   // V442.55: Sim Settings handlers
   const handleOpenSimSettings = useCallback(() => setShowSimSettingsPanel(true), []);
   const handleCloseSimSettings = useCallback(() => setShowSimSettingsPanel(false), []);
+  const handleOpenTrafficRules = useCallback(() => setShowTrafficRulesPanel(true), []); // V444.0
+  const handleCloseTrafficRules = useCallback(() => setShowTrafficRulesPanel(false), []); // V444.0
 
   // V443.31: Hotkey-Kommandos ausfuehren (Backend: UISystem.KeyBindings.cs, PushPanelCommand).
   // Regeln, in dieser Reihenfolge:
@@ -400,11 +408,12 @@ export default function MainPanel() {
   const greenWaveVisible = (panel.state == MainPanelState.Main || panel.state == MainPanelState.IntersectionMonitor || panel.state == MainPanelState.CustomPhase) && showGreenWavePanel;
   const transitVisible = showTransitPanel && !hideTransitPanel;
   const mainCloseable = showPanel && panel.state != MainPanelState.CustomPhase;
-  const escClosable = showSimSettingsPanel || showFlowRiversPanel || showDepotZonesPanel
+  const escClosable = showTrafficRulesPanel || showSimSettingsPanel || showFlowRiversPanel || showDepotZonesPanel
     || transitVisible || showMobilityHubPanel || greenWaveVisible || mainCloseable;
 
   const escCloseHandler = useCallback(() => {
     // V442.55: SimSettings ist das rechteste Panel nach Flow Rivers — ESC schliesst rechts->links
+    if (showTrafficRulesPanel) { handleCloseTrafficRules(); return; } // V444.0: rechtestes Panel
     if (showSimSettingsPanel) { handleCloseSimSettings(); return; }
     if (showFlowRiversPanel) { handleCloseFlowRivers(); return; }
     if (showDepotZonesPanel) { handleCloseDepotZones(); return; }
@@ -415,9 +424,9 @@ export default function MainPanel() {
       // identisch zum FloatingButton-Klick bei offenem Panel (eine Formel-Quelle des Schliessens)
       engine.call("C2VM.TLE.CallSetMainPanelState", JSON.stringify({value: `${MainPanelState.Hidden}`}));
     }
-  }, [showSimSettingsPanel, showFlowRiversPanel, showDepotZonesPanel, showTransitPanel, hideTransitPanel,
+  }, [showTrafficRulesPanel, showSimSettingsPanel, showFlowRiversPanel, showDepotZonesPanel, showTransitPanel, hideTransitPanel,
       showMobilityHubPanel, greenWaveVisible, showPanel, panel.state,
-      handleCloseSimSettings, handleCloseFlowRivers, handleCloseDepotZones, handleCloseTransitOps,
+      handleCloseTrafficRules, handleCloseSimSettings, handleCloseFlowRivers, handleCloseDepotZones, handleCloseTransitOps,
       handleCloseMobilityHub, handleCloseGreenWave]);
 
   // Objekt-Identitaet stabil halten — der Consumer vergleicht actions shallow (React.memo)
@@ -442,7 +451,7 @@ export default function MainPanel() {
   useEffect(() => {
     if (tteInfoviewActive) setEscEpoch(e => e + 1);
   }, [tteInfoviewActive]);
-  const escAttachKey = `${escEpoch}|${showSimSettingsPanel ? 1 : 0}${showFlowRiversPanel ? 1 : 0}${showDepotZonesPanel ? 1 : 0}${transitVisible ? 1 : 0}${showMobilityHubPanel ? 1 : 0}${greenWaveVisible ? 1 : 0}${mainCloseable ? 1 : 0}`;
+  const escAttachKey = `${escEpoch}|${showTrafficRulesPanel ? 1 : 0}${showSimSettingsPanel ? 1 : 0}${showFlowRiversPanel ? 1 : 0}${showDepotZonesPanel ? 1 : 0}${transitVisible ? 1 : 0}${showMobilityHubPanel ? 1 : 0}${greenWaveVisible ? 1 : 0}${mainCloseable ? 1 : 0}`;
 
   return (
     <>
@@ -452,8 +461,9 @@ export default function MainPanel() {
       {VanillaInputActionConsumer && escClosable && (
         <VanillaInputActionConsumer key={escAttachKey} actions={escActions} ignoreFocusState={true} />
       )}
+      {/* V445.3: FloatingButton versteckt sich im UMM-Modus (Button ist dann im UMM-Panel) */}
       <FloatingButton
-        show={showFloatingButton}
+        show={showFloatingButton && btnPositionMode !== 1}
         src={tteIconPath}
         tooltip={panel.title}
         onClick={floatingButtonClickHandler}
@@ -468,7 +478,7 @@ export default function MainPanel() {
           {panel.state == MainPanelState.IntersectionMonitor && <Header title={panel.title} image={tteIconPath} onMouseDown={mouseDownHandler} />}
 
           {/* FUNCTION SELECTION */}
-          {panel.state == MainPanelState.FunctionSelection && <FunctionSelection onOpenMobilityHub={handleOpenMobilityHub} onOpenTransitOps={handleOpenTransitOps} onOpenFlowRivers={handleOpenFlowRivers} onOpenSimSettings={handleOpenSimSettings} />}
+          {panel.state == MainPanelState.FunctionSelection && <FunctionSelection onOpenMobilityHub={handleOpenMobilityHub} onOpenTransitOps={handleOpenTransitOps} onOpenFlowRivers={handleOpenFlowRivers} onOpenSimSettings={handleOpenSimSettings} onOpenTrafficRules={handleOpenTrafficRules} />}
 
           {/* V419.27: JUNCTION SELECTION - Neues Panel für Empty State */}
           {panel.state == MainPanelState.Empty && <JunctionSelection />}
@@ -546,6 +556,11 @@ export default function MainPanel() {
         {showSimSettingsPanel && (
           <GreenWaveContainer>
             <SimSettingsPanel onClose={handleCloseSimSettings} />
+          </GreenWaveContainer>
+        )}
+        {showTrafficRulesPanel && (
+          <GreenWaveContainer>
+            <TrafficRulesPanel onClose={handleCloseTrafficRules} />
           </GreenWaveContainer>
         )}
       </ToolWrapper>

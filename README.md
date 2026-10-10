@@ -2,29 +2,30 @@
 
 A comprehensive traffic management mod for Cities: Skylines II.
 
-Customize traffic light phases, synchronize green waves, visualize real-time traffic flow, adjust pathfinding costs, manage transit depot zones, and monitor city-wide traffic statistics.
+Customize traffic light phases, synchronize green waves, control service vehicle dispatch, visualize real-time traffic flow, adjust pathfinding costs, manage transit depot zones, and monitor city-wide traffic statistics.
 
 **Compatibility:** Version 1.6.*
 
-## Latest Update: 3.2.4 "Thistle"
+## Latest Update: 3.3.0 "Vervain"
 
 ### New Features
 
-- **Extra Clear Time:** Adjustable extended yellow phase (0-5 extra seconds) for all intersection types including Green Wave
-- **Green Wave Phase Overlay:** Live map on the dashboard showing each member's current phase with color-coded rings
-- **Green Wave Standalone Wave:** Corridor visualization directly from the Flow Rivers panel
+- **Traffic Rules (Beta):** Control when service vehicles are dispatched. Four service types with Off, Adaptive and Manual modes. Vehicles are recalled during blocked hours. Per-savegame settings. Emergency services are never affected
+- **Fleet Recommendation:** Demand bar showing how many vehicles the city needs compared to your fleet. Color coded, click tiles to open the corresponding build menu
+- **Universal Mod Menu:** Option to move the mod button into the Universal Mod Menu
+- **Redesigned Top Buttons compatibility:** Toolbar button inherits vanilla styling, so visual mods apply automatically
+- **Hover tooltips:** Info banner and hover descriptions across all Traffic Operations Center tabs and the Traffic Rules panel
+- **Mod conflict detection:** Detects mods with a shared codebase (TLE and its forks) and shows a warning
 
 ### Improvements
 
-- **Green Wave Sync (Major Rewrite):** Deterministic sync with +1 slot (67ms) precision. Bucket sync on every load, self-healing saves
-- **Performance:** Flow Rivers 80-175ms stall eliminated, GW sync up to 50x fewer lookups, gizmo 75% fewer rebuilds, Burst traffic flow job, 6 GC sources eliminated
-- **Localization:** 335 translations across 13 languages
+- Self-Adjusting Phase Durations graduated from Beta
 
 ### Bug Fixes
 
-- **Intersections:** Selecting no longer disrupts signals, phase removal no longer releases all traffic
-- **Crosswalks:** Ghost crosswalks identified via vanilla composition, level crossings blocked from custom phase mode
-- **Stability:** Emoji corruption fixed, 4 data race conditions fixed, phantom traffic flow eliminated
+- **Green Wave:** Empty custom phase list caused signals to loop between off and reset. Saves heal automatically
+- **Service vehicles:** Helicopter units no longer inflate ground vehicle counters
+- **Depot Zones:** Dispatch timing edge case and zone cache reset after loading fixed
 
 ## Features
 
@@ -36,7 +37,7 @@ Customize traffic light phases, synchronize green waves, visualize real-time tra
 - Copy and Paste phases between intersections
 - Priority options: track, public transport, pedestrians
 
-### Self-Adjusting Phase Durations (Beta)
+### Self-Adjusting Phase Durations
 
 - Automatic optimization based on measured traffic demand
 - Three modes: Coarse (steady), Standard (balanced), Precise (reactive)
@@ -50,6 +51,16 @@ Customize traffic light phases, synchronize green waves, visualize real-time tra
 - Deterministic sync with +1 slot (67ms) precision and custom offsets
 - Live dashboard with color-coded indicators and phase overlay map
 - Standalone wave corridor visualization in Flow Rivers panel
+
+### Traffic Rules (Beta)
+
+- Control when service vehicles are dispatched
+- Four service types: garbage, post, maintenance, police patrol
+- Three modes each: Off, Adaptive (detects rush hours), Manual (custom time window)
+- Vehicles are recalled to depots during blocked hours
+- Rush progress bar, live countdown, configurable lead time
+- Per-service 24-hour activity charts
+- Settings stored per savegame, emergency services never affected
 
 ### Depot Zones
 
@@ -65,6 +76,16 @@ Customize traffic light phases, synchronize green waves, visualize real-time tra
 - Destination hotspot clusters
 - Time-of-day slider for historical playback
 
+### Traffic Control Center
+
+- City-wide traffic overview dashboard
+- Public transport and individual traffic statistics
+- Fleet recommendation with service demand analysis
+- Per-intersection 24-hour traffic history
+- Vehicle breakdown: cars, trucks, cargo, bicycles, service vehicles
+- Transit operations with per-line statistics
+- Hover tooltips on all elements
+
 ### Simulation Settings
 
 - **Extra Clear Time:** Extended yellow phase (0-5 extra seconds) for safer intersections
@@ -72,14 +93,6 @@ Customize traffic light phases, synchronize green waves, visualize real-time tra
 - Affects new routes city-wide
 - Auto-detects Realistic PathFinding and Custom Vehicle Pathfind
 - Available in mod options and in-game
-
-### Traffic Control Center
-
-- City-wide traffic overview dashboard
-- Public transport and individual traffic statistics
-- Per-intersection 24-hour traffic history
-- Vehicle breakdown: cars, trucks, cargo, bicycles, service vehicles
-- Transit operations with per-line statistics
 
 ### 15 Languages
 

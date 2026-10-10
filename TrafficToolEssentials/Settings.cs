@@ -14,7 +14,7 @@ namespace C2VM.TrafficToolEssentials;
 // NamedAsset der ~232k Bestands-.coc-Dateien. NIE nameof verwenden!
 [FileLocation("ModsSettings/C2VM.TrafficToolEssentials/TrafficToolEssentials")]
 [SettingsUITabOrder(kTabGeneral, kTabKeyBindings)]
-[SettingsUIGroupOrder(kGroupGeneral, kGroupIntersectionDefaults, kGroupFeatures, kGroupSimulation, kGroupAdvanced, kGroupAbout, kGroupKeyBindingGeneral, kGroupKeyBindingTrafficCenter, kGroupKeyBindingFeatures, kGroupKeyBindingReset)] // V443.31: Tastenbelegung in 3 Gruppen
+[SettingsUIGroupOrder(kGroupGeneral, kGroupIntersectionDefaults, kGroupFeatures, kGroupSimulation, kGroupAdvanced, kGroupAbout, kGroupKeyBindingGeneral, kGroupKeyBindingTrafficCenter, kGroupKeyBindingFeatures, kGroupKeyBindingReset)] // V444.2: ServiceTimeWindows ENTFERNT (jetzt pro Savegame auf ECS Manager-Entity, nicht mehr in .coc)
 [SettingsUIShowGroupName]
 public class TrafficToolEssentialsSettings : ModSetting
 {
@@ -36,6 +36,9 @@ public class TrafficToolEssentialsSettings : ModSetting
     public const string kGroupFeatures = "GroupFeatures";
 
     public const string kGroupSimulation = "GroupSimulation";
+
+    // V444.0: Service Time Windows — Zeitfenster fuer Service-Fahrzeuge (Traffic Rules)
+    public const string kGroupServiceTimeWindows = "GroupServiceTimeWindows";
 
     public const string kGroupAdvanced = "GroupAdvanced";
 
@@ -71,6 +74,12 @@ public class TrafficToolEssentialsSettings : ModSetting
     public const string kKeyboardBindingFlowRiversToggle = "KeyboardBindingFlowRiversToggle";
 
     public const string kKeyboardBindingSimSettingsToggle = "KeyboardBindingSimSettingsToggle";
+
+    // V444.0: Service Time Window Mode — Off/Adaptive/Manual pro Service-Typ
+    public enum ServiceTimeWindowMode { Off = 0, Adaptive = 1, Manual = 2 }
+
+    // V445.3: Button-Position — Toolbar (traditionell) oder Universal Mod Menu
+    public enum ButtonPositionMode { Toolbar = 0, UniversalModMenu = 1 }
 
     public struct Values
     {
@@ -160,6 +169,21 @@ public class TrafficToolEssentialsSettings : ModSetting
 
     [SettingsUIHideByCondition(typeof(TrafficToolEssentialsSettings), "IsTrue")]
     public bool m_CompatibilityMode { get; private set; }
+
+    // V445.3: Button-Position (Toolbar oder Universal Mod Menu).
+    // Wirkt nach Neustart (GetterValueBinding wird nicht manuell gepusht).
+    [SettingsUISection(kTabGeneral, kGroupGeneral)]
+    public ButtonPositionMode m_ButtonPositionOption
+    {
+        get => m_ButtonPosition;
+        set
+        {
+            // Clamp auf gueltige Werte (korrupte .coc koennte ungueltige Enum-Werte liefern)
+            m_ButtonPosition = (value >= ButtonPositionMode.Toolbar && value <= ButtonPositionMode.UniversalModMenu)
+                ? value : ButtonPositionMode.Toolbar;
+        }
+    }
+    public ButtonPositionMode m_ButtonPosition { get; private set; } = ButtonPositionMode.Toolbar;
 
     [SettingsUISection(kTabGeneral, kGroupAbout)]
     public string m_ReleaseChannel => IsNotCanary() ? "Stable" : "Canary";
@@ -412,6 +436,136 @@ public class TrafficToolEssentialsSettings : ModSetting
 
     /// <summary>V443.48: Slider disabled wenn Extra Clear Time deaktiviert.</summary>
     public bool IsExtraClearTimeDisabled() => !m_ExtraClearTimeEnabled;
+
+    // ═══════════════════════════════════════════════════════════════
+    // V444.0: SERVICE TIME WINDOWS — Zeitfenster fuer Service-Fahrzeuge
+    // Pro Service-Typ: Mode (Off/Adaptive/Manual) + von/bis Stunde (nur fuer Manual).
+    // Mechanismus: Pre-Dispatch Cooldown Injection (ServiceRequest.m_Cooldown=2 blockiert
+    // TickServiceRequest, SimulationUtils.cs:180-186). Decomp-belegt, Savegame-neutral.
+    // ═══════════════════════════════════════════════════════════════
+
+    // --- Garbage (Muellabfuhr) ---
+    // V444.2: STW-Settings jetzt pro Savegame auf ECS Manager-Entity — Options-Menue-Eintraege versteckt.
+    // Felder bleiben als Dead Code fuer .coc-Kompatibilitaet (alte Dateien lesen sich weiterhin ohne Fehler).
+    [SettingsUIHideByCondition(typeof(TrafficToolEssentialsSettings), "IsTrue")]
+    public ServiceTimeWindowMode m_GarbageTimeWindowModeOption
+    {
+        get => m_GarbageTimeWindowMode;
+        set { m_GarbageTimeWindowMode = value; Systems.UI.UISystem.m_SimSettingsStateBinding?.Update(); }
+    }
+    [SettingsUIHideByCondition(typeof(TrafficToolEssentialsSettings), "IsTrue")]
+    public ServiceTimeWindowMode m_GarbageTimeWindowMode { get; private set; }
+
+    // V444.0: From/To-Slider nur im Ingame-Panel, NICHT im Options-Menue (zu viel Platz, Jens [1])
+    [SettingsUIHideByCondition(typeof(TrafficToolEssentialsSettings), "IsTrue")]
+    public int m_GarbageWindowFromHourOption
+    {
+        get => m_GarbageWindowFromHour;
+        set { m_GarbageWindowFromHour = System.Math.Clamp(value, 0, 23); Systems.UI.UISystem.m_SimSettingsStateBinding?.Update(); }
+    }
+    [SettingsUIHideByCondition(typeof(TrafficToolEssentialsSettings), "IsTrue")]
+    public int m_GarbageWindowFromHour { get; private set; }
+
+    [SettingsUIHideByCondition(typeof(TrafficToolEssentialsSettings), "IsTrue")]
+    public int m_GarbageWindowToHourOption
+    {
+        get => m_GarbageWindowToHour;
+        set { m_GarbageWindowToHour = System.Math.Clamp(value, 0, 23); Systems.UI.UISystem.m_SimSettingsStateBinding?.Update(); }
+    }
+    [SettingsUIHideByCondition(typeof(TrafficToolEssentialsSettings), "IsTrue")]
+    public int m_GarbageWindowToHour { get; private set; }
+
+    public bool IsGarbageWindowNotManual() => m_GarbageTimeWindowMode != ServiceTimeWindowMode.Manual;
+
+    // --- Post (Briefzustellung) ---
+    [SettingsUIHideByCondition(typeof(TrafficToolEssentialsSettings), "IsTrue")] // V444.2: versteckt (ECS)
+    public ServiceTimeWindowMode m_PostTimeWindowModeOption
+    {
+        get => m_PostTimeWindowMode;
+        set { m_PostTimeWindowMode = value; Systems.UI.UISystem.m_SimSettingsStateBinding?.Update(); }
+    }
+    [SettingsUIHideByCondition(typeof(TrafficToolEssentialsSettings), "IsTrue")]
+    public ServiceTimeWindowMode m_PostTimeWindowMode { get; private set; }
+
+    [SettingsUIHideByCondition(typeof(TrafficToolEssentialsSettings), "IsTrue")]
+    public int m_PostWindowFromHourOption
+    {
+        get => m_PostWindowFromHour;
+        set { m_PostWindowFromHour = System.Math.Clamp(value, 0, 23); Systems.UI.UISystem.m_SimSettingsStateBinding?.Update(); }
+    }
+    [SettingsUIHideByCondition(typeof(TrafficToolEssentialsSettings), "IsTrue")]
+    public int m_PostWindowFromHour { get; private set; }
+
+    [SettingsUIHideByCondition(typeof(TrafficToolEssentialsSettings), "IsTrue")]
+    public int m_PostWindowToHourOption
+    {
+        get => m_PostWindowToHour;
+        set { m_PostWindowToHour = System.Math.Clamp(value, 0, 23); Systems.UI.UISystem.m_SimSettingsStateBinding?.Update(); }
+    }
+    [SettingsUIHideByCondition(typeof(TrafficToolEssentialsSettings), "IsTrue")]
+    public int m_PostWindowToHour { get; private set; }
+
+    public bool IsPostWindowNotManual() => m_PostTimeWindowMode != ServiceTimeWindowMode.Manual;
+
+    // --- Maintenance (Strassenwartung) ---
+    [SettingsUIHideByCondition(typeof(TrafficToolEssentialsSettings), "IsTrue")] // V444.2: versteckt (ECS)
+    public ServiceTimeWindowMode m_MaintenanceTimeWindowModeOption
+    {
+        get => m_MaintenanceTimeWindowMode;
+        set { m_MaintenanceTimeWindowMode = value; Systems.UI.UISystem.m_SimSettingsStateBinding?.Update(); }
+    }
+    [SettingsUIHideByCondition(typeof(TrafficToolEssentialsSettings), "IsTrue")]
+    public ServiceTimeWindowMode m_MaintenanceTimeWindowMode { get; private set; }
+
+    [SettingsUIHideByCondition(typeof(TrafficToolEssentialsSettings), "IsTrue")]
+    public int m_MaintenanceWindowFromHourOption
+    {
+        get => m_MaintenanceWindowFromHour;
+        set { m_MaintenanceWindowFromHour = System.Math.Clamp(value, 0, 23); Systems.UI.UISystem.m_SimSettingsStateBinding?.Update(); }
+    }
+    [SettingsUIHideByCondition(typeof(TrafficToolEssentialsSettings), "IsTrue")]
+    public int m_MaintenanceWindowFromHour { get; private set; }
+
+    [SettingsUIHideByCondition(typeof(TrafficToolEssentialsSettings), "IsTrue")]
+    public int m_MaintenanceWindowToHourOption
+    {
+        get => m_MaintenanceWindowToHour;
+        set { m_MaintenanceWindowToHour = System.Math.Clamp(value, 0, 23); Systems.UI.UISystem.m_SimSettingsStateBinding?.Update(); }
+    }
+    [SettingsUIHideByCondition(typeof(TrafficToolEssentialsSettings), "IsTrue")]
+    public int m_MaintenanceWindowToHour { get; private set; }
+
+    public bool IsMaintenanceWindowNotManual() => m_MaintenanceTimeWindowMode != ServiceTimeWindowMode.Manual;
+
+    // --- Police Patrol (Polizeistreife) ---
+    [SettingsUIHideByCondition(typeof(TrafficToolEssentialsSettings), "IsTrue")] // V444.2: versteckt (ECS)
+    public ServiceTimeWindowMode m_PolicePatrolTimeWindowModeOption
+    {
+        get => m_PolicePatrolTimeWindowMode;
+        set { m_PolicePatrolTimeWindowMode = value; Systems.UI.UISystem.m_SimSettingsStateBinding?.Update(); }
+    }
+    [SettingsUIHideByCondition(typeof(TrafficToolEssentialsSettings), "IsTrue")]
+    public ServiceTimeWindowMode m_PolicePatrolTimeWindowMode { get; private set; }
+
+    [SettingsUIHideByCondition(typeof(TrafficToolEssentialsSettings), "IsTrue")]
+    public int m_PolicePatrolWindowFromHourOption
+    {
+        get => m_PolicePatrolWindowFromHour;
+        set { m_PolicePatrolWindowFromHour = System.Math.Clamp(value, 0, 23); Systems.UI.UISystem.m_SimSettingsStateBinding?.Update(); }
+    }
+    [SettingsUIHideByCondition(typeof(TrafficToolEssentialsSettings), "IsTrue")]
+    public int m_PolicePatrolWindowFromHour { get; private set; }
+
+    [SettingsUIHideByCondition(typeof(TrafficToolEssentialsSettings), "IsTrue")]
+    public int m_PolicePatrolWindowToHourOption
+    {
+        get => m_PolicePatrolWindowToHour;
+        set { m_PolicePatrolWindowToHour = System.Math.Clamp(value, 0, 23); Systems.UI.UISystem.m_SimSettingsStateBinding?.Update(); }
+    }
+    [SettingsUIHideByCondition(typeof(TrafficToolEssentialsSettings), "IsTrue")]
+    public int m_PolicePatrolWindowToHour { get; private set; }
+
+    public bool IsPolicePatrolWindowNotManual() => m_PolicePatrolTimeWindowMode != ServiceTimeWindowMode.Manual;
 
     /// <summary>
     /// V442.53: Live-Anwendung der Pathfinding-Kosten bei Slider-Aenderung.
@@ -740,6 +894,19 @@ public class TrafficToolEssentialsSettings : ModSetting
         m_LaneCrossCostScale = 100;       // V442.54: 100% = Vanilla (Comfort 2)
         m_ExtraClearTimeEnabled = false;  // V443.48: Default deaktiviert (Legacy-Verhalten)
         m_ExtraClearTimeTicks = 0;        // V443.49: 0 = Vanilla-Gelb (Basis 2 Ticks), Slider addiert obendrauf
+        // V444.0: Service Time Windows — alle Off per Default (bestehendes Verhalten)
+        m_GarbageTimeWindowMode = ServiceTimeWindowMode.Off;
+        m_GarbageWindowFromHour = 22;     // Default: Nachtarbeit 22-06 (nur bei Manual sichtbar)
+        m_GarbageWindowToHour = 6;
+        m_PostTimeWindowMode = ServiceTimeWindowMode.Off;
+        m_PostWindowFromHour = 22;
+        m_PostWindowToHour = 6;
+        m_MaintenanceTimeWindowMode = ServiceTimeWindowMode.Off;
+        m_MaintenanceWindowFromHour = 22;
+        m_MaintenanceWindowToHour = 6;
+        m_PolicePatrolTimeWindowMode = ServiceTimeWindowMode.Off;
+        m_PolicePatrolWindowFromHour = 0;  // Polizeistreife: ganztaegig wenn aktiviert
+        m_PolicePatrolWindowToHour = 6;
         m_SuppressCanaryWarningVersion = "";
         m_CompatibilityMode = false; // V426.108 (SET-1): Ensure default is off
         m_PanelTransparency = 0;    // V443.18: Default opak (User kann in Mod-Options justieren)
@@ -756,6 +923,7 @@ public class TrafficToolEssentialsSettings : ModSetting
         // TryApplyPathfindCosts hat eigene Guards (World/GameMode) — sicher bei jedem Aufruf.
         TryApplyPathfindCosts();
         Systems.UI.UISystem.m_SimSettingsStateBinding?.Update();
+        Systems.UI.UISystem.m_TrafficRulesStateBinding?.Update(); // V444.1: Eigenes Traffic Rules Binding
         Systems.UI.UISystem.m_PanelTransparencyBinding?.Update(); // V443.18: Reset-Pfad
     }
 
@@ -775,7 +943,8 @@ public class TrafficToolEssentialsSettings : ModSetting
                $"CWCost={m_UnsafeCrosswalkCostScale}%, UTCost={m_UnsafeUTurnCostScale}%, " +
                $"TurnCost={m_TurningCostScale}%, LCCost={m_LaneCrossCostScale}%, " +
                $"PanelTransp={m_PanelTransparency}%, " +
-               $"ExtraClear={m_ExtraClearTimeEnabled}/{m_ExtraClearTimeTicks}t"; // V443.48
+               $"ExtraClear={m_ExtraClearTimeEnabled}/{m_ExtraClearTimeTicks}t, " +
+               $"STW:G={m_GarbageTimeWindowMode}/P={m_PostTimeWindowMode}/M={m_MaintenanceTimeWindowMode}/PP={m_PolicePatrolTimeWindowMode}"; // V444.0
     }
 
     /// <summary>

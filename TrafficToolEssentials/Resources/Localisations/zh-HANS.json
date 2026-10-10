@@ -1,4 +1,4 @@
-﻿{
+{
     "General": "常规设置",
     "KeyBindings": "快捷键",
     "IntersectionDefaults": "路口默认设置",
@@ -111,5 +111,23 @@
     "ExtraClearTimeEnabledLabel": "路口清空时间",
     "ExtraClearTimeEnabledDesc": "延长全城所有信号灯的黄灯时长。车辆清空路口，新车辆停止驶入。绿波保持同步。全局设置——适用于所有存档。",
     "ExtraClearTimeTicksLabel": "额外清空时间",
-    "ExtraClearTimeTicksDesc": "每次信号切换在原版黄灯(~2秒)基础上额外增加秒数。每个刻度 = 约+1秒。0 = 原版，5 = 约7秒。"
+    "ExtraClearTimeTicksDesc": "每次信号切换在原版黄灯(~2秒)基础上额外增加秒数。每个刻度 = 约+1秒。0 = 原版，5 = 约7秒。",
+    "ServiceTimeWindowsGroup": "服务车辆出勤时间",
+    "GarbageTimeWindowModeLabel": "垃圾收集",
+    "GarbageTimeWindowModeDesc": "设置垃圾车的出勤时间。自适应模式自动避开高峰时段。手动模式允许自定义时间段。",
+    "PostTimeWindowModeLabel": "邮件投递",
+    "PostTimeWindowModeDesc": "设置邮递车的出勤时间。自适应模式自动避开高峰时段。手动模式允许自定义时间段。",
+    "MaintenanceTimeWindowModeLabel": "道路养护",
+    "MaintenanceTimeWindowModeDesc": "设置养护车辆的出勤时间。自适应模式自动避开高峰时段。手动模式允许自定义时间段。",
+    "PolicePatrolTimeWindowModeLabel": "警察巡逻",
+    "PolicePatrolTimeWindowModeDesc": "设置巡逻车的出勤时间。自适应模式自动避开高峰时段。手动模式允许自定义时间段。紧急呼叫不受影响。",
+    "ServiceWindowFromHourLabel": "允许开始时间",
+    "ServiceWindowToHourLabel": "允许结束时间",
+    "ServiceTimeWindowModeOff": "关闭",
+    "ServiceTimeWindowModeAdaptive": "自适应",
+    "ServiceTimeWindowModeManual": "手动",
+    "ButtonPositionLabel": "按钮位置",
+    "ButtonPositionDesc": "选择TTE按钮的显示位置：工具栏（传统）或Universal Mod Menu。",
+    "ButtonPositionToolbar": "工具栏（传统）",
+    "ButtonPositionUMM": "Universal Mod Menu"
 }

@@ -1,9 +1,12 @@
 ﻿using System;
 using System.Collections.Generic;
 using System.Globalization;
+using System.Reflection;
 using System.Text;
 using Unity.Entities;
+using Game.Prefabs;
 using Game.UI;
+using Game.UI.InGame;
 using Colossal.UI.Binding;
 using C2VM.TrafficToolEssentials.Components;
 using C2VM.TrafficToolEssentials.Systems.Transit;
@@ -256,6 +259,13 @@ namespace C2VM.TrafficToolEssentials.Systems.UI
                 (entityIndex, enabled) => SetLineDepotZoneEnabled(entityIndex, enabled)
             ));
 
+            // V445.2: Service Tile Click — oeffnet das Vanilla-Baumenue fuer den jeweiligen Service-Typ
+            AddBinding(new TriggerBinding<string>(
+                "C2VM.TLE",
+                "tle.openServiceBuildMenu",
+                (serviceType) => HandleOpenServiceBuildMenu(serviceType)
+            ));
+
             Mod.LogDebug("[UISystem.Transit] V382: Transit bindings added"); // V442.41: Boot-Spur = DEBUG
         }
 
@@ -393,6 +403,19 @@ namespace C2VM.TrafficToolEssentials.Systems.UI
             if (stats == null)
                 return "{}";
 
+            // V445.0: Fahrzeug-Bedarf je Service (ServiceDemandSystem, Sim-Phase). -1 = keine Daten.
+            // Lokale Kopie VOR dem Hash (gleiches Muster wie die TTE-Status-Counts in GetTransitDataJson, V443.22) —
+            // Hash und JSON muessen denselben Stand sehen.
+            var demand = m_ServiceDemandSystem;
+            int needA = demand != null ? demand.m_Need[ServiceTimeWindow.ServiceDemandSystem.SVC_AMBULANCE] : -1;
+            int needPP = demand != null ? demand.m_Need[ServiceTimeWindow.ServiceDemandSystem.SVC_POLICE] : -1;
+            int needF = demand != null ? demand.m_Need[ServiceTimeWindow.ServiceDemandSystem.SVC_FIRE] : -1;
+            int needG = demand != null ? demand.m_Need[ServiceTimeWindow.ServiceDemandSystem.SVC_GARBAGE] : -1;
+            int needM = demand != null ? demand.m_Need[ServiceTimeWindow.ServiceDemandSystem.SVC_MAINTENANCE] : -1;
+            int needP = demand != null ? demand.m_Need[ServiceTimeWindow.ServiceDemandSystem.SVC_POST] : -1;
+            int needH = demand != null ? demand.m_Need[ServiceTimeWindow.ServiceDemandSystem.SVC_HEARSE] : -1;
+            int needMeasured = demand != null ? demand.m_NeedMeasured : 0;
+
             // V418.45: Hash erweitert um Fleet Size Felder
             int hash = HashCode.Combine(
                 HashCode.Combine(stats.TotalActive, stats.PersonalCars, stats.Taxis, stats.Trucks),
@@ -405,6 +428,11 @@ namespace C2VM.TrafficToolEssentials.Systems.UI
                 // V443.18: Traffic Flow + Prefab-Range im Hash (sonst Stale-Cache!)
                 HashCode.Combine(stats.TrafficFlow, stats.TrafficFlowRangeMin.GetHashCode(), stats.TrafficFlowRangeMax.GetHashCode())
             );
+            // V445.0: Bedarfszahlen in den Hash (sonst Stale-Cache, V443.18-Lehre). HashCode.Combine nimmt max. 8
+            // Argumente und die Kette oben hat bereits 8 — deshalb verschachtelt nachgezogen.
+            hash = HashCode.Combine(hash,
+                HashCode.Combine(needA, needPP, needF, needG),
+                HashCode.Combine(needM, needP, needH, needMeasured));
 
             // V426.112 DEBUG
             if (hash != m_LastVehicleStatsHash && Mod.IsDebugLoggingEnabled)
@@ -523,6 +551,36 @@ namespace C2VM.TrafficToolEssentials.Systems.UI
             m_VehicleStatsJsonBuilder.Append(stats.MaintenanceFleet);
             m_VehicleStatsJsonBuilder.Append(",\"postFleet\":");
             m_VehicleStatsJsonBuilder.Append(stats.PostFleet);
+
+            // V445.0: Fahrzeug-Bedarf je Service (ServiceDemandSystem). -1 = keine Daten (Panel zeigt "—").
+            // needMeasured: Bit i (SVC_*-Index) = Zahl aus gemessenem Modell. V445.1: PEAK (Median-Peak) UND FLOW
+            // (gemessenes W_eff) setzen das Bit; 0 nur im FLOW-Fallback (kein Einsatz im Fenster bei wartenden Auftraegen
+            // = keine Flotte) -> Panel zeigt "≈". Das Frontend rechnet daraus das Delta zur *Fleet-Zahl (V445.1
+            // Zwei-Zustands-Konzept). Alles int — kein InvariantCulture-Risiko.
+            m_VehicleStatsJsonBuilder.Append(",\"ambulanceNeed\":");
+            m_VehicleStatsJsonBuilder.Append(needA);
+            m_VehicleStatsJsonBuilder.Append(",\"policeNeed\":");
+            m_VehicleStatsJsonBuilder.Append(needPP);
+            m_VehicleStatsJsonBuilder.Append(",\"fireNeed\":");
+            m_VehicleStatsJsonBuilder.Append(needF);
+            m_VehicleStatsJsonBuilder.Append(",\"garbageNeed\":");
+            m_VehicleStatsJsonBuilder.Append(needG);
+            m_VehicleStatsJsonBuilder.Append(",\"maintenanceNeed\":");
+            m_VehicleStatsJsonBuilder.Append(needM);
+            m_VehicleStatsJsonBuilder.Append(",\"postNeed\":");
+            m_VehicleStatsJsonBuilder.Append(needP);
+            m_VehicleStatsJsonBuilder.Append(",\"hearseNeed\":");
+            m_VehicleStatsJsonBuilder.Append(needH);
+            m_VehicleStatsJsonBuilder.Append(",\"needMeasured\":");
+            m_VehicleStatsJsonBuilder.Append(needMeasured);
+
+            // V445.2b: TLE-Fork-Warnung — statischer Flag, aendert sich nie nach dem Start
+            if (Mod.LegacyForkDetected)
+            {
+                m_VehicleStatsJsonBuilder.Append(",\"legacyFork\":true,\"legacyForkName\":\"");
+                m_VehicleStatsJsonBuilder.Append(Mod.LegacyForkName.Replace("\\", "\\\\").Replace("\"", "\\\""));
+                m_VehicleStatsJsonBuilder.Append('"');
+            }
 
             m_VehicleStatsJsonBuilder.Append(',');
 
@@ -1110,6 +1168,312 @@ namespace C2VM.TrafficToolEssentials.Systems.UI
         internal void RefreshAvailableDepotZones()
         {
             m_AvailableDepotZonesBinding?.Update();
+        }
+
+        // ──────────────────────────────────────────────────────────────────
+        // V445.2: Service Tile Click — Vanilla-Baumenue oeffnen
+        // ──────────────────────────────────────────────────────────────────
+
+        // Cached ToolbarUISystem + Reflection (einmal aufloesen, dann dauerhaft)
+        private ToolbarUISystem m_ToolbarUISystem;
+        private PrefabSystem m_PrefabSystemRef;
+        private MethodInfo m_SelectAssetMenuMethod;
+        private MethodInfo m_SelectAssetCategoryMethod; // V445.3d: fuer Unter-Kategorien (Maintenance)
+        private bool m_ServiceMenuInitialized;
+        private Entity m_MaintenanceCategoryEntity;     // V445.3d: gecachte Kategorie-Entity
+        private bool m_MaintenanceCategorySearched;
+
+        /// <summary>
+        /// V445.2: Service-Typ-String auf UIAssetMenuPrefab-Namen abbilden.
+        /// CS2 organisiert Gebaeude in Toolbar-Gruppen, die UIAssetMenuPrefab-Entities enthalten.
+        /// Jeder Toolbar-Eintrag ist ein Unity-Prefab mit fest definiertem Namen.
+        /// Die Zuordnung wurde anhand der CS2-Toolbar-Hierarchie ermittelt
+        /// (Decomp ToolbarUISystem.cs:267-315 — BindToolbarGroups/ProcessToolbarBinding
+        /// schreibt prefab.name als "name" fuer jedes ToolbarItem).
+        ///
+        /// HINWEIS: Die exakten Prefab-Namen sind Asset-definiert, nicht Code-definiert.
+        /// Falls ein Name nicht passt, loggt HandleOpenServiceBuildMenu alle verfuegbaren
+        /// Menues und die Zuordnung kann ohne Code-Aenderung angepasst werden.
+        /// </summary>
+        // V445.2b: Prefab-Namen per Ingame-Diagnostik BELEGT (LogAvailableMenuNames, 2026-10-09).
+        // Rettung + Bestattung teilen sich EIN Menue ("Health & Deathcare").
+        // Polizei heisst "Police & Administration", nicht "Police Stations".
+        private static readonly Dictionary<string, string[]> ServiceMenuNameCandidates = new Dictionary<string, string[]>
+        {
+            { "ambulance",   new[] { "Health & Deathcare" } },
+            { "police",      new[] { "Police & Administration" } },
+            { "fire",        new[] { "Fire & Rescue" } },
+            { "garbage",     new[] { "Garbage Management" } },
+            { "maintenance", new[] { "Roads" } },
+            { "post",        new[] { "Communications" } },
+            { "hearse",      new[] { "Health & Deathcare" } },
+        };
+
+        /// <summary>
+        /// V445.2: Lazy-Init fuer ToolbarUISystem + SelectAssetMenu-Reflection.
+        /// Wird beim ersten Klick aufgerufen, NICHT beim Systemstart (kein Overhead fuer
+        /// User, die nie klicken; Reihenfolge-Sicherheit — alle Systeme sind garantiert da).
+        /// </summary>
+        private bool EnsureServiceMenuInit()
+        {
+            if (m_ServiceMenuInitialized) return m_SelectAssetMenuMethod != null;
+
+            m_ServiceMenuInitialized = true;
+            try
+            {
+                m_ToolbarUISystem = World.GetExistingSystemManaged<ToolbarUISystem>();
+                m_PrefabSystemRef = World.GetExistingSystemManaged<PrefabSystem>();
+
+                if (m_ToolbarUISystem == null)
+                {
+                    Mod.LogWarn("[V445.2] ToolbarUISystem not found — service tile click disabled");
+                    return false;
+                }
+
+                // SelectAssetMenu ist private — Reflection ist der einzige Zugang fuer Mods
+                // (Decomp ToolbarUISystem.cs:753, Binding :171)
+                m_SelectAssetMenuMethod = typeof(ToolbarUISystem).GetMethod(
+                    "SelectAssetMenu",
+                    BindingFlags.NonPublic | BindingFlags.Instance,
+                    null,
+                    new[] { typeof(Entity) },
+                    null
+                );
+
+                if (m_SelectAssetMenuMethod == null)
+                {
+                    Mod.LogWarn("[V445.2] SelectAssetMenu method not found via Reflection — service tile click disabled");
+                    return false;
+                }
+
+                // V445.3d: SelectAssetCategory fuer Unter-Kategorien (z.B. Maintenance unter Roads)
+                // (Decomp ToolbarUISystem.cs:784)
+                m_SelectAssetCategoryMethod = typeof(ToolbarUISystem).GetMethod(
+                    "SelectAssetCategory",
+                    BindingFlags.NonPublic | BindingFlags.Instance,
+                    null,
+                    new[] { typeof(Entity) },
+                    null
+                );
+
+                Mod.LogDebug($"[V445.2] Service build menu init OK (category method: {m_SelectAssetCategoryMethod != null})");
+                return true;
+            }
+            catch (Exception ex)
+            {
+                Mod.LogError($"[V445.2] Service build menu init failed: {ex.Message}");
+                return false;
+            }
+        }
+
+        /// <summary>
+        /// V445.2: Sucht die UIAssetMenuPrefab-Entity fuer einen gegebenen Prefab-Namen.
+        /// Iteriert alle Entities mit UIAssetMenuData und vergleicht den Prefab-Namen.
+        /// Bei Erstaufruf werden alle verfuegbaren Menues geloggt (Diagnostik).
+        /// </summary>
+        private Entity FindAssetMenuEntity(string menuName)
+        {
+            if (m_PrefabSystemRef == null) return Entity.Null;
+
+            // Versuch 1: PrefabID-Lookup (schnell, deterministisch)
+            if (m_PrefabSystemRef.TryGetPrefab(new PrefabID("UIAssetMenuPrefab", menuName), out var prefab))
+            {
+                return m_PrefabSystemRef.GetEntity(prefab);
+            }
+
+            return Entity.Null;
+        }
+
+        /// <summary>
+        /// V445.2: Loggt alle verfuegbaren UIAssetMenuPrefab-Namen (einmalig, Diagnostik).
+        /// </summary>
+        private bool m_ServiceMenuNamesLogged;
+        private void LogAvailableMenuNames()
+        {
+            if (m_ServiceMenuNamesLogged || m_PrefabSystemRef == null) return;
+            m_ServiceMenuNamesLogged = true;
+
+            try
+            {
+                var query = EntityManager.CreateEntityQuery(
+                    ComponentType.ReadOnly<UIAssetMenuData>(),
+                    ComponentType.ReadOnly<PrefabData>());
+                var entities = query.ToEntityArray(Unity.Collections.Allocator.Temp);
+
+                var sb = new StringBuilder("[V445.2] Available UIAssetMenuPrefab names:");
+                for (int i = 0; i < entities.Length; i++)
+                {
+                    if (m_PrefabSystemRef.TryGetPrefab<PrefabBase>(
+                            EntityManager.GetComponentData<PrefabData>(entities[i]), out var p))
+                    {
+                        sb.Append($" [{p.name}]");
+                    }
+                }
+                Mod.LogDebug(sb.ToString());
+                entities.Dispose();
+                query.Dispose();
+            }
+            catch (Exception ex)
+            {
+                Mod.LogDebug($"[V445.2] Could not enumerate menu names: {ex.Message}");
+            }
+        }
+
+        /// <summary>
+        /// V445.3d: Sucht eine UIAssetCategory unter einem gegebenen Menue.
+        /// Loggt alle Kategorien (Diagnostik) und gibt die erste zurueck,
+        /// deren Name einen der Suchbegriffe enthaelt. Ergebnis wird gecacht.
+        /// </summary>
+        private Entity FindCategoryInMenu(Entity menuEntity, string[] searchTerms)
+        {
+            try
+            {
+                var query = EntityManager.CreateEntityQuery(
+                    ComponentType.ReadOnly<UIAssetCategoryData>(),
+                    ComponentType.ReadOnly<PrefabData>());
+                var entities = query.ToEntityArray(Unity.Collections.Allocator.Temp);
+
+                Entity result = Entity.Null;
+                var sb = new StringBuilder("[V445.3d] Categories under menu:");
+                for (int i = 0; i < entities.Length; i++)
+                {
+                    var catData = EntityManager.GetComponentData<UIAssetCategoryData>(entities[i]);
+                    if (catData.m_Menu != menuEntity) continue;
+
+                    if (m_PrefabSystemRef.TryGetPrefab<PrefabBase>(
+                            EntityManager.GetComponentData<PrefabData>(entities[i]), out var p))
+                    {
+                        sb.Append($" [{p.name}]");
+                        if (result == Entity.Null)
+                        {
+                            foreach (var term in searchTerms)
+                            {
+                                if (p.name.IndexOf(term, StringComparison.OrdinalIgnoreCase) >= 0)
+                                {
+                                    result = entities[i];
+                                    break;
+                                }
+                            }
+                        }
+                    }
+                }
+                Mod.LogDebug(sb.ToString());
+
+                entities.Dispose();
+                query.Dispose();
+                return result;
+            }
+            catch (Exception ex)
+            {
+                Mod.LogDebug($"[V445.3d] Category search failed: {ex.Message}");
+                return Entity.Null;
+            }
+        }
+
+        /// <summary>
+        /// V445.2: Trigger-Handler fuer Service-Tile-Click.
+        /// Schliesst alle TTE-Panels und oeffnet das Vanilla-Baumenue fuer den Service-Typ.
+        /// </summary>
+        private void HandleOpenServiceBuildMenu(string serviceType)
+        {
+            try
+            {
+                if (string.IsNullOrEmpty(serviceType))
+                {
+                    Mod.LogDebug("[V445.2] openServiceBuildMenu: empty serviceType");
+                    return;
+                }
+
+                Mod.LogDebug($"[V445.2] openServiceBuildMenu: {serviceType}");
+
+                // 1. Lazy-Init (ToolbarUISystem + Reflection)
+                if (!EnsureServiceMenuInit())
+                {
+                    Mod.LogDebug("[V445.2] Service menu init failed — ignoring click");
+                    return;
+                }
+
+                // 2. Diagnostik: verfuegbare Menues loggen (einmalig)
+                LogAvailableMenuNames();
+
+                // 3. Service-Typ -> Prefab-Name aufloesen (VOR dem Panel-Close!
+                //    SetMainPanelState(Hidden) ruft ToolSystem.Disable() → Toolbar resettet
+                //    auf ihren vorherigen State. Wenn wir DANACH SelectAssetMenu aufrufen,
+                //    kann der Reset unseren Aufruf ueberschreiben. Deswegen: erst Menue finden,
+                //    dann SelectAssetMenu, DANN Panels schliessen.)
+                if (!ServiceMenuNameCandidates.TryGetValue(serviceType, out var candidates))
+                {
+                    Mod.LogDebug($"[V445.2] Unknown service type: {serviceType}");
+                    return;
+                }
+
+                Entity menuEntity = Entity.Null;
+                string matchedName = null;
+                foreach (var candidateName in candidates)
+                {
+                    menuEntity = FindAssetMenuEntity(candidateName);
+                    if (menuEntity != Entity.Null)
+                    {
+                        matchedName = candidateName;
+                        break;
+                    }
+                }
+
+                if (menuEntity == Entity.Null)
+                {
+                    Mod.LogDebug($"[V445.2] No asset menu found for service type '{serviceType}' " +
+                                 $"(tried: {string.Join(", ", candidates)})");
+                    return;
+                }
+
+                // V445.3d: Maintenance-Spezialfall — Depot liegt in einer Unter-Kategorie von "Roads",
+                // nicht direkt im Top-Level-Menue. SelectAssetCategory oeffnet die Kategorie direkt.
+                // (Decomp ToolbarUISystem.cs:784 — SelectAssetCategory nimmt UIAssetCategoryData-Entity)
+                bool openedCategory = false;
+                if (serviceType == "maintenance" && m_SelectAssetCategoryMethod != null)
+                {
+                    if (!m_MaintenanceCategorySearched)
+                    {
+                        m_MaintenanceCategorySearched = true;
+                        m_MaintenanceCategoryEntity = FindCategoryInMenu(
+                            menuEntity, new[] { "Maintenance", "Service" });
+                    }
+                    if (m_MaintenanceCategoryEntity != Entity.Null)
+                    {
+                        Mod.LogDebug($"[V445.3d] Opening maintenance CATEGORY: entity={m_MaintenanceCategoryEntity.Index}:{m_MaintenanceCategoryEntity.Version}");
+                        m_SelectAssetCategoryMethod.Invoke(m_ToolbarUISystem, new object[] { m_MaintenanceCategoryEntity });
+                        openedCategory = true;
+                    }
+                    else
+                    {
+                        Mod.LogDebug("[V445.3d] Maintenance category not found — falling back to Roads menu");
+                    }
+                }
+
+                // 5. Vanilla-Baumenue oeffnen via Reflection (Fallback oder Normalfall)
+                //    (Decomp ToolbarUISystem.cs:753 — SelectAssetMenu setzt
+                //    Toolbar-State, waehlt erste Kategorie + erstes Asset, updatet Bindings)
+                // V445.3c: SelectAssetMenu ZUERST, Panel-Close DANACH (Reihenfolge-Fix:
+                // SetMainPanelState(Hidden) → ToolSystem.Disable() → Toolbar-Reset → ueberschreibt SelectAssetMenu)
+                if (!openedCategory)
+                {
+                    Mod.LogDebug($"[V445.2] Opening: service='{serviceType}' menu='{matchedName}' entity={menuEntity.Index}:{menuEntity.Version}");
+                    m_SelectAssetMenuMethod.Invoke(m_ToolbarUISystem, new object[] { menuEntity });
+                }
+
+                // 6. DANACH TTE-Panels schliessen (Menue/Kategorie hat die Toolbar bereits gesetzt,
+                //    der ToolSystem.Disable()-Reset kann sie nicht mehr ueberschreiben)
+                if (m_MainPanelState != MainPanelState.Hidden)
+                    SetMainPanelState(MainPanelState.Hidden);
+                if (m_TransitPanelVisible)
+                    SetTransitPanelVisible(false);
+                if (m_TrafficRulesPanelVisible)
+                    m_TrafficRulesPanelVisible = false;
+            }
+            catch (Exception ex)
+            {
+                Mod.LogError($"[V445.2] Failed to open service build menu for '{serviceType}': {ex.Message}");
+            }
         }
     }
 }

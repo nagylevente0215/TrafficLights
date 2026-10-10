@@ -432,10 +432,14 @@ namespace C2VM.TrafficToolEssentials.Systems.Transit
             // V397: Service vehicle queries — wrapped in try-catch in case types aren't available
             try
             {
+                // V445.1 (P-6): None = Helicopter — Helikopter tragen dieselbe Fahrzeug-Komponente
+                // (Decomp HospitalAISystem.cs:259), aber die Flotte (UpdateFleetSizes) summiert NUR
+                // m_AmbulanceCapacity — Helikopter haben eigene Kapazitaetsfelder. Ohne den Ausschluss
+                // kann die Kachel aktiv/Flotte > 100 % zeigen, sobald ein Helikopter fliegt.
                 m_AmbulanceQuery = GetEntityQuery(new EntityQueryDesc
                 {
                     All = new ComponentType[] { ComponentType.ReadOnly<Game.Vehicles.Ambulance>() },
-                    None = new ComponentType[] { ComponentType.ReadOnly<Deleted>(), ComponentType.ReadOnly<Temp>() }
+                    None = new ComponentType[] { ComponentType.ReadOnly<Deleted>(), ComponentType.ReadOnly<Temp>(), ComponentType.ReadOnly<Game.Vehicles.Helicopter>() }
                 });
 
                 m_HearseQuery = GetEntityQuery(new EntityQueryDesc
@@ -456,16 +460,18 @@ namespace C2VM.TrafficToolEssentials.Systems.Transit
                     None = new ComponentType[] { ComponentType.ReadOnly<Deleted>(), ComponentType.ReadOnly<Temp>() }
                 });
 
+                // V445.1 (P-6): None = Helicopter (Decomp PoliceStationAISystem.cs:213, s. Ambulance-Kommentar oben)
                 m_PoliceCarQuery = GetEntityQuery(new EntityQueryDesc
                 {
                     All = new ComponentType[] { ComponentType.ReadOnly<Game.Vehicles.PoliceCar>() },
-                    None = new ComponentType[] { ComponentType.ReadOnly<Deleted>(), ComponentType.ReadOnly<Temp>() }
+                    None = new ComponentType[] { ComponentType.ReadOnly<Deleted>(), ComponentType.ReadOnly<Temp>(), ComponentType.ReadOnly<Game.Vehicles.Helicopter>() }
                 });
 
+                // V445.1 (P-6): None = Helicopter (Decomp FireStationAISystem.cs:194, s. Ambulance-Kommentar oben)
                 m_FireEngineQuery = GetEntityQuery(new EntityQueryDesc
                 {
                     All = new ComponentType[] { ComponentType.ReadOnly<Game.Vehicles.FireEngine>() },
-                    None = new ComponentType[] { ComponentType.ReadOnly<Deleted>(), ComponentType.ReadOnly<Temp>() }
+                    None = new ComponentType[] { ComponentType.ReadOnly<Deleted>(), ComponentType.ReadOnly<Temp>(), ComponentType.ReadOnly<Game.Vehicles.Helicopter>() }
                 });
 
                 m_ServiceQueriesValid = true;

@@ -150,6 +150,9 @@ public class LocalisationUtils
         dictionary.Add(Mod.m_Settings.GetOptionGroupLocaleID(TrafficToolEssentialsSettings.kGroupKeyBindingReset), this.GetString("Reset"));
         dictionary.Add(Mod.m_Settings.GetOptionLabelLocaleID("m_LocaleOption"), this.GetString("LocaleLabel"));
         dictionary.Add(Mod.m_Settings.GetOptionLabelLocaleID("m_CompatibilityModeOption"), this.GetString("CompatibilityModeLabel"));
+        // V445.3: Button-Position Label + Desc
+        dictionary.Add(Mod.m_Settings.GetOptionLabelLocaleID("m_ButtonPositionOption"), this.GetString("ButtonPositionLabel"));
+        dictionary.Add(Mod.m_Settings.GetOptionDescLocaleID("m_ButtonPositionOption"), this.GetString("ButtonPositionDesc"));
         dictionary.Add(Mod.m_Settings.GetOptionLabelLocaleID("m_DefaultSplitPhasing"), this.GetString("DefaultSplitPhasingLabel"));
         dictionary.Add(Mod.m_Settings.GetOptionLabelLocaleID("m_DefaultAlwaysGreenKerbsideTurn"), this.GetString("DefaultAlwaysGreenKerbsideTurnLabel"));
         dictionary.Add(Mod.m_Settings.GetOptionLabelLocaleID("m_DefaultExclusivePedestrian"), this.GetString("DefaultExclusivePedestrianLabel"));
@@ -168,6 +171,31 @@ public class LocalisationUtils
         dictionary.Add(Mod.m_Settings.GetOptionDescLocaleID("m_ExtraClearTimeEnabledOption"), this.GetString("ExtraClearTimeEnabledDesc")); // V443.48
         dictionary.Add(Mod.m_Settings.GetOptionLabelLocaleID("m_ExtraClearTimeTicksOption"), this.GetString("ExtraClearTimeTicksLabel")); // V443.48
         dictionary.Add(Mod.m_Settings.GetOptionDescLocaleID("m_ExtraClearTimeTicksOption"), this.GetString("ExtraClearTimeTicksDesc")); // V443.48
+        // V444.0: Service Time Windows — Gruppen-Label + 4 Service-Typen (Mode + From + To) + Enum-Werte
+        dictionary.Add(Mod.m_Settings.GetOptionGroupLocaleID(TrafficToolEssentialsSettings.kGroupServiceTimeWindows), this.GetString("ServiceTimeWindowsGroup"));
+        dictionary.Add(Mod.m_Settings.GetOptionLabelLocaleID("m_GarbageTimeWindowModeOption"), this.GetString("GarbageTimeWindowModeLabel"));
+        dictionary.Add(Mod.m_Settings.GetOptionDescLocaleID("m_GarbageTimeWindowModeOption"), this.GetString("GarbageTimeWindowModeDesc"));
+        dictionary.Add(Mod.m_Settings.GetOptionLabelLocaleID("m_GarbageWindowFromHourOption"), this.GetString("ServiceWindowFromHourLabel"));
+        dictionary.Add(Mod.m_Settings.GetOptionLabelLocaleID("m_GarbageWindowToHourOption"), this.GetString("ServiceWindowToHourLabel"));
+        dictionary.Add(Mod.m_Settings.GetOptionLabelLocaleID("m_PostTimeWindowModeOption"), this.GetString("PostTimeWindowModeLabel"));
+        dictionary.Add(Mod.m_Settings.GetOptionDescLocaleID("m_PostTimeWindowModeOption"), this.GetString("PostTimeWindowModeDesc"));
+        dictionary.Add(Mod.m_Settings.GetOptionLabelLocaleID("m_PostWindowFromHourOption"), this.GetString("ServiceWindowFromHourLabel"));
+        dictionary.Add(Mod.m_Settings.GetOptionLabelLocaleID("m_PostWindowToHourOption"), this.GetString("ServiceWindowToHourLabel"));
+        dictionary.Add(Mod.m_Settings.GetOptionLabelLocaleID("m_MaintenanceTimeWindowModeOption"), this.GetString("MaintenanceTimeWindowModeLabel"));
+        dictionary.Add(Mod.m_Settings.GetOptionDescLocaleID("m_MaintenanceTimeWindowModeOption"), this.GetString("MaintenanceTimeWindowModeDesc"));
+        dictionary.Add(Mod.m_Settings.GetOptionLabelLocaleID("m_MaintenanceWindowFromHourOption"), this.GetString("ServiceWindowFromHourLabel"));
+        dictionary.Add(Mod.m_Settings.GetOptionLabelLocaleID("m_MaintenanceWindowToHourOption"), this.GetString("ServiceWindowToHourLabel"));
+        dictionary.Add(Mod.m_Settings.GetOptionLabelLocaleID("m_PolicePatrolTimeWindowModeOption"), this.GetString("PolicePatrolTimeWindowModeLabel"));
+        dictionary.Add(Mod.m_Settings.GetOptionDescLocaleID("m_PolicePatrolTimeWindowModeOption"), this.GetString("PolicePatrolTimeWindowModeDesc"));
+        dictionary.Add(Mod.m_Settings.GetOptionLabelLocaleID("m_PolicePatrolWindowFromHourOption"), this.GetString("ServiceWindowFromHourLabel"));
+        dictionary.Add(Mod.m_Settings.GetOptionLabelLocaleID("m_PolicePatrolWindowToHourOption"), this.GetString("ServiceWindowToHourLabel"));
+        // V444.0: Enum-Werte fuer ServiceTimeWindowMode Dropdown
+        dictionary.Add(Mod.m_Settings.GetEnumValueLocaleID(TrafficToolEssentialsSettings.ServiceTimeWindowMode.Off), this.GetString("ServiceTimeWindowModeOff"));
+        dictionary.Add(Mod.m_Settings.GetEnumValueLocaleID(TrafficToolEssentialsSettings.ServiceTimeWindowMode.Adaptive), this.GetString("ServiceTimeWindowModeAdaptive"));
+        dictionary.Add(Mod.m_Settings.GetEnumValueLocaleID(TrafficToolEssentialsSettings.ServiceTimeWindowMode.Manual), this.GetString("ServiceTimeWindowModeManual"));
+        // V445.3: Button-Position Enum-Werte
+        dictionary.Add(Mod.m_Settings.GetEnumValueLocaleID(TrafficToolEssentialsSettings.ButtonPositionMode.Toolbar), this.GetString("ButtonPositionToolbar"));
+        dictionary.Add(Mod.m_Settings.GetEnumValueLocaleID(TrafficToolEssentialsSettings.ButtonPositionMode.UniversalModMenu), this.GetString("ButtonPositionUMM"));
         dictionary.Add(Mod.m_Settings.GetOptionLabelLocaleID("m_ForceNodeUpdate"), this.GetString("ForceAllNodesUpdateLabel"));
         dictionary.Add(Mod.m_Settings.GetOptionLabelLocaleID("m_ReleaseChannel"), this.GetString("ReleaseChannel"));
         dictionary.Add(Mod.m_Settings.GetOptionLabelLocaleID("m_TleVersion"), "Traffic Tool Essentials");

@@ -1,4 +1,4 @@
-﻿{
+{
     "General": "Algemeen",
     "KeyBindings": "Sneltoetsen",
     "IntersectionDefaults": "Standaardinstellingen kruispunt",
@@ -111,5 +111,23 @@
     "ExtraClearTimeEnabledLabel": "Kruispunt-ontruimingstijd",
     "ExtraClearTimeEnabledDesc": "Verlengt de gele fase bij alle stoplichten in de stad. Voertuigen ruimen het kruispunt, nieuwe stoppen. Groene golf blijft gesynchroniseerd. Globale instelling — geldt voor alle opslagbestanden.",
     "ExtraClearTimeTicksLabel": "Extra ontruimingstijd",
-    "ExtraClearTimeTicksDesc": "Extra seconden bovenop de vanilla gele fase (~2s) per fasewisseling. Elk punt = ca. +1 seconde. 0 = vanilla, 5 = ca. 7 seconden."
+    "ExtraClearTimeTicksDesc": "Extra seconden bovenop de vanilla gele fase (~2s) per fasewisseling. Elk punt = ca. +1 seconde. 0 = vanilla, 5 = ca. 7 seconden.",
+    "ServiceTimeWindowsGroup": "Inzettijden dienstvoertuigen",
+    "GarbageTimeWindowModeLabel": "Vuilophaal",
+    "GarbageTimeWindowModeDesc": "Wanneer vuilniswagens ingezet mogen worden. Adaptief vermijdt automatisch spitsuren. Handmatig laat je eigen tijden instellen.",
+    "PostTimeWindowModeLabel": "Postbezorging",
+    "PostTimeWindowModeDesc": "Wanneer postvoertuigen ingezet mogen worden. Adaptief vermijdt automatisch spitsuren. Handmatig laat je eigen tijden instellen.",
+    "MaintenanceTimeWindowModeLabel": "Wegonderhoud",
+    "MaintenanceTimeWindowModeDesc": "Wanneer onderhoudsvoertuigen ingezet mogen worden. Adaptief vermijdt automatisch spitsuren. Handmatig laat je eigen tijden instellen.",
+    "PolicePatrolTimeWindowModeLabel": "Politiepatrouilles",
+    "PolicePatrolTimeWindowModeDesc": "Wanneer patrouillewagens ingezet mogen worden. Adaptief vermijdt automatisch spitsuren. Handmatig laat je eigen tijden instellen. Noodoproepen worden nooit beinvloed.",
+    "ServiceWindowFromHourLabel": "Toegestaan vanaf (uur)",
+    "ServiceWindowToHourLabel": "Toegestaan tot (uur)",
+    "ServiceTimeWindowModeOff": "Uit",
+    "ServiceTimeWindowModeAdaptive": "Adaptief",
+    "ServiceTimeWindowModeManual": "Handmatig",
+    "ButtonPositionLabel": "Knoppositie",
+    "ButtonPositionDesc": "Kies waar de TTE-knop verschijnt: in de werkbalk (traditioneel) of in het Universal Mod Menu.",
+    "ButtonPositionToolbar": "Werkbalk (traditioneel)",
+    "ButtonPositionUMM": "Universal Mod Menu"
 }
