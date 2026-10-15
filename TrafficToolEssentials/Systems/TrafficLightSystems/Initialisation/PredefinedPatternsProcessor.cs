@@ -8,7 +8,8 @@ using static C2VM.TrafficToolEssentials.Utils.NodeUtils;
 
 namespace C2VM.TrafficToolEssentials.Systems.TrafficLightSystems.Initialisation;
 
-public class PredefinedPatternsProcessor
+// V445.7: static class — reine Helfer-Sammlung des Init-Jobs (nur statische Methoden, nie instanziiert); s. CustomPhaseProcessor.
+public static class PredefinedPatternsProcessor
 {
     public static bool IsValidPattern(NativeArray<EdgeInfo> edgeInfoArray, CustomTrafficLights.Patterns pattern)
     {
@@ -338,11 +339,14 @@ public class PredefinedPatternsProcessor
             {
                 continue;
             }
-            if (!job.m_CarLaneData.TryGetComponent(subLane, out var carLane) && !job.m_ExtraTypeHandle.m_TrackLane.HasComponent(subLane))
+            bool isCarLane = job.m_CarLaneData.TryGetComponent(subLane, out var carLane);
+            if (!isCarLane && !job.m_ExtraTypeHandle.m_TrackLane.HasComponent(subLane))
             {
                 continue;
             }
-            if ((carLane.m_Flags & (CarLaneFlags.UTurnLeft | CarLaneFlags.UTurnRight)) != 0)
+            // V445.7 (Opus M-9): UTurn-Test nur fuer Car-Lanes — vorher wurde bei reinen Track-Lanes das default-carLane
+            // (Flags 0) gelesen: funktional harmlos (kein UTurn-Bit), aber ein Lesen eines nie geladenen Werts. Ergebnis identisch.
+            if (isCarLane && (carLane.m_Flags & (CarLaneFlags.UTurnLeft | CarLaneFlags.UTurnRight)) != 0)
             {
                 continue;
             }
@@ -365,11 +369,12 @@ public class PredefinedPatternsProcessor
                     {
                         continue;
                     }
-                    if (!job.m_CarLaneData.TryGetComponent(overlapSubLane, out var overlapCarLane) && !job.m_ExtraTypeHandle.m_TrackLane.HasComponent(overlapSubLane))
+                    bool overlapIsCarLane = job.m_CarLaneData.TryGetComponent(overlapSubLane, out var overlapCarLane);
+                    if (!overlapIsCarLane && !job.m_ExtraTypeHandle.m_TrackLane.HasComponent(overlapSubLane))
                     {
                         continue;
                     }
-                    if ((overlapCarLane.m_Flags & (CarLaneFlags.UTurnLeft | CarLaneFlags.UTurnRight)) != 0)
+                    if (overlapIsCarLane && (overlapCarLane.m_Flags & (CarLaneFlags.UTurnLeft | CarLaneFlags.UTurnRight)) != 0) // V445.7 (Opus M-9): nur Car-Lanes, s.o.
                     {
                         continue;
                     }
@@ -424,12 +429,24 @@ public class PredefinedPatternsProcessor
                 if (k >= greenLanes[i].Length)
                 {
                     RemoveGroup(ref job, subLanes, j);
+                    greenLanes[j].Dispose(); // V445.7 (Opus M-8): innere Liste freigeben, BEVOR RemoveAt sie unerreichbar macht
                     greenLanes.RemoveAt(j);
                     groupCount--;
                     j--;
                 }
             }
         }
+
+        // V445.7 (Opus M-8): Defense-in-Depth — Allocator.Temp im Burst-Job wird zwar am Job-Ende gesammelt freigegeben,
+        // aber alle Schwester-Methoden dieser Datei disposen ihre Temp-Container explizit (V200/V201), nur diese nicht
+        // (weder die inneren Listen noch die aeussere). Jetzt konsistent; jede innere Liste wird genau EINMAL disposed
+        // (oben vor RemoveAt oder hier). Vanilla disposed Temp-NativeLists im Burst-Job genauso (Decomp
+        // TrafficLightSystem.cs:134, laneSignals.Dispose()).
+        for (int i = 0; i < greenLanes.Length; i++)
+        {
+            greenLanes[i].Dispose();
+        }
+        greenLanes.Dispose();
     }
 
     private static void RemoveGroup(ref InitializeTrafficLightsJob job, DynamicBuffer<SubLane> subLanes, int index)
@@ -526,7 +543,10 @@ public class PredefinedPatternsProcessor
                     {
                         continue; // skip non-vehicle overlaps (ped-ped, secondary, etc.)
                     }
-                    if ((overlapCarLane.m_Flags & (CarLaneFlags.UTurnLeft | CarLaneFlags.UTurnRight)) != 0)
+                    // V445.7 (Opus M-9): UTurn-Test nur fuer Car-Lanes (vorher default-Struct gelesen, Flags 0 = harmlos).
+                    // Die Turn-Tests darunter lesen bewusst BEIDE Structs ungeguardet: das jeweils nicht geladene hat
+                    // Flags 0 und liefert damit nie einen Treffer — ein Guard wuerde die Bedingung nur unleserlicher machen.
+                    if (hasCarLane && (overlapCarLane.m_Flags & (CarLaneFlags.UTurnLeft | CarLaneFlags.UTurnRight)) != 0)
                     {
                         continue;
                     }
@@ -725,8 +745,13 @@ public class PredefinedPatternsProcessor
 
             Simulation.PatchedTrafficLightSystem.UpdateLaneSignal(trafficLights, ref laneSignal, ref extraLaneSignal);
             job.m_LaneSignalData[subLane] = laneSignal;
-            job.m_CommandBuffer.AddComponent(unfilteredChunkIndex, subLane, extraLaneSignal);
-            job.m_CommandBuffer.SetComponent(unfilteredChunkIndex, subLane, extraLaneSignal);
+            // V445.6 (Opus H-1): AddComponent(value) setzt den Wert bereits — SetComponent war redundant.
+            // Beweis Decomp Unity.Entities EntityCommandBuffer.cs:488-497: das Add-Playback ruft
+            // AddComponentDuringStructuralChange (bei bereits vorhandener Komponente nur "return false",
+            // EntityDataAccess.cs:569-576) und danach UNBEDINGT SetComponentFromEmbeddedValue.
+            // V445.7 (Audit F-09): jetzt Direktwrite, wenn die Lane ExtraLaneSignal schon traegt (Re-Init = Normalfall),
+            // ECB-Add nur beim ersten Mal — Formel-Quelle InitializeTrafficLightsJob.WriteExtraLaneSignal.
+            job.WriteExtraLaneSignal(unfilteredChunkIndex, subLane, in extraLaneSignal);
         }
     }
 
@@ -758,8 +783,9 @@ public class PredefinedPatternsProcessor
 
             Simulation.PatchedTrafficLightSystem.UpdateLaneSignal(trafficLights, ref laneSignal, ref extraLaneSignal);
             job.m_LaneSignalData[subLane] = laneSignal;
-            job.m_CommandBuffer.AddComponent(unfilteredChunkIndex, subLane, extraLaneSignal);
-            job.m_CommandBuffer.SetComponent(unfilteredChunkIndex, subLane, extraLaneSignal);
+            // V445.6 (Opus H-1): AddComponent(value) setzt den Wert bereits — SetComponent war redundant
+            // (Beweis am Decomp s. AddAlwaysGreenKerbsideTurn oben). V445.7 (F-09): Direktwrite/ECB-Add via Formel-Quelle.
+            job.WriteExtraLaneSignal(unfilteredChunkIndex, subLane, in extraLaneSignal);
         }
     }
 

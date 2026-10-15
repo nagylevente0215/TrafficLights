@@ -1,4 +1,4 @@
-#if TCZ_ENABLED
+﻿#if TCZ_ENABLED
 using C2VM.TrafficToolEssentials.Components;
 using C2VM.TrafficToolEssentials.Systems.MobilityHub;
 using Colossal.UI.Binding;

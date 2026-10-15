@@ -1,4 +1,4 @@
-using Colossal.Serialization.Entities;
+﻿using Colossal.Serialization.Entities;
 using Unity.Entities;
 using Unity.Collections;
 
@@ -13,7 +13,8 @@ namespace C2VM.TrafficToolEssentials.Components
     /// </summary>
     public struct TransitStatsHistoryComponent : IComponentData, ISerializable
     {
-        private const ushort CURRENT_SCHEMA = 1;
+        // V448.0: Schema 2 — Laengen-Praefix (PTH-V426.110-Muster), Feldlayout identisch zu Schema 1
+        private const ushort CURRENT_SCHEMA = 2;
 
         public const int HISTORY_SIZE = 48;
         public const float SAMPLE_INTERVAL = 0.0208333f;  // 30 Spielminuten = 30/1440
@@ -82,6 +83,8 @@ namespace C2VM.TrafficToolEssentials.Components
         public void Serialize<TWriter>(TWriter writer) where TWriter : IWriter
         {
             writer.Write(CURRENT_SCHEMA);
+            // V448.0: Laengen-Praefix — die zwei Listen sind variabel lang, deshalb dynamisch (Formel-Quelle ComputePayloadLength)
+            writer.Write(ComputePayloadLength());
             writer.Write(LastSampleTime);
             writer.Write(WriteIndex);
             writer.Write(Count);
@@ -90,14 +93,45 @@ namespace C2VM.TrafficToolEssentials.Components
             SerializeHistory(writer, VehicleHistory);
         }
 
+        /// <summary>
+        /// V448.0: Schema 2 payload (nach dem Laengen-Praefix) = 4 (LastSampleTime) + 1 (WriteIndex) + 1 (Count)
+        /// + 1 (Initialized) + 2 x [1 Laengen-byte + Length x 2 (ushort)] = 9 + 2 x Summe der Listenlaengen;
+        /// Maximum 9 + 2 x 2 x 48 (HISTORY_SIZE) = 201. Muss die Write-Reihenfolge in Serialize bitgenau spiegeln.
+        /// </summary>
+        private ushort ComputePayloadLength()
+        {
+            int n = 4 + 1 + 1 + 1;
+            n += 1 + 2 * PassengerHistory.Length;
+            n += 1 + 2 * VehicleHistory.Length;
+            return (ushort)n;
+        }
+
         public void Deserialize<TReader>(TReader reader) where TReader : IReader
         {
             reader.Read(out ushort schema);
 
-            if (schema != CURRENT_SCHEMA)
+            if (schema >= 2)
+            {
+                // V448.0: Schema 2+ traegt einen Laengen-Praefix; ein unbekanntes kuenftiges Schema wird byte-genau
+                // gedraint (ersetzt fuer alles >= 2 den Layout-Drain unten). Schema 2 = Feldlayout von Schema 1.
+                reader.Read(out ushort payloadLength);
+                if (schema != CURRENT_SCHEMA)
+                {
+                    for (int i = 0; i < payloadLength; i++) reader.Read(out byte _);
+                    PassengerHistory = new FixedList128Bytes<ushort>();
+                    VehicleHistory = new FixedList128Bytes<ushort>();
+                    LastSampleTime = 0f;
+                    WriteIndex = 0;
+                    Count = 0;
+                    Initialized = 0;
+                    return;
+                }
+            }
+            else if (schema != 1)
             {
                 // V426.108 (TSHC-1): Drain all bytes for Read/Write symmetry before resetting.
                 // Layout after schema: float+byte+byte+byte + 2 variable-length lists (byte len + len*ushort).
+                // V448.0: erreicht nur noch Schema 0 (Korruption — kein Build hat je 0 geschrieben); bleibt als Mauer.
                 reader.Read(out float _);   // LastSampleTime
                 reader.Read(out byte _);    // WriteIndex
                 reader.Read(out byte _);    // Count

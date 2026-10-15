@@ -1,4 +1,4 @@
-// V442.55: Simulationseinstellungen UI Bindings (partial) — 4 Pathfinding-Kosten-Slider + V443.48 Extra Clear Time.
+﻿// V442.55: Simulationseinstellungen UI Bindings (partial) — 4 Pathfinding-Kosten-Slider + V443.48 Extra Clear Time.
 // Muster: UISystem.FlowRiversBindings.cs (N23/N24-Konvention, event-getrieben).
 // WICHTIG: GetterValueBinding pusht NICHT automatisch — AddBinding + Feld + manuelles .Update().
 // Zustands-Pushes event-getrieben (direkt im Trigger-Handler), NICHT sim-frame-gethrottlet (Pause!).
@@ -90,7 +90,7 @@ public partial class UISystem
         }));
 
         // V443.48: Extra Clear Time — Checkbox + Slider Trigger (SimSettings-Panel + Mod-Options 1:1 Sync).
-        // Checkbox schaltet das Feature ein/aus, Slider bestimmt die Extra-Ticks (1-5).
+        // Checkbox schaltet das Feature ein/aus, Slider bestimmt die Extra-Ticks (0-5, Default 0 = Vanilla-Gelb).
         // SafeStop greift waehrend des gesamten Ending-States (PTLS:1089-1094 state-basiert).
         AddBinding(new TriggerBinding<bool>("C2VM.TLE", "tle.setExtraClearTimeEnabled", (value) =>
         {
@@ -113,7 +113,7 @@ public partial class UISystem
         }));
 
         // V442.55: Reset aller 4 Slider auf Default (100 = Vanilla).
-        // V443.48: + Extra Clear Time auf Default (deaktiviert, 1 Tick).
+        // V443.48: + Extra Clear Time auf Default (deaktiviert, 0 Ticks).
         // Ein Trigger, ein ApplyAndSave — sauber und atomisch.
         AddBinding(new TriggerBinding("C2VM.TLE", "tle.resetSimSettings", () =>
         {

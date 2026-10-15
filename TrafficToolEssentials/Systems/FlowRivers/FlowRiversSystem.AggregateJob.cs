@@ -195,7 +195,8 @@ public partial class FlowRiversSystem
             m_DiagStats[24] = iter.m_DiagLaneCurveSampled;  // V441.29: Teilstueck-Fit-Pfad
             // V442.20: Slot 98 war bis hierher ein Write HINTER das Array-Ende (Groesse war 98 =>
             // Indizes 0..97) — im Burst-AOT ohne Bounds-Check ein stiller Fremdspeicher-Write.
-            // Array ist jetzt 104 gross (s. Allokation in FlowRiversSystem.cs). Neue Slots
+            // Array ist seit V442.31 144 gross (Allokation FlowRiversSystem.OnCreate; V451.0-Korrektur, Polish
+            // B-3: hier stand stale "104" = der V442.26-Stand). Neue Slots
             // IMMER gegen die Allokationsgroesse pruefen, nicht nur gegen die Slot-Belegung.
             m_DiagStats[98] = iter.m_DiagFitResidMaxCm;     // V442.15: Fit-Residuum max (cm)
             m_DiagStats[99] = iter.m_DiagFitResidSumCm;     // V442.20: Summe (cm) fuer das Mittel

@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using C2VM.TrafficToolEssentials.Components;
 using C2VM.TrafficToolEssentials.Systems.Transit;
 using Colossal.Mathematics;
@@ -86,12 +86,38 @@ namespace C2VM.TrafficToolEssentials.Systems.DepotZone;
 /// - V443.44: Risiko-Audit — CompleteDependency() vor jedem main-thread Lookup-Zugriff (OnUpdate).
 ///            Die Vanilla-Dispatch-Jobs (TVDS/Taxi/TDAI) schreiben den ServiceDispatch-Buffer in
 ///            derselben Phase; ohne Complete war FilterServiceDispatches im Player-Build ein Race.
+/// - V459.1:  Dispatch-Audit (workspace/2026-10-14/DepotZone_Dispatch_Audit.md). DZA-1: die Blocking-Aktivierung
+///            ERSETZT die umgeleitete Vanilla-Request durch eine eigene, dispatchbare (die alte trug ein stale
+///            Dispatched und wurde von TVDS nie erneut dispatcht). DZA-2: Filter-Praedikat prueft die AKTIVE
+///            Beschraenkung statt "Komponente vorhanden". DZA-3: In-Flight-Guard (DispatchedRequest-Buffer) plus
+///            Karenz bis zum naechsten Linien-Tick nach dem Tod einer eigenen Request. DZA-6: TTE-private
+///            Depot-Reservierung statt depot.m_TargetRequest (TDAI zerstoert das Feld bei jedem Spawn).
+///            DZA-10/14: Kommentar-Korrekturen. Details: workspace/2026-10-14/V459_DepotZone_Fix_Report.md
+/// - V459.4:  DZA-5 Re-Tasking-Absicherung (Partial DepotZoneDispatchSystem.Retask.cs + DepotZoneRetaskGuardSystem +
+///            DepotZoneRules). Vanilla widmet Returning-/idle Fahrzeuge DIREKT um (TransportPathfindSetup.cs:104-188: Fahrzeuge
+///            mit Kostenbonus als Pfadsuche-Ursprung -> TVDS schreibt den Eintrag in den ServiceDispatch-Buffer des FAHRZEUGS,
+///            nicht des Depots) — ein Weg, den der Depot-Filter nie sah. (1) Guard direkt NACH TVDS im selben Frame filtert die
+///            Fahrzeug-Buffer, BEVOR die Fahrzeug-AI sie konsumiert; der abgefangene Eintrag kommt ueber den Blocking-Pfad
+///            (Drain, s. u.) zu einem gueltigen Depot. (2) Reconcile (alle 32 Frames; V459.4.1: DEAKTIVIERT, s. u.) ruft Fahrzeuge
+///            zurueck, die trotzdem auf einer unzulaessigen Linie fahren (Alt-Flotte, Zuweisung nachtraeglich geaendert), per
+///            Vanilla-AbandonRoute. Details: workspace/2026-10-14/V459_DZA5_Fix_Report.md
+/// - V459.4.1: Reconcile (2) im Release DEAKTIVIERT (Zessons-Entscheidung: AbandonRoute auf lebende Fahrzeuge ist zu invasiv, Wettlauf
+///            mit Vanillas CancelAbandon, fuer die Exklusivitaet nicht noetig). Der Aufruf in OnUpdate ist auskommentiert, der Code bleibt
+///            kompiliert (dormant); eine Alt-Flotte baut sich ueber den normalen Umlauf der Fahrzeuge ab. Begruendung vollstaendig im
+///            Klassenkommentar von DepotZoneDispatchSystem.Retask.cs.
+/// - V459.4.2: Reconcile ersatzlos ENTFERNT (toter Code seit V459.4.1): ReconcileZoneVehicles samt Helfern in DepotZoneDispatchSystem.Retask.cs,
+///            die Lebenszeichen-Felder m_GuardLastRunFrame / m_GuardFirstRunFrame / m_GuardAliveMaxAgeFrames samt NoteGuardRun (und dessen Aufruf im
+///            Guard), RECONCILE_*, m_ReconcileFlaggedTotal und die Kennzahl "Recalled" der FRAME-Zeile. Guard, Depot-Filter, Blocking-Pfad und
+///            DepotZoneRules sind unberuehrt; die Gruende gegen einen Rueckruf stehen weiter im Klassenkommentar von DepotZoneDispatchSystem.Retask.cs.
 /// </summary>
 [UpdateInGroup(typeof(SimulationSystemGroup))]
-// V401.37: AFTER pathfinding + dispatch! V443.41-Hinweis: CS2 IGNORIERT dieses Attribut — die reale
-// Reihenfolge kommt aus dem Registrierungs-Index (Mod.SystemSetup, UpdateAt => nach ALLEN Vanilla-
-// Systemen der Phase; Decomp UpdateSystem.cs:39-47 CompareTo per m_AddIndex). Inhaltlich stimmt es.
-[UpdateAfter(typeof(TransportVehicleDispatchSystem))]
+// V401.37 trug hier [UpdateAfter(typeof(TransportVehicleDispatchSystem))]. V443.41-Hinweis: CS2 IGNORIERT dieses
+// Attribut — die reale Reihenfolge kommt aus Mod.SystemSetup. V451.0 (Polish B-1): dort steht NUR noch
+// UpdateBefore<DepotZoneDispatchSystem, TransportDepotAISystem> => wir laufen direkt VOR TDAI (SystemOrder.cs:524)
+// und damit VOR TVDS (:557) und Taxi (:561) im selben Frame; das bis V450 zusaetzlich registrierte UpdateAt war
+// ein ZWEITER Eintrag derselben Phase (Doppel-Lauf je Dispatch-Frame, Log-Beweis s. Mod.cs). Das Attribut sagte
+// damit das Gegenteil der Wahrheit ("nach TVDS") und ist entfernt — ein wirkungsloses, falsches Attribut ist eine
+// Kommentar-Luege (DOKTRIN: Kommentare sind keine Wahrheit).
 public partial class DepotZoneDispatchSystem : GameSystemBase
 {
     // ═══════════════════════════════════════════════════════════════
@@ -134,6 +160,20 @@ public partial class DepotZoneDispatchSystem : GameSystemBase
     // V401.37: Buffer lookup for ServiceDispatch filtering
     private BufferLookup<ServiceDispatch> m_ServiceDispatchLookup;
 
+    // V459.1.3 (DZA-3): Vanillas "Fahrzeug unterwegs"-Buchhaltung je Linie (RO). TransportLineSystem zaehlt
+    // requests.Length dieses Buffers mit (Decomp TransportLineSystem.cs:223) und raeumt ihn bei jedem Linien-Tick
+    // von Eintraegen ohne ServiceRequest auf (CheckRequests :530-539).
+    private BufferLookup<DispatchedRequest> m_DispatchedRequestLookup;
+
+    // V459.4 (DZA-5) BEWUSST KEINE Lookups fuer Fahrzeug-Typen (PublicTransport, CargoTransport, CurrentRoute, Owner, OwnedVehicle,
+    // RouteVehicle) in diesem System: ein hier angelegter Lookup meldet seinen Typ DAUERHAFT bei diesem System an, und das
+    // CompleteDependency() am Anfang von OnUpdate (alle UPDATE_INTERVAL Frames) wartete danach auf jeden Job, der diese Typen
+    // liest/schreibt — die Fahrzeug-AIs, Boarding-, Statistik- und Anzeige-Jobs. Wer Fahrzeug-Daten braucht (so fuehrt der Guard
+    // m_RequestCount nach), geht ueber den EntityManager, der NUR die Jobs des gerade angefassten Typs abschliesst und nichts dauerhaft anmeldet
+    // (entities_proj EntityDataAccess.cs: GetComponentData :716-724 und GetBuffer(isReadOnly) :1494-1511 = CompleteWriteDependency(typeIndex),
+    // SetComponentData :748-757 = CompleteReadAndWriteDependency(typeIndex)). V459.4.2: der fruehere Nutzer in diesem System
+    // (der Reconcile-Durchlauf) ist entfernt; die Regel gilt unveraendert.
+
     // ═══════════════════════════════════════════════════════════════
     // CACHES
     // ═══════════════════════════════════════════════════════════════
@@ -149,6 +189,72 @@ public partial class DepotZoneDispatchSystem : GameSystemBase
 
     // V401.27: Dirty flag for depot-to-zone lookup (avoid rebuild every frame)
     private bool m_DepotToZoneIdDirty = true;
+
+    // ═══════════════════════════════════════════════════════════════
+    // V459.1: BUCHHALTUNG DER EIGENEN REQUESTS (DZA-3 In-Flight/Karenz, DZA-6 Depot-Reservierung)
+    // ═══════════════════════════════════════════════════════════════
+
+    /// <summary>
+    /// V459.1.3/V459.1.6: Buchhaltung ueber die EINE dispatchbare Request, die TTE je Linie erzeugt hat
+    /// (geschrieben nur in ApplyDispatches). Lebt NUR im Speicher: Entity-Referenzen werden nie serialisiert,
+    /// OnGamePreload leert die Map.
+    /// </summary>
+    private struct TteRequestRecord
+    {
+        public Entity Request;        // lebende TTE-Request; Entity.Null = verbraucht/tot (dann zaehlt nur NotBeforeFrame)
+        public Entity Depot;          // fuer diese Request reserviertes Depot (nur solange Request lebt)
+        public uint CreatedFrame;     // Erzeugungs-Frame (Alter der Reservierung)
+        public uint NotBeforeFrame;   // fruehester Frame, ab dem diese Linie wieder eine TTE-Request bekommen darf (Karenz)
+        public uint DiagKey;          // V459.7: letzter geloggter Request-Zustand (nur Debug-Logging, 0 = noch nichts)
+    }
+
+    /// <summary>Key = Linie. Wird in RefreshRequestTracking je Update gepflegt (Tod erkennen, Karenz setzen, aufraeumen).</summary>
+    private NativeHashMap<Entity, TteRequestRecord> m_TteRequests;
+
+    /// <summary>
+    /// V459.1.6 (DZA-6): Key = Depot, Value = reservierende Linie. Wird in RefreshRequestTracking jedes Update NEU aus
+    /// m_TteRequests abgeleitet — die Reservierung verfaellt dadurch zwangslaeufig mit dem Tod der Request und kann
+    /// nie "haengen bleiben" (kein zweiter Lebenszyklus neben dem der Request).
+    /// </summary>
+    private NativeHashMap<Entity, Entity> m_DepotReservations;
+
+    // V459.1: aus den ECHTEN Vanilla-Systemen gelesen (OnCreate), damit ein CS2-Patch uns mitzieht (Muster V443.41).
+    // Die Startwerte sind die Decomp-Werte (gueltige Werte, keine Sentinels — DOKTRIN F-4).
+    private uint m_LineTickInterval = 256;          // TransportLineSystem.GetUpdateInterval (Decomp :790-793)
+    private uint m_ReservationMaxAgeFrames = 1024;  // 4 x TDAI-Intervall: spaetestens dann ist jede gesunde Request gespawnt
+
+    /// <summary>
+    /// V459.1.3: Sicherheitsabstand (2 eigene Update-Takte) auf die Linien-Tick-Karenz — der Tod einer Request wird
+    /// bis zu UPDATE_INTERVAL-1 Frames nach dem Ereignis bemerkt.
+    /// </summary>
+    private const uint LINE_TICK_KARENZ_MARGIN = 2 * UPDATE_INTERVAL;
+
+    // ═══════════════════════════════════════════════════════════════
+    // V459.4 (DZA-5): RE-TASKING-ABSICHERUNG (Methoden: DepotZoneDispatchSystem.Retask.cs)
+    // ═══════════════════════════════════════════════════════════════
+
+    /// <summary>
+    /// V459.4: Ein vom DepotZoneRetaskGuardSystem aus dem ServiceDispatch-Buffer eines FAHRZEUGS entfernter Vanilla-Dispatch.
+    /// Der Guard laeuft im TVDS-Frame (andere Frame-Position als dieses System) und reicht nur diese zwei Entities weiter; die
+    /// Blocking-Registrierung (Policy, Lookups) bleibt hier. Lebt NUR im Speicher (Entity-Referenzen werden nie serialisiert).
+    /// </summary>
+    private struct StrippedVehicleDispatch
+    {
+        public Entity Line;
+        public Entity Request;
+    }
+
+    private NativeList<StrippedVehicleDispatch> m_StrippedVehicleDispatches;
+
+    /// <summary>
+    /// V459.4: Obergrenze der Uebergabe-Queue. Je TVDS-Lauf entstehen hoechstens so viele Eintraege wie Linien mit offener Request
+    /// (<= MAX_BLOCKING_REQUESTS); wir leeren alle UPDATE_INTERVAL Frames. Ueberlauf wird gezaehlt, nicht still verschluckt.
+    /// </summary>
+    private const int STRIPPED_QUEUE_MAX = 512;
+
+    // V459.4: Kennzahlen seit dem Laden (Debug-FRAME-Zeile; Grundgesamtheit steht jeweils im Log neben der Zahl)
+    private int m_StrippedTotal;
+    private int m_StrippedOverflow;
 
     // ═══════════════════════════════════════════════════════════════
     // UPDATE-TAKT (V443.41, A-2 Perf)
@@ -267,6 +373,10 @@ public partial class DepotZoneDispatchSystem : GameSystemBase
         public int ZoneId;
         public float Priority;
 
+        // V459.1.1 (DZA-1): Die von einer Blocking-AKTIVIERUNG abgeloeste (umgeleitete Vanilla- oder Blocking-)Request.
+        // Entity.Null bei normalen Collect-Dispatches. ApplyDispatches zerstoert sie, sobald die Ersatz-Request steht.
+        public Entity ReplacedRequest;
+
         // V401.8: True if this is a blocking request (no depot found)
         public bool IsBlocking => DepotEntity == Entity.Null;
     }
@@ -325,6 +435,13 @@ public partial class DepotZoneDispatchSystem : GameSystemBase
         m_DepotToZoneId = new NativeHashMap<Entity, int>(256, Allocator.Persistent);  // ~256 depots in zones
         m_DepotsAllowingUnrestricted = new NativeHashSet<Entity>(64, Allocator.Persistent);  // V401.43
 
+        // V459.1: Buchhaltung der eigenen Requests (hoechstens ein Eintrag je Linie, hoechstens eine Reservierung je Depot)
+        m_TteRequests = new NativeHashMap<Entity, TteRequestRecord>(64, Allocator.Persistent);
+        m_DepotReservations = new NativeHashMap<Entity, Entity>(64, Allocator.Persistent);
+
+        // V459.4 (DZA-5): Uebergabe-Queue des Re-Tasking-Guards (Persistent, wird in OnUpdate geleert)
+        m_StrippedVehicleDispatches = new NativeList<StrippedVehicleDispatch>(32, Allocator.Persistent);
+
         RequireForUpdate(m_ZoneRestrictedLineQuery);
 
         // V401.12: Verify critical system references (should never fail, but defensive)
@@ -346,7 +463,13 @@ public partial class DepotZoneDispatchSystem : GameSystemBase
         {
             Mod.LogWarn($"[DepotZoneDispatch] V443.41: TransportDepotAISystem interval {tdaiInterval} < our UPDATE_INTERVAL {UPDATE_INTERVAL} — filter window premise broken, check GetUpdateOffset derivation!");
         }
-        Mod.LogDebug($"[DepotZoneDispatch] V443.41: System created (ECB destruction), update interval={UPDATE_INTERVAL} offset={GetUpdateOffset(SystemUpdatePhase.GameSimulation)} (TDAI interval={tdaiInterval} offset={tdaiOffset})"); // V442.41: DEBUG (Boot-Spur)
+        // V459.1.3/V459.1.6: Intervalle der beiden Vanilla-Konsumenten aus den ECHTEN Systemen lesen (Muster oben):
+        // - Reservierungs-Hoechstalter = 4 TDAI-Zyklen (TVDS-Dispatch <= ~1 Zyklus + TDAI-Spawn <= 1 Zyklus + Reserve),
+        // - Karenz nach dem Tod einer eigenen Request = 1 Linien-Tick (TransportLineSystem, Decomp :790-793).
+        m_ReservationMaxAgeFrames = 4u * (uint)math.max(1, tdaiInterval);
+        m_LineTickInterval = (uint)math.max(1, World.GetOrCreateSystemManaged<TransportLineSystem>().GetUpdateInterval(SystemUpdatePhase.GameSimulation));
+
+        Mod.LogDebug($"[DepotZoneDispatch] V443.41: System created (ECB destruction), update interval={UPDATE_INTERVAL} offset={GetUpdateOffset(SystemUpdatePhase.GameSimulation)} (TDAI interval={tdaiInterval} offset={tdaiOffset}, line tick interval={m_LineTickInterval}, reservation max age={m_ReservationMaxAgeFrames})"); // V442.41: DEBUG (Boot-Spur)
     }
 
     // ═══════════════════════════════════════════════════════════════
@@ -366,12 +489,18 @@ public partial class DepotZoneDispatchSystem : GameSystemBase
     /// (Intervall 16, verteilter Offset) SCHREIBT den Depot-Buffer, TransportDepotAISystem (Intervall 256,
     /// Offset 32, TransportDepotAISystem.cs:1053-1055) KONSUMIERT ihn. Mit Intervall 1 (bis V443.40)
     /// lief unser Filter in JEDEM Frame nach TVDS, also garantiert vor jedem TDAI-Read. Diese Garantie
-    /// bleibt exakt erhalten, wenn wir im Frame DIREKT VOR jedem TDAI-Lauf laufen: jeder TVDS-Write bis
+    /// bleibt exakt erhalten, wenn wir im Frame DIREKT VOR jedem TDAI-Lauf laufen: dann ist jeder TVDS-Write
+    /// gefiltert, BEVOR TDAI ihn liest (Fensterbeweis: V451.0-Absatz unten).
     /// V444.0 FIX (Durchrutscher-Root-Cause K-1): Die alte Formel (tdaiOffset-1)&3 = 3 liess TTE bei
     /// Frame 31 laufen, aber TDAI laeuft bei Frame 32 — und in Frame 32 konnte TVDS NEUE Dispatches
     /// schreiben die TTE nie sah (TTE lief dort nicht). Ergebnis: Zone-Depot spawnte fuer fremde Linien.
-    /// Fix: SELBER Frame wie TDAI (tdaiOffset & 3 = 0) + UpdateBefore in Mod.cs => Reihenfolge
-    /// Frame 32: TVDS → TTE → TDAI. Jeder TVDS-Write wird gefiltert bevor TDAI ihn konsumiert.
+    /// Fix: SELBER Frame wie TDAI (tdaiOffset & 3 = 0) + UpdateBefore in Mod.cs => TTE laeuft in Frame 32
+    /// DIREKT VOR TDAI und filtert alles, was bis dahin geschrieben wurde.
+    /// V451.0-Korrektur (Polish B-1, SystemOrder.cs gegengelesen): TVDS (:557) und Taxi (:561) sind NACH TDAI
+    /// (:524) registriert — die Frame-32-Reihenfolge ist TTE → TDAI → TVDS/Taxi, NICHT "TVDS → TTE → TDAI".
+    /// Die Garantie bleibt: Writes aus Frame 32 selbst erreichen erst TDAI@288 und sind bei TTE@36 gefiltert;
+    /// jeder fruehere Write ist spaetestens 4 Frames spaeter und in jedem TDAI-Frame VOR TDAI gefiltert.
+    /// Seit V451.0 ist das UpdateBefore der EINZIGE Eintrag (das zusaetzliche UpdateAt = Doppel-Lauf ist raus).
     /// Aus dem ECHTEN TDAI-System gelesen, damit ein CS2-Patch uns mitzieht (Decomp :1053-1056).
     /// </summary>
     public override int GetUpdateOffset(SystemUpdatePhase phase)
@@ -408,6 +537,16 @@ public partial class DepotZoneDispatchSystem : GameSystemBase
         if (m_DepotsAllowingUnrestricted.IsCreated)
             m_DepotsAllowingUnrestricted.Dispose();
 
+        // V459.1: Buchhaltung der eigenen Requests
+        if (m_TteRequests.IsCreated)
+            m_TteRequests.Dispose();
+        if (m_DepotReservations.IsCreated)
+            m_DepotReservations.Dispose();
+
+        // V459.4 (DZA-5): Uebergabe-Queue des Re-Tasking-Guards
+        if (m_StrippedVehicleDispatches.IsCreated)
+            m_StrippedVehicleDispatches.Dispose();
+
         base.OnDestroy();
     }
 
@@ -441,7 +580,44 @@ public partial class DepotZoneDispatchSystem : GameSystemBase
             // (dirty-flag alone doesn't clear existing entries before rebuild)
             m_DepotToZoneId.Clear();
             m_DepotsAllowingUnrestricted.Clear();
+
+            // V459.1: Entity-Referenzen der eigenen Requests sind nach dem Load ungueltig (nie serialisiert)
+            m_TteRequests.Clear();
+            m_DepotReservations.Clear();
+
+            // V459.4 (DZA-5): dasselbe fuer die Uebergabe-Queue des Guards; die Kennzahlen seit dem Laden beginnen neu
+            m_StrippedVehicleDispatches.Clear();
+            m_StrippedTotal = 0;
+            m_StrippedOverflow = 0;
         }
+    }
+
+    /// <summary>
+    /// V459.1.2 (DZA-2): DZDS laeuft nur, solange mindestens eine Linie eine LineDepotZoneAssignment-Komponente
+    /// traegt (RequireForUpdate). Seit die UI "keine Zone" durch ENTFERNEN der Komponente ausdrueckt, kann die
+    /// letzte Zuweisung verschwinden — dann haelt die Engine uns an. Unsere Blocking-Eintraege und die
+    /// Request-Buchhaltung duerfen den Stopp nicht ueberleben: Die Blocking-Requests selbst gehen dabei NICHT
+    /// verloren, sie liegen weiter im Slot ihrer Linie und werden von Vanillas TVDS wie jede andere Request
+    /// uebernommen (leere PathInformation -> Reset -> frisch -> FindVehicleSource, TVDS.cs:236-243). Gezielt NUR
+    /// Maps leeren und weder Barrier noch Entities anfassen: der Pfad bleibt dadurch unabhaengig von der
+    /// Abbau-Reihenfolge der Systeme (ob die Engine OnStopRunning beim Weltabbau ruft, ist hier nicht belegt).
+    /// </summary>
+    protected override void OnStopRunning()
+    {
+        base.OnStopRunning();
+
+        if (m_BlockingRequests.IsCreated && m_BlockingRequests.Count > 0)
+        {
+            Mod.LogDebug($"[DepotZoneDispatch] V459.1.2: stopped (no zone-restricted line left), dropping {m_BlockingRequests.Count} blocking entrie(s) - the requests continue as vanilla requests"); // V442.41: DEBUG
+            m_BlockingRequests.Clear();
+        }
+        if (m_TteRequests.IsCreated)
+            m_TteRequests.Clear();
+        if (m_DepotReservations.IsCreated)
+            m_DepotReservations.Clear();
+        // V459.4 (DZA-5): eine uebergebene, aber noch nicht registrierte Request laeuft als Vanilla-Request weiter (TVDS-Reset)
+        if (m_StrippedVehicleDispatches.IsCreated)
+            m_StrippedVehicleDispatches.Clear();
     }
 
     /// <summary>
@@ -541,6 +717,10 @@ public partial class DepotZoneDispatchSystem : GameSystemBase
                 RefreshAllLookups();
                 ClearBlockingRequestsAndRelease();
             }
+            // V459.4 (DZA-5): Uebergabe-Queue des Guards verwerfen (der Guard laeuft bei ausgeschaltetem Feature ohnehin nicht;
+            // ein Rest aus der Zeit davor wuerde sonst beim Wiedereinschalten auf laengst veraenderte Requests zeigen)
+            if (m_StrippedVehicleDispatches.Length > 0)
+                m_StrippedVehicleDispatches.Clear();
             return;
         }
 
@@ -550,16 +730,18 @@ public partial class DepotZoneDispatchSystem : GameSystemBase
         // Lookups auf ihre Daten gehen. Der ServiceDispatch-Buffer der Depots wird von Vanilla-JOBS geschrieben:
         // TransportVehicleDispatchSystem (DispatchVehiclesJob, RW-BufferLookup, Decomp :742, Intervall 16),
         // TaxiDispatchSystem (analog :599, Intervall 16) und TransportDepotAISystem (RW-BufferTypeHandle :1158,
-        // Intervall 256) — alle in DERSELBEN Phase VOR uns (SystemOrder.cs:523/556/560; wir per UpdateAt hinter
-        // allen Vanilla-Systemen), waehrend der Vollsync der EndFrameBarrier erst in MainLoop liegt
+        // Intervall 256) — alle in DERSELBEN Phase. V451.0 (Polish B-1): wir laufen per UpdateBefore DIREKT VOR
+        // TDAI (SystemOrder.cs:524); TVDS (:557) und Taxi (:561) folgen im selben Frame NACH uns, ihre Jobs eines
+        // FRUEHEREN Frames koennen beim Betreten unseres OnUpdate aber noch offen sein (kein Vollsync innerhalb
+        // der Phase), waehrend der Vollsync der EndFrameBarrier erst in MainLoop liegt
         // (SystemOrder.cs:49/62). FilterServiceDispatches macht TryGetBuffer + RemoveAt ueber
         // m_ServiceDispatchLookup — ein BufferLookup completet NICHTS (entities_proj BufferLookup.cs:50-67 ist
         // reiner Store-Zugriff; nur EntityManager-Zugriffe syncen). Faellt unser Frame mit einem TVDS-/Taxi-Frame
         // zusammen, baut der Main-Thread den Buffer um, den der Job gerade fuellt: Editor = Safety-Exception,
         // Player-Build (keine Checks) = stilles Race. CompleteDependency() (entities_proj SystemState.cs:336-349)
         // completet via CompleteDependenciesNoChecks fuer jeden RO-Typ die Write-Fence und fuer jeden RW-Typ
-        // Write- UND Read-Fences (ComponentDependencyManager.cs:169-172/198-237) — unsere 9 Lookup-Typen sind
-        // seit dem ersten RefreshAllLookups registriert (AddReaderWriter, SystemState.cs:456-462/613-617; der
+        // Write- UND Read-Fences (ComponentDependencyManager.cs:169-172/198-237) — unsere Lookup-Typen (V459.1: 10,
+        // inkl. DispatchedRequest) sind seit dem ersten RefreshAllLookups registriert (AddReaderWriter, SystemState.cs:456-462/613-617; der
         // ALLERERSTE OnUpdate war dadurch implizit geschuetzt, jeder weitere nicht). Kosten: Restlaufzeit der
         // Sim-Jobs auf TransportLine/TransportDepot/ServiceDispatch, nur bei aktivem Feature (Early-Return oben)
         // und nur alle UPDATE_INTERVAL Frames; der Vollpfad zahlt in CreateAllRequests (CreateEntity = Vollsync)
@@ -576,6 +758,8 @@ public partial class DepotZoneDispatchSystem : GameSystemBase
         m_DepotZoneSystem.EnsureZoneDepotCacheValid();
 
         // V401.37: FILTER PHASE — runs AFTER TransportVehicleDispatchSystem filled ServiceDispatch buffers
+        // (V451.0: "after" im Datenfluss — im Frame laufen wir VOR TVDS, die Buffer stammen aus dessen frueheren
+        // Laeufen; Frame-Reihenfolge s. Klassenkommentar und GetUpdateOffset)
         // 1. BuildDepotToZoneLookup: Create reverse lookup depot→zoneId
         // 2. FilterServiceDispatches: Remove dispatches for non-zone-lines from zone-depot buffers
         //    (m_Route is now the actual Line after pathfinding!)
@@ -599,6 +783,11 @@ public partial class DepotZoneDispatchSystem : GameSystemBase
                 DebugLog("[DepotZoneDispatch] V401.44: All zones deleted, caches cleared");
         }
 
+        // V459.4 (DZA-5): Vom Re-Tasking-Guard abgefangene Vanilla-Dispatches (Eintraege aus den ServiceDispatch-Buffern von
+        // FAHRZEUGEN) als Blocking-Requests uebernehmen. Position: NACH dem Filter (der ggf. dieselbe Linie schon registriert hat)
+        // und VOR dem Early-Return darunter — ein frisch uebernommener Eintrag wird so im selben Lauf von ProcessBlockingRequests bedient.
+        DrainStrippedVehicleDispatches();
+
         // V443.41 (A-2 Perf): Ohne aktive Zonen und ohne ausstehende Blocking Requests hat das System
         // NICHTS zu tun — alles darunter ist dann beweisbar ein No-op (ProcessBlockingRequests returnt bei
         // Count 0, ProtectZoneLines laeuft nur bei Zonen, CollectPendingDispatches findet ohne Zone-Eintrag
@@ -612,14 +801,23 @@ public partial class DepotZoneDispatchSystem : GameSystemBase
         if (m_ZoneIdToEntity.Count == 0 && m_BlockingRequests.Count == 0)
             return;
 
+        // V459.1.3/V459.1.6: Buchhaltung der eigenen Requests auffrischen (Tod erkennen + Karenz setzen, Reservierungen
+        // fuer DIESEN Lauf ableiten). Muss VOR den Depot-Suchen (Phase C, Collect) stehen, die die Reservierungen lesen.
+        RefreshRequestTracking();
+
         // V401.10: Single queue acquisition for entire frame (avoids multiple GetQueue calls)
         var pathfindQueue = m_PathfindSetupSystem.GetQueue(this, 64);
 
         // V401.13: Single depot array for entire frame (avoids duplicate ToEntityArray)
         using var depots = m_DepotQuery.ToEntityArray(Allocator.Temp);
 
+        // V459.1.1 (DZA-1): Die Dispatch-Liste entsteht jetzt VOR den Blocking-Aktivierungen, weil eine Aktivierung eine
+        // Ersatz-Request anfordert (PendingDispatch.ReplacedRequest) und denselben CREATE/APPLY-Pfad nimmt wie jede
+        // Collect-Request (vorher: Vanilla-Request in-place anpfaden -> blieb wegen stale Dispatched ohne Wirkung).
+        using var pendingDispatches = new NativeList<PendingDispatch>(Allocator.Temp);
+
         // V401.8 PHASE 3: Process blocking requests FIRST (may free up lines)
-        ProcessBlockingRequests(pathfindQueue, depots);
+        ProcessBlockingRequests(pendingDispatches, depots);
 
         // V401.37: ProtectZoneLines — protects zone-lines from being served by non-zone depots
         // Still needed! Native system may dispatch zone-lines to normal depots.
@@ -636,11 +834,16 @@ public partial class DepotZoneDispatchSystem : GameSystemBase
             int lineCount = m_ZoneRestrictedLineQuery.CalculateEntityCount();
             int zoneCount = m_ZoneIdToEntity.Count;
             int blockingCount = m_BlockingRequests.Count;
-            Mod.LogDebug($"[DepotZoneDispatch] === FRAME {m_SimulationSystem.frameIndex} === Lines:{lineCount} Depots:{depots.Length} ActiveZones:{zoneCount} Blocking:{blockingCount}");
+            // V459.1: Tracked = Linien mit Eintrag in der Buchhaltung eigener Requests (lebend ODER in Karenz), Reserved =
+            // davon aktuell reservierte Depots (Reserved <= Depots; Reserved > Tracked ist unmoeglich) — Messgroessen fuer
+            // die Ingame-Pruefung von DZA-3/DZA-6.
+            // V459.4: Stripped = vom Guard abgefangene Re-Tasking-Dispatches seit dem Laden (Ueberlauf der Queue in Klammern). Die
+            // Grundgesamtheit (Eintraege/Fahrzeuge je Lauf) steht in den Zeilen "[DepotZoneRetaskGuard]". V459.4.2: die Kennzahl
+            // "Recalled" (Reconcile) ist mit dem Reconcile entfernt.
+            Mod.LogDebug($"[DepotZoneDispatch] === FRAME {m_SimulationSystem.frameIndex} === Lines:{lineCount} Depots:{depots.Length} ActiveZones:{zoneCount} Blocking:{blockingCount} Tracked:{m_TteRequests.Count} Reserved:{m_DepotReservations.Count} Stripped:{m_StrippedTotal} (overflow {m_StrippedOverflow})");
         }
 
-        // PHASE 4: COLLECT (now includes blocking requests)
-        using var pendingDispatches = new NativeList<PendingDispatch>(Allocator.Temp);
+        // PHASE 4: COLLECT (now includes blocking requests; V459.1.1: haengt an die Aktivierungs-Dispatches aus Phase 3 an)
         CollectPendingDispatches(pendingDispatches, depots);
 
         if (pendingDispatches.Length == 0)
@@ -676,8 +879,11 @@ public partial class DepotZoneDispatchSystem : GameSystemBase
     ///
     /// V401.15 FIX: DestroyEntity during foreach invalidates ComponentLookups.
     /// V401.16 FIX: Phase C also uses deferred destruction.
+    /// V459.1.1 (DZA-1): Phase C pfadet die Blocking-Request nicht mehr selbst, sondern reiht eine Ersatz-Anforderung
+    /// (PendingDispatch mit ReplacedRequest) in <paramref name="pendingDispatches"/> ein; CREATE/APPLY des Aufrufers
+    /// erzeugen die frische Request, zerstoeren die abgeloeste und starten die Pfadsuche.
     /// </summary>
-    private void ProcessBlockingRequests(NativeQueue<SetupQueueItem> pathfindQueue, NativeArray<Entity> depots)
+    private void ProcessBlockingRequests(NativeList<PendingDispatch> pendingDispatches, NativeArray<Entity> depots)
     {
         if (m_BlockingRequests.Count == 0)
             return;
@@ -902,6 +1108,9 @@ public partial class DepotZoneDispatchSystem : GameSystemBase
         // PHASE C: ACTIVATION — uses fresh lookups from Phase B.
         // ═══════════════════════════════════════════════════════════════
 
+        // V459.1.6: Depots, die in DIESEM Lauf bereits an eine Aktivierung vergeben wurden (s. u.)
+        using var activatedDepots = new NativeHashSet<Entity>(8, Allocator.Temp);
+
         for (int i = 0; i < toActivate.Length; i++)
         {
             var activation = toActivate[i];
@@ -974,34 +1183,44 @@ public partial class DepotZoneDispatchSystem : GameSystemBase
             }
 
             // V401.11: Check if depot is still available (not claimed by someone else)
-            if (transportDepot.m_TargetRequest != Entity.Null &&
-                m_TransportVehicleRequestLookup.HasComponent(transportDepot.m_TargetRequest))
+            // V459.1.6 (DZA-6): "belegt" kommt aus der TTE-eigenen Reservierung (Depot -> Linie, aus der Buchhaltung der
+            // eigenen Requests abgeleitet), NICHT mehr aus depot.m_TargetRequest. Das Vanilla-Feld gehoert der
+            // depot-eigenen reversed Request; TDAI completet es bei JEDEM Spawn (TDAI.cs:725-729) und zerstoerte dabei
+            // eine dort geparkte TTE-Request kollateral. Die reversed Request des Depots bleibt dadurch unangetastet.
+            if (m_DepotReservations.TryGetValue(activation.DepotEntity, out Entity reservingLine) &&
+                reservingLine != activation.LineEntity)
             {
-                // V401.33: Reversed requests are not real claims — depot is still available!
-                var existingRequest = m_TransportVehicleRequestLookup[transportDepot.m_TargetRequest];
-                if (m_TransportLineLookup.HasComponent(existingRequest.m_Route))
-                {
-                    continue; // Normal request from a line — depot occupied, keep waiting
-                }
-                // Reversed request (m_Route = depot) — proceed with activation, we'll take over
-                // V401.41: Removed verbose "reversed request" log
+                continue; // Depot von einer anderen TTE-Linie reserviert — keep waiting
             }
+
+            // V459.1.6: Die Reservierung entsteht erst in ApplyDispatches (nach CREATE) — zwei Aktivierungen desselben
+            // Laufs duerfen deshalb nicht dasselbe Depot waehlen (frueher verhinderte das der m_TargetRequest-Schreibzugriff).
+            if (!activatedDepots.Add(activation.DepotEntity))
+                continue;
 
             // Activate!
-            transportDepot.m_TargetRequest = activation.RequestEntity;
-            m_TransportDepotLookup[activation.DepotEntity] = transportDepot;
-
-            if (EnqueuePathfinding(pathfindQueue, activation.RequestEntity, activation.LineEntity, activation.DepotEntity))
+            // V459.1.1 (DZA-1) [SICHER, Decomp TransportVehicleDispatchSystem.cs:171-246]: Eine von Vanilla bereits
+            // dispatchte (und danach von uns umgeleitete) Request traegt Dispatched(altes Depot) + PathInformation
+            // (origin = altes Depot). TVDS ruft DispatchVehicle NUR im Zweig OHNE Dispatched auf; im Dispatched-Zweig
+            // kehrt es zurueck, resettet die Request erst nach 2 Zyklen (m_FailCount++, exponentielles Backoff,
+            // SimulationUtils.cs:168-172) und Vanilla waehlt dann wieder dasselbe geschlossene Zonen-Depot — Livelock
+            // (Log 2026-10-14, nachgezaehlt: 188 sichtbare Aktivierungen EINER Linie in 73 min; "Available" der Ziel-
+            // Depots in allen 187 FOUND-Zeilen unveraendert 12/15/1 => kein einziger Spawn).
+            // Die Request in place "dispatchbar zu machen" hiesse, Vanillas Request-Zustandsmaschine mitzusteuern
+            // (Dispatched, PathInformation, PathElement, m_FailCount/m_Cooldown, ein evtl. gerade laufender Vanilla-Pfad,
+            // dessen spaeteres Ergebnis den unseren ueberschreiben wuerde). Deshalb ERSETZEN wir sie: der Eintrag geht als
+            // PendingDispatch in denselben CREATE/APPLY-Pfad wie jede Zonen-Linien-Request (frische Request mit sauberem
+            // Zustand + Pfadsuche zum gewaehlten Depot, die laut Log funktioniert); ApplyDispatches zerstoert die abgeloeste.
+            pendingDispatches.Add(new PendingDispatch
             {
-                m_BlockingRequests.Remove(activation.LineEntity);
-                m_RequestsCreatedThisFrame++;
-                if (IsDebugLogging) DebugLog($"[DepotZoneDispatch] Blocking ACTIVATED: Line {activation.LineEntity.Index} -> Depot {activation.DepotEntity.Index}, Zone {activation.ZoneId}");
-            }
-            else
-            {
-                transportDepot.m_TargetRequest = Entity.Null;
-                m_TransportDepotLookup[activation.DepotEntity] = transportDepot;
-            }
+                LineEntity = activation.LineEntity,
+                DepotEntity = activation.DepotEntity,
+                ZoneId = activation.ZoneId,
+                Priority = ComputeDepotPriority(transportDepot),
+                ReplacedRequest = activation.RequestEntity
+            });
+            m_BlockingRequests.Remove(activation.LineEntity);
+            if (IsDebugLogging) DebugLog($"[DepotZoneDispatch] Blocking ACTIVATED: Line {activation.LineEntity.Index} -> Depot {activation.DepotEntity.Index}, Zone {activation.ZoneId} (replacing request {activation.RequestEntity.Index})");
         }
 
         // ═══════════════════════════════════════════════════════════════
@@ -1109,7 +1328,8 @@ public partial class DepotZoneDispatchSystem : GameSystemBase
     /// <summary>
     /// V401.37: Filter ServiceDispatch buffers on zone-depots.
     /// Removes dispatch entries for lines that don't belong to the depot's zone.
-    /// Runs AFTER TransportVehicleDispatchSystem (m_Route is now the actual Line).
+    /// Runs AFTER TransportVehicleDispatchSystem (m_Route is now the actual Line) — im Datenfluss; im Frame laufen
+    /// wir seit V451.0 VOR TVDS und sehen dessen Writes aus frueheren Frames (s. GetUpdateOffset).
     /// Returns true if any entities were destroyed via fallback (caller must RefreshAllLookups!).
     ///
     /// V401.40: REDIRECT PATTERN — Requests werden in die Blocking Queue umgeleitet statt zerstört.
@@ -1117,6 +1337,11 @@ public partial class DepotZoneDispatchSystem : GameSystemBase
     /// Phase 1: ITERATE buffers, RemoveAt invalid entries, REDIRECT to blocking queue
     /// Phase 2: CLEAN references — only for fallback entries
     /// Phase 3: DESTROY batch — only for fallback entries
+    ///
+    /// V459.1.2 (DZA-2): Praedikat "gueltig fuer diese Zone" = AKTIVE Beschraenkung an diese Zone ODER (keine aktive
+    /// Beschraenkung UND offenes Depot) — nicht mehr "Komponente vorhanden".
+    /// V459.1.6 (DZA-6): Die `depot.m_TargetRequest`-Aufraeumschritte in Filter/Protect (Duplikat-Zweig, Redirect, Phase 2) sind seit
+    /// V459.1.6 reine LEGACY-Mauern: TTE schreibt das Vanilla-Feld nicht mehr, ein Treffer ist nur aus Alt-Saves moeglich.
     /// </summary>
     private bool FilterServiceDispatches()
     {
@@ -1176,25 +1401,23 @@ public partial class DepotZoneDispatchSystem : GameSystemBase
                             continue;
 
                         // Check if line belongs to this zone
-                        bool isValidForZone = false;
-                        if (m_LineZoneLookup.TryGetComponent(lineEntity, out var lineZone))
-                        {
-                            if (lineZone.IsRestrictionActive && lineZone.m_AssignedZoneId == zoneId)
-                            {
-                                isValidForZone = true;
-                            }
-                            // V401.43: Line has assignment but for DIFFERENT zone → NOT valid
-                            // (even if this zone allows unrestricted - we don't want zone-stealing!)
-                        }
-                        else
-                        {
-                            // V401.43: No assignment = unrestricted line
-                            // Check if this zone-depot allows unrestricted lines
-                            if (m_DepotsAllowingUnrestricted.Contains(depot))
-                            {
-                                isValidForZone = true;
-                            }
-                        }
+                        // V459.1.2 (DZA-2): "unzugewiesen" heisst KEINE AKTIVE Beschraenkung — nicht "keine Komponente".
+                        // Frueher stand hier `TryGetComponent ? (aktiv && gleiche Zone) : offene Zone`: eine Linie mit
+                        // Komponente aber ohne aktive Beschraenkung (ZoneId 0 nach "keine Zone"/Zonen-Loeschung/-Deaktivierung,
+                        // oder m_IsEnabled=false) fiel in den ersten Zweig und war fuer JEDES Zonen-Depot ungueltig — auch
+                        // fuer offene ("Fuer nicht zugewiesene Linien oeffnen" wirkte nur fuer Linien, die NIE eine Zuweisung
+                        // hatten). Alle uebrigen Stellen (ShouldCreateRequestForLine, ProtectZoneLines, FindDepotInZone,
+                        // FindNonZoneDepot, Redirect-Ziel unten) nutzen bereits IsRestrictionActive — jetzt auch dieses Praedikat.
+                        // V459.4: FORMEL-QUELLE-SPIEGEL — dieselbe Entscheidung trifft DepotZoneRules.IsLineAllowedForDepot (Guard fuer die
+                        // Fahrzeug-Buffer; V459.4.2: der Reconcile als zweiter Nutzer ist entfernt). Wer dieses Praedikat aendert, aendert
+                        // DepotZoneRules und ProtectZoneLines 1A/1B im selben Schritt.
+                        bool lineRestricted = m_LineZoneLookup.TryGetComponent(lineEntity, out var lineZone) && lineZone.IsRestrictionActive;
+                        bool isValidForZone = lineRestricted
+                            // V401.43: aktive Zuweisung an eine ANDERE Zone → NOT valid, auch wenn diese Zone offen ist
+                            // (kein Zone-Stealing!)
+                            ? lineZone.m_AssignedZoneId == zoneId
+                            // V401.43: unzugewiesene (oder deaktivierte) Linie → nur Depots offener Zonen
+                            : m_DepotsAllowingUnrestricted.Contains(depot);
 
                         if (isValidForZone)
                             continue;
@@ -1260,6 +1483,8 @@ public partial class DepotZoneDispatchSystem : GameSystemBase
                         }
 
                         // Clean depot.m_TargetRequest (gibt Depot frei)
+                        // V459.1.6: LEGACY-Mauer — TTE schreibt das Vanilla-Feld seit V459.1.6 nicht mehr (Reservierung ist
+                        // TTE-privat); ein Treffer ist nur noch aus Alt-Saves/Vorgaengerstaenden moeglich (Request ueberlebt im Save).
                         if (m_TransportDepotLookup.TryGetComponent(depot, out var tdRedirect))
                         {
                             if (tdRedirect.m_TargetRequest == requestEntity)
@@ -1279,9 +1504,15 @@ public partial class DepotZoneDispatchSystem : GameSystemBase
                             CreatedFrame = m_SimulationSystem.frameIndex
                         };
 
+                        // V459.1.6: War das eine EIGENE Request, gilt ihre Depot-Reservierung ab jetzt nicht mehr (die Request
+                        // ist zum Blocking-Halter geworden und wird bei der Aktivierung ersetzt).
+                        ForgetTteRequest(lineEntity, requestEntity);
+
+                        // V459.1.2 (DZA-2): lineAssign= macht den Unterschied none/cleared/disabled/zoneN im Log sichtbar
+                        // (vorher war "target: non-zone" fuer alle Faelle gleich und die Fehlerklasse nicht zu erkennen).
                         if (IsDebugLogging) DebugLog($"[DepotZoneDispatch] V401.40 REDIRECT: Line {lineEntity.Index} " +
                                  $"from zone-depot {depot.Index} (zone {zoneId}) to blocking " +
-                                 $"(target: {(targetZoneId == -1 ? "non-zone" : $"zone {targetZoneId}")})");
+                                 $"(target: {(targetZoneId == -1 ? "non-zone" : $"zone {targetZoneId}")}, lineAssign={DescribeLineAssignment(lineEntity)})");
 
                     }
                 }
@@ -1361,17 +1592,27 @@ public partial class DepotZoneDispatchSystem : GameSystemBase
             // This depot is NOT in any zone
 
             // 1A: Check m_TargetRequest (V401.37 original logic)
+            // V459.1.6: LEGACY-Mauer — seit V459.1.6 schreibt TTE depot.m_TargetRequest nicht mehr (Reservierung ist TTE-privat);
+            // eine Zonen-Linien-Request in diesem Feld eines Nicht-Zonen-Depots kann nur noch aus einem Alt-Save/Vorgaengerstand
+            // stammen (die Request ueberlebt im Save, das Feld ist serialisiert). Sie bleibt als Absicherung stehen.
             if (m_TransportDepotLookup.TryGetComponent(depot, out var transportDepot) &&
                 transportDepot.m_TargetRequest != Entity.Null)
             {
-                if (!m_TransportVehicleRequestLookup.HasComponent(transportDepot.m_TargetRequest))
+                // V459.3.4 (DZA-16): Drei Faelle fuer m_TargetRequest:
+                //   (a) Entity existiert nicht mehr → stale, loeschen (wie bisher).
+                //   (b) Entity existiert, ist KEINE TransportVehicleRequest → NICHT ANFASSEN (TaxiRequest,
+                //       CargoTransportRequest etc. gehoeren anderen Dispatch-Systemen; vorher wurde jede Nicht-TVR
+                //       als "stale" gewertet → Loesch-/Neuerzeugungs-Endlosschleife bei Taxi-Depots).
+                //   (c) Entity existiert, IST TransportVehicleRequest → Zonen-Logik pruefen (wie bisher).
+                if (!EntityManager.Exists(transportDepot.m_TargetRequest))
                 {
-                    // Stale reference - clear it
+                    // (a) Entity geloescht — echte Stale-Referenz
                     transportDepot.m_TargetRequest = Entity.Null;
                     m_TransportDepotLookup[depot] = transportDepot;
                 }
-                else
+                else if (m_TransportVehicleRequestLookup.HasComponent(transportDepot.m_TargetRequest))
                 {
+                    // (c) Zonen-Logik: pruefe ob eine Zonen-Linien-Request im falschen Depot liegt
                     var request = m_TransportVehicleRequestLookup[transportDepot.m_TargetRequest];
 
                     if (m_TransportLineLookup.HasComponent(request.m_Route) &&
@@ -1392,6 +1633,7 @@ public partial class DepotZoneDispatchSystem : GameSystemBase
                                 ZoneId = lineZone.m_AssignedZoneId,
                                 CreatedFrame = m_SimulationSystem.frameIndex
                             };
+                            ForgetTteRequest(lineEntity, reqEntity); // V459.1.6: Request ist jetzt Blocking-Halter, keine Reservierung mehr
 
                             // Clear depot.m_TargetRequest (free depot)
                             transportDepot.m_TargetRequest = Entity.Null;
@@ -1440,6 +1682,9 @@ public partial class DepotZoneDispatchSystem : GameSystemBase
                 }
             }
 
+            // V459.4: FORMEL-QUELLE-SPIEGEL — "aktiv beschraenkte Linie auf einem Nicht-Zonen-Depot = Verstoss" (1A oben, 1B ab hier) ist
+            // der Nicht-Zonen-Zweig von DepotZoneRules.IsLineAllowedForDepot (`!lineRestricted`); Aenderungen immer zusammen mit
+            // FilterServiceDispatches und DepotZoneRules.
             // 1B: V401.38→V401.40 — Scan ServiceDispatch buffer for additional zone-line requests
             if (m_ServiceDispatchLookup.TryGetBuffer(depot, out var dispatchBuffer))
             {
@@ -1511,6 +1756,7 @@ public partial class DepotZoneDispatchSystem : GameSystemBase
                             ZoneId = lz.m_AssignedZoneId,
                             CreatedFrame = m_SimulationSystem.frameIndex
                         };
+                        ForgetTteRequest(bufLineEntity, reqEntity); // V459.1.6: Request ist jetzt Blocking-Halter, keine Reservierung mehr
 
                         // Clean depot.m_TargetRequest if it matches
                         if (m_TransportDepotLookup.TryGetComponent(depot, out var td1B))
@@ -1611,6 +1857,267 @@ public partial class DepotZoneDispatchSystem : GameSystemBase
         m_DepotZoneDataLookup = GetComponentLookup<DepotZoneData>(true);
         m_TransportVehicleRequestLookup = GetComponentLookup<TransportVehicleRequest>(true);
         m_ServiceDispatchLookup = GetBufferLookup<ServiceDispatch>(false);  // V401.37: Read-Write!
+        m_DispatchedRequestLookup = GetBufferLookup<DispatchedRequest>(true);  // V459.1.3: nur lesen (Vanilla pflegt den Buffer)
+    }
+
+    // ═══════════════════════════════════════════════════════════════
+    // V459.1: BUCHHALTUNG DER EIGENEN REQUESTS (DZA-3 Karenz, DZA-6 Depot-Reservierung)
+    // ═══════════════════════════════════════════════════════════════
+
+    /// <summary>
+    /// V459.1.3/V459.1.6: Haelt m_TteRequests aktuell und leitet daraus die Depot-Reservierungen dieses Laufs ab:
+    /// - Linie weg                       => Eintrag entfernen.
+    /// - Request lebt                    => Depot reserviert (hoechstens m_ReservationMaxAgeFrames lang).
+    /// - Request tot (Spawn/Zerstoerung) => Eintrag wird zum reinen Karenz-Eintrag (NotBeforeFrame), Reservierung faellt.
+    /// - Karenz abgelaufen               => Eintrag entfernen.
+    ///
+    /// Karenz-Herleitung (DZA-3) [SICHER, Decomp TransportLineSystem.cs:206-232]: TransportLine.RequireVehicles heisst nur
+    /// "Fahrzeuge der Linie &lt; Soll" und wird AUSSCHLIESSLICH im Linien-Tick geschrieben (alle m_LineTickInterval Frames).
+    /// Stirbt unsere Request, weil das Depot gespawnt hat, kennt das Flag das neue Fahrzeug erst nach dem naechsten
+    /// Linien-Tick — wer davor eine neue Request erzeugt, baut ein Ueberschuss-Fahrzeug. Der Linien-Tick-Frame ist von
+    /// aussen nicht lesbar (Vanilla verteilt die Offsets in UpdateSystem.Refresh, UpdateSystem.cs:343-368), also warten wir
+    /// konservativ EIN volles Tick-Intervall plus Sicherheitsabstand. Steht die tote Request noch als Ghost im
+    /// DispatchedRequest-Buffer der Linie, entfaellt die Karenz: ShouldCreateRequestForLine sperrt dann ohnehin, bis Vanilla
+    /// den Ghost im naechsten Tick selbst entfernt (CheckRequests :532-539) — und derselbe Tick rechnet das Flag neu.
+    /// </summary>
+    private void RefreshRequestTracking()
+    {
+        m_DepotReservations.Clear();
+        if (m_TteRequests.Count == 0)
+            return;
+
+        uint now = m_SimulationSystem.frameIndex;
+        using var lines = m_TteRequests.GetKeyArray(Allocator.Temp);
+
+        for (int i = 0; i < lines.Length; i++)
+        {
+            Entity line = lines[i];
+            TteRequestRecord record = m_TteRequests[line];
+
+            if (!EntityManager.Exists(line) || !m_TransportLineLookup.HasComponent(line))
+            {
+                m_TteRequests.Remove(line);
+                continue;
+            }
+
+            if (record.Request != Entity.Null)
+            {
+                if (EntityManager.Exists(record.Request) && m_TransportVehicleRequestLookup.HasComponent(record.Request))
+                {
+                    // V459.7 PATH-DIAG: Zustandswechsel der eigenen Request protokollieren (Debug-Logging, nur Lesezugriffe).
+                    if (IsDebugLogging)
+                    {
+                        uint diagKey = DescribeRequestState(record.Request, out byte diagCooldown);
+                        if (diagKey != record.DiagKey)
+                        {
+                            record.DiagKey = diagKey;
+                            m_TteRequests[line] = record;
+                            DebugLog($"[DepotZoneDispatch] V459.7 PATH-DIAG: Line {line.Index} -> Depot {record.Depot.Index} (Request {record.Request.Index}, Alter {now - record.CreatedFrame} Frames): {DescribeRequestKey(diagKey)} cooldown={diagCooldown}");
+                        }
+                    }
+
+                    // Request lebt: Depot reserviert — hoechstens m_ReservationMaxAgeFrames lang. Eine haengende Request
+                    // (z. B. in Vanillas Backoff) soll das Depot nicht ewig fuer andere Linien sperren; die Request selbst
+                    // bleibt unangetastet.
+                    if (record.Depot != Entity.Null &&
+                        now - record.CreatedFrame <= m_ReservationMaxAgeFrames &&
+                        EntityManager.Exists(record.Depot))
+                    {
+                        m_DepotReservations.TryAdd(record.Depot, line);
+                    }
+                    continue;
+                }
+
+                // V459.7 PATH-DIAG: Ende der eigenen Request mit dem zuletzt beobachteten Stand (Debug-Logging).
+                if (IsDebugLogging && record.DiagKey != 0)
+                    DebugLog($"[DepotZoneDispatch] V459.7 PATH-DIAG: Line {line.Index} Request {record.Request.Index} beendet nach {now - record.CreatedFrame} Frames (gespawnt oder zerstoert), letzter Stand: {DescribeRequestKey(record.DiagKey)}");
+
+                // Request ist tot (gespawnt oder zerstoert): Reservierung faellt, Karenz beginnt — ausser die tote Request
+                // steht als Ghost im DispatchedRequest-Buffer (dann traegt dessen Guard die Sperre bis zum Linien-Tick).
+                record.NotBeforeFrame = IsListedInFlight(line, record.Request)
+                    ? now
+                    : now + m_LineTickInterval + LINE_TICK_KARENZ_MARGIN;
+                record.Request = Entity.Null;
+                record.Depot = Entity.Null;
+                record.DiagKey = 0;
+                m_TteRequests[line] = record;
+            }
+
+            // Karenz-Eintrag (keine lebende Request): nach Ablauf entfernen. (int)-Differenz = wrap-sicher.
+            if ((int)(now - record.NotBeforeFrame) >= 0)
+                m_TteRequests.Remove(line);
+        }
+    }
+
+    // ═══════════════════════════════════════════════════════════════
+    // V459.7: PATH-DIAG — Ausgang jeder EIGENEN Request (NUR bei Debug-Logging)
+    // ═══════════════════════════════════════════════════════════════
+    // Anlass (Log 2026-10-14, 185 FOUND-Zeilen): An zonenlosen Depots blieb `Available` ueber 100 bzw. 62 Aktivierungen
+    // konstant (955215: 1, 955219: 12), an offenen Zonen-Depots fiel sie (955220: 14 -> 2) — gleicher Code-Pfad. Ob die
+    // Pfadsuche Depot -> Linie scheitert, ist aus dem Log nicht ableitbar [ANNAHME]. Diese Diagnose protokolliert je
+    // eigener Request die Zustandswechsel:
+    //   pathInfo   keine | laeuft | ok | FEHLGESCHLAGEN | leer (Ursprung null OHNE Pending/Failed-Flag: Pfadsuche noch
+    //              nicht angenommen ODER Ergebnis ohne Ursprung — nicht unterscheidbar)
+    //   dispatched ja = TVDS hat den Dispatch am Depot eingereiht (TVDS.cs:236-239 DispatchVehicle)
+    //   failCount  TVDS verbucht eine gescheiterte Pfadsuche (ResetFailedRequest: failCount+1, Backoff 2^n-1,
+    //              SimulationUtils.cs:168-172, TVDS.cs:240-243)
+    // Deutung: ok + dispatched=ja = Vorgang gesund (das Fahrzeug entsteht in der naechsten Depot-Tick). failCount>0 ohne
+    // dispatched = Pfad Depot -> Linie scheitert; Vanilla sucht danach selbst (FindVehicleSource) und waehlt dann
+    // typischerweise wieder das geschlossene Zonen-Depot — das waere der beobachtete Kreislauf [ANNAHME, durch diese
+    // Diagnose zu pruefen].
+    // Reine Lesezugriffe ueber EntityManager (es wird kein Lookup-Typ dauerhaft angemeldet).
+    private const uint REQUEST_DIAG_VALID = 0x80000000u;
+
+    private uint DescribeRequestState(Entity request, out byte cooldown)
+    {
+        uint key = REQUEST_DIAG_VALID;
+        cooldown = 0;
+
+        if (EntityManager.HasComponent<PathInformation>(request))
+        {
+            PathInformation info = EntityManager.GetComponentData<PathInformation>(request);
+            key |= 1u;
+            if (info.m_Origin == Entity.Null) key |= 2u;
+            if ((info.m_State & PathFlags.Pending) != 0) key |= 4u;
+            if ((info.m_State & PathFlags.Failed) != 0) key |= 8u;
+        }
+
+        if (EntityManager.HasComponent<Dispatched>(request))
+            key |= 16u;
+
+        if (EntityManager.HasComponent<ServiceRequest>(request))
+        {
+            ServiceRequest serviceRequest = EntityManager.GetComponentData<ServiceRequest>(request);
+            key |= (uint)serviceRequest.m_FailCount << 8;
+            cooldown = serviceRequest.m_Cooldown;
+        }
+
+        return key;
+    }
+
+    private static string DescribeRequestKey(uint key)
+    {
+        string path;
+        if ((key & 1u) == 0) path = "keine";
+        else if ((key & 2u) == 0) path = "ok";
+        else if ((key & 4u) != 0) path = "laeuft";
+        else if ((key & 8u) != 0) path = "FEHLGESCHLAGEN";
+        else path = "leer";
+
+        return $"pathInfo={path} dispatched={((key & 16u) != 0 ? "ja" : "nein")} failCount={(key >> 8) & 0xFFu}";
+    }
+
+    /// <summary>V459.1.3: Steht die Request (lebend ODER als Ghost) im DispatchedRequest-Buffer der Linie?</summary>
+    private bool IsListedInFlight(Entity line, Entity request)
+    {
+        if (!m_DispatchedRequestLookup.TryGetBuffer(line, out var inFlight))
+            return false;
+
+        for (int i = 0; i < inFlight.Length; i++)
+        {
+            if (inFlight[i].m_VehicleRequest == request)
+                return true;
+        }
+        return false;
+    }
+
+    /// <summary>
+    /// V459.1.6: TTE verwaltet diese eigene Request nicht mehr (z. B. zum Blocking-Halter umgeleitet) — ihre Depot-
+    /// Reservierung und Karenz-Buchhaltung entfallen. Nur wenn der Eintrag noch auf genau DIESE Request zeigt.
+    /// </summary>
+    private void ForgetTteRequest(Entity line, Entity request)
+    {
+        if (m_TteRequests.TryGetValue(line, out var record) && record.Request == request)
+            m_TteRequests.Remove(line);
+    }
+
+    /// <summary>
+    /// V459.1.6 (DZA-6): Verdraengt die Reservierung einer ANDEREN Linie am Depot (V401.23-Semantik: Zonen-Linien haben
+    /// Vorrang vor unzugewiesenen/deaktivierten Linien an einem offenen Depot). Die verdraengte Request wird (deferred) zerstoert,
+    /// der Slot ihrer Linie freigegeben und ein evtl. schon dispatchter ServiceDispatch-Eintrag am Depot entfernt. Die verdraengte
+    /// Linie darf sofort neu anfragen (sie wurde verdraengt, nicht bedient => kein Karenz-Eintrag).
+    /// </summary>
+    private void TakeOverDepotReservation(Entity depot, Entity newLine, NativeList<Entity> requestsToDestroy)
+    {
+        if (!m_DepotReservations.TryGetValue(depot, out Entity oldLine) || oldLine == newLine)
+            return;
+
+        if (!m_TteRequests.TryGetValue(oldLine, out var oldRecord) ||
+            oldRecord.Depot != depot ||
+            oldRecord.Request == Entity.Null)
+            return;
+
+        Entity oldRequest = oldRecord.Request;
+        if (IsDebugLogging) DebugLog($"[DepotZoneDispatch]   V459.1.6: Taking over depot {depot.Index} from line {oldLine.Index} (request {oldRequest.Index})");
+
+        // Slot der verdraengten Linie freigeben (nur wenn er noch auf diese Request zeigt)
+        if (m_TransportLineLookup.TryGetComponent(oldLine, out var oldLineData) &&
+            oldLineData.m_VehicleRequest == oldRequest)
+        {
+            oldLineData.m_VehicleRequest = Entity.Null;
+            m_TransportLineLookup[oldLine] = oldLineData;
+        }
+
+        // V401.38: ServiceDispatch-Eintrag der alten Request am Depot entfernen (falls TVDS sie schon dispatcht hat)
+        if (m_ServiceDispatchLookup.TryGetBuffer(depot, out var dispatchBuf))
+        {
+            for (int j = dispatchBuf.Length - 1; j >= 0; j--)
+            {
+                if (dispatchBuf[j].m_Request == oldRequest)
+                {
+                    dispatchBuf.RemoveAt(j);
+                    break;
+                }
+            }
+        }
+
+        requestsToDestroy.Add(oldRequest);
+        m_TteRequests.Remove(oldLine);
+        m_DepotReservations.Remove(depot);
+    }
+
+    /// <summary>
+    /// V401.8-Prioritaet fuer eine Request an diesem Depot (V459.1.1: aus CollectPendingDispatches herausgezogen, weil die
+    /// Blocking-Aktivierung dieselbe Formel braucht): freie Slots / 10, ohne freie Slots 0.1.
+    /// </summary>
+    private static float ComputeDepotPriority(Game.Buildings.TransportDepot depot)
+    {
+        return depot.m_AvailableVehicles > 0
+            ? (float)depot.m_AvailableVehicles / 10f
+            : 0.1f;
+    }
+
+    /// <summary>
+    /// V459.1.6 (DZA-6): Ist das Depot fuer <paramref name="lineEntity"/> durch die Request einer ANDEREN TTE-Linie belegt?
+    /// - zoneId &gt; 0 (Zonen-Suche, FindDepotInZone): belegt NUR, wenn die reservierende Linie eine Zonen-Linie DERSELBEN Zone
+    ///   ist. Reserviert eine unzugewiesene/deaktivierte Linie das (offene) Depot, haben Zonen-Linien Vorrang (V401.23) —
+    ///   ApplyDispatches verdraengt sie dann per TakeOverDepotReservation.
+    /// - zoneId == -1 (Nicht-Zonen-Suche, FindNonZoneDepot): belegt bei JEDER fremden Reservierung (nicht stehlen).
+    /// Die reversed Request des Depots (Vanilla) taucht hier nie auf: sie gehoert nicht zur Buchhaltung eigener Requests.
+    /// </summary>
+    private bool IsDepotBlockedByReservation(Entity depot, Entity lineEntity, int zoneId, out Entity reservingLine)
+    {
+        if (!m_DepotReservations.TryGetValue(depot, out reservingLine) || reservingLine == lineEntity)
+            return false;
+
+        if (zoneId == -1)
+            return true;
+
+        return m_LineZoneLookup.TryGetComponent(reservingLine, out var reservingAssignment) &&
+               reservingAssignment.IsRestrictionActive &&
+               reservingAssignment.m_AssignedZoneId == zoneId;
+    }
+
+    /// <summary>V459.1.2: Nur fuer Debug-Logs — none (keine Komponente) | cleared (ZoneId 0) | disabled (m_IsEnabled aus) | zoneN.</summary>
+    private string DescribeLineAssignment(Entity line)
+    {
+        if (!m_LineZoneLookup.TryGetComponent(line, out var assignment))
+            return "none";
+        if (assignment.m_AssignedZoneId <= 0)
+            return "cleared";
+        if (!assignment.m_IsEnabled)
+            return "disabled";
+        return "zone" + assignment.m_AssignedZoneId;
     }
 
     // ═══════════════════════════════════════════════════════════════
@@ -1621,6 +2128,14 @@ public partial class DepotZoneDispatchSystem : GameSystemBase
     {
         using var lines = m_ZoneRestrictedLineQuery.ToEntityArray(Allocator.Temp);
         using var assignedDepotsThisFrame = new NativeHashSet<Entity>(8, Allocator.Temp);
+
+        // V459.1.1: Depots, die eine Blocking-AKTIVIERUNG dieses Laufs schon belegt hat (pendingDispatches enthaelt hier
+        // bereits die Eintraege aus ProcessBlockingRequests) — Collect darf sie nicht ein zweites Mal vergeben.
+        for (int i = 0; i < pendingDispatches.Length; i++)
+        {
+            if (pendingDispatches[i].DepotEntity != Entity.Null)
+                assignedDepotsThisFrame.Add(pendingDispatches[i].DepotEntity);
+        }
 
         for (int i = 0; i < lines.Length; i++)
         {
@@ -1656,9 +2171,7 @@ public partial class DepotZoneDispatchSystem : GameSystemBase
 
                 if (m_TransportDepotLookup.TryGetComponent(depotEntity, out var depotComp))
                 {
-                    priority = depotComp.m_AvailableVehicles > 0
-                        ? (float)depotComp.m_AvailableVehicles / 10f
-                        : 0.1f;
+                    priority = ComputeDepotPriority(depotComp);
                 }
             }
 
@@ -1719,6 +2232,29 @@ public partial class DepotZoneDispatchSystem : GameSystemBase
             }
         }
 
+        // V459.1.3 (DZA-3) [SICHER, Decomp TransportLineSystem.cs:206-232]: RequireVehicles heisst NUR "Fahrzeuge der Linie
+        // < Soll" — Vanilla erzeugt eine Request erst, wenn auch mit den Fahrzeugen UNTERWEGS (requests.Length des
+        // DispatchedRequest-Buffers, :223) noch Bedarf bleibt, und schreibt das Flag nur im Linien-Tick. TTE sah bisher nur
+        // das Flag und erzeugte in zwei Faellen ein Ueberschuss-Fahrzeug: (a) das letzte fehlende Fahrzeug ist als Request
+        // unterwegs (Slot frei, Flag noch wahr), (b) das Depot hat gerade gespawnt und das Flag ist noch alt.
+        //
+        // (a) Fahrzeug unterwegs: der Buffer ist Vanillas eigene Buchhaltung dafuer. Er enthaelt auch Ghosts (Request schon
+        //     gespawnt/zerstoert) bis zum naechsten Linien-Tick — genau das Fenster, in dem das Flag veraltet ist; Vanilla
+        //     raeumt sie im selben Tick und rechnet das Flag neu.
+        if (m_DispatchedRequestLookup.TryGetBuffer(lineEntity, out var inFlight) && inFlight.Length > 0)
+            return false;
+
+        // (b) Eigene Request: lebt sie noch, ist die Linie versorgt; ist sie vor kurzem gestorben (Spawn VOR dem ersten
+        //     Linien-Tick, also nie im Buffer), wartet der Eintrag die Karenz bis zum naechsten Linien-Tick ab
+        //     (s. RefreshRequestTracking). Ohne Eintrag (nie Request erzeugt / Karenz um) laeuft alles wie bisher.
+        if (m_TteRequests.TryGetValue(lineEntity, out var trackedRequest))
+        {
+            if (trackedRequest.Request != Entity.Null)
+                return false;
+            if ((int)(m_SimulationSystem.frameIndex - trackedRequest.NotBeforeFrame) < 0)
+                return false;
+        }
+
         if (IsDebugLogging) DebugLog($"[DepotZoneDispatch] Line {lineEntity.Index}: Needs vehicle, Zone {assignment.m_AssignedZoneId}"); // V426.115
         return true;
     }
@@ -1771,46 +2307,15 @@ public partial class DepotZoneDispatchSystem : GameSystemBase
                 }
 
                 // V401.23: Zone-Lines get PRIORITY for their zone-depots!
-                // V401.24c: Added reversed request check
-                if (transportDepot.m_TargetRequest != Entity.Null)
+                // V459.1.6 (DZA-6): Belegung aus der TTE-eigenen Reservierung statt aus depot.m_TargetRequest (dort stand
+                // zuletzt TTEs eigene Request, die TDAI bei jedem Spawn kollateral zerstoerte). Semantik unveraendert:
+                // Zonen-Linie DERSELBEN Zone belegt => skip; unzugewiesene/deaktivierte Linie belegt => wir verdraengen sie
+                // (ApplyDispatches -> TakeOverDepotReservation); die reversed Request des Depots (Vanilla) zaehlt nie als Belegung.
+                if (IsDepotBlockedByReservation(depot, lineEntity, zoneId, out Entity reservingLine))
                 {
-                    if (m_TransportVehicleRequestLookup.HasComponent(transportDepot.m_TargetRequest))
-                    {
-                        var existingRequest = m_TransportVehicleRequestLookup[transportDepot.m_TargetRequest];
-
-                        // V401.24c: Check if m_Route is actually a TransportLine!
-                        // Reversed requests have m_Route = depot entity, not a line.
-                        if (!m_TransportLineLookup.HasComponent(existingRequest.m_Route))
-                        {
-                            // Reversed request (depot offering vehicles) — safe to take over
-                            // V401.41: Removed verbose "Taking over reversed request" log
-                        }
-                        else
-                        {
-                            // Normal request from a line - check if it's a zone-line of THIS zone
-                            bool existingIsZoneLine = false;
-                            if (m_LineZoneLookup.TryGetComponent(existingRequest.m_Route, out var existingLineZone))
-                            {
-                                // V401.36: Must check IsRestrictionActive too! (consistent with Fallback path)
-                                if (existingLineZone.IsRestrictionActive)
-                                {
-                                    existingIsZoneLine = (existingLineZone.m_AssignedZoneId == zoneId);
-                                }
-                                // If !IsRestrictionActive → existingIsZoneLine stays false → takeover allowed
-                            }
-
-                            if (existingIsZoneLine)
-                            {
-                                // Another zone-line already has this depot - skip
-                                if (IsDebugLogging) DebugLog($"[DepotZoneDispatch]   Depot {depot.Index}: Skip (zone-line {existingRequest.m_Route.Index} already using)");
-                                continue;
-                            }
-
-                            // Non-zone-line or disabled restriction - we take priority!
-                            if (IsDebugLogging) DebugLog($"[DepotZoneDispatch]   Depot {depot.Index}: Taking over from non-zone line {existingRequest.m_Route.Index}");
-                        }
-                        // Don't skip - we'll overwrite the request below
-                    }
+                    // Another zone-line already has this depot - skip
+                    if (IsDebugLogging) DebugLog($"[DepotZoneDispatch]   Depot {depot.Index}: Skip (zone-line {reservingLine.Index} already using)");
+                    continue;
                 }
 
                 if (!m_PrefabRefLookup.TryGetComponent(depot, out var depotPrefabRef))
@@ -1824,6 +2329,10 @@ public partial class DepotZoneDispatchSystem : GameSystemBase
                     if (IsDebugLogging) DebugLog($"[DepotZoneDispatch]   Depot {depot.Index}: Skip (type {depotData.m_TransportType} != {requiredType})");
                     continue;
                 }
+
+                // Non-zone-line or disabled restriction on this depot - we take priority (the takeover itself happens in ApplyDispatches)
+                if (IsDebugLogging && m_DepotReservations.TryGetValue(depot, out Entity takenFrom) && takenFrom != lineEntity)
+                    DebugLog($"[DepotZoneDispatch]   Depot {depot.Index}: Taking over from non-zone line {takenFrom.Index}");
 
                 // V401.14: No IsDepotInZone check needed - cache guarantees depot is in zone!
                 if (IsDebugLogging) DebugLog($"[DepotZoneDispatch]   Depot {depot.Index}: FOUND! Available={transportDepot.m_AvailableVehicles}");
@@ -1842,6 +2351,7 @@ public partial class DepotZoneDispatchSystem : GameSystemBase
     /// <summary>
     /// V401.34: Fallback method when cache miss occurs. Uses old O(depots × polygon) approach.
     /// Now includes full takeover logic (reversed requests, zone-line priority) matching cached path.
+    /// V459.1.6: "Takeover" laeuft ueber die TTE-eigene Reservierung (IsDepotBlockedByReservation) statt ueber depot.m_TargetRequest.
     /// </summary>
     private Entity FindDepotInZoneFallback(
         Entity lineEntity,
@@ -1867,40 +2377,12 @@ public partial class DepotZoneDispatchSystem : GameSystemBase
                 continue;
 
             // V401.34: Full takeover logic (same as cached path)
-            if (transportDepot.m_TargetRequest != Entity.Null)
+            // V459.1.6 (DZA-6): Belegung aus der TTE-eigenen Reservierung (s. FindDepotInZone) — gleiche Semantik wie der Cache-Pfad.
+            if (IsDepotBlockedByReservation(depot, lineEntity, zoneId, out Entity reservingLine))
             {
-                if (m_TransportVehicleRequestLookup.HasComponent(transportDepot.m_TargetRequest))
-                {
-                    var existingRequest = m_TransportVehicleRequestLookup[transportDepot.m_TargetRequest];
-
-                    // Reversed request? → Takeover allowed
-                    if (!m_TransportLineLookup.HasComponent(existingRequest.m_Route))
-                    {
-                        // V401.41: Removed verbose "reversed request" log
-                    }
-                    else
-                    {
-                        // Normal request from a line - check if zone-line of SAME zone
-                        bool existingIsZoneLine = false;
-                        if (m_LineZoneLookup.TryGetComponent(existingRequest.m_Route, out var existingLineZone))
-                        {
-                            if (existingLineZone.IsRestrictionActive)
-                            {
-                                existingIsZoneLine = (existingLineZone.m_AssignedZoneId == zoneId);
-                            }
-                        }
-
-                        if (existingIsZoneLine)
-                        {
-                            // Another zone-line of THIS zone already has this depot - skip
-                            if (IsDebugLogging) DebugLog($"[DepotZoneDispatch] Fallback: Depot {depot.Index} occupied by zone-line {existingRequest.m_Route.Index}");
-                            continue;
-                        }
-
-                        // Non-zone-line or different zone - takeover allowed!
-                        if (IsDebugLogging) DebugLog($"[DepotZoneDispatch] Fallback: Depot {depot.Index} takeover from non-zone line {existingRequest.m_Route.Index}");
-                    }
-                }
+                // Another zone-line of THIS zone already has this depot - skip
+                if (IsDebugLogging) DebugLog($"[DepotZoneDispatch] Fallback: Depot {depot.Index} occupied by zone-line {reservingLine.Index}");
+                continue;
             }
 
             if (!m_PrefabRefLookup.TryGetComponent(depot, out var depotPrefabRef))
@@ -1969,22 +2451,11 @@ public partial class DepotZoneDispatchSystem : GameSystemBase
             if ((transportDepot.m_Flags & TransportDepotFlags.HasAvailableVehicles) == 0)
                 continue;
 
-            // Availability check (same takeover logic as FindDepotInZone)
-            if (transportDepot.m_TargetRequest != Entity.Null)
-            {
-                if (m_TransportVehicleRequestLookup.HasComponent(transportDepot.m_TargetRequest))
-                {
-                    var existingRequest = m_TransportVehicleRequestLookup[transportDepot.m_TargetRequest];
-
-                    // Reversed request? → Takeover allowed
-                    if (m_TransportLineLookup.HasComponent(existingRequest.m_Route))
-                    {
-                        // Normal request from a line — skip (don't steal from other lines)
-                        continue;
-                    }
-                    // V401.41: Removed verbose "reversed request" log
-                }
-            }
+            // Availability check
+            // V459.1.6 (DZA-6): Reservierung einer ANDEREN TTE-Linie => skip (nicht stehlen); die reversed Request des
+            // Depots (Vanilla, depot.m_TargetRequest) zaehlt wie bisher nie als Belegung.
+            if (IsDepotBlockedByReservation(depot, lineEntity, -1, out _))
+                continue;
 
             // Type check
             if (!m_PrefabRefLookup.TryGetComponent(depot, out var depotPrefabRef))
@@ -2024,11 +2495,13 @@ public partial class DepotZoneDispatchSystem : GameSystemBase
         NativeList<PendingDispatch> pendingDispatches,
         NativeArray<Entity> createdRequests)
     {
-        // Frame bucket: divides time into 8 buckets (>>4 = 16-frame groups, &7 = mod 8).
-        // Offset by 4 to avoid collision with native system's current bucket.
-        uint frameIndex = (m_SimulationSystem.frameIndex >> 4) & 7u;
-        uint targetFrame = (frameIndex + 4) & 7u;
-
+        // V459.1.10 (DZA-10): Hier stand ein UpdateFrame-Bucket "(frame >> 4 & 7) + 4 ... to avoid collision with native
+        // system's current bucket" samt AddSharedComponent(UpdateFrame). Der Offset war wirkungslos: RequestGroup(8) ist Vanillas
+        // Signal "bitte einen Bucket zuweisen" — ServiceRequestSystem.UpdateRequestGroupJob entfernt RequestGroup und setzt fuer
+        // JEDE Entity mit RequestGroup einen ZUFAELLIGEN UpdateFrame(random(groupCount)) (Decomp ServiceRequestSystem.cs:36-43,
+        // ModificationEnd, SystemOrder.cs:270). Unser Wert lebte hoechstens bis zum naechsten Lauf. Die Zeile ist entfernt:
+        // unsere Requests entstehen jetzt exakt wie Vanillas eigene (TransportLineSystem/TDAI: nur RequestGroup, UpdateFrame
+        // kommt vom ServiceRequestSystem). Bis dahin ist die Request fuer TVDS unsichtbar (dessen Query verlangt UpdateFrame).
         for (int i = 0; i < pendingDispatches.Length; i++)
         {
             Entity request = EntityManager.CreateEntity(m_TransportVehicleRequestArchetype);
@@ -2042,9 +2515,8 @@ public partial class DepotZoneDispatchSystem : GameSystemBase
                 pendingDispatches[i].Priority
             ));
 
-            // RequestGroup(8u) = "process in 8 update frames" — matches native system's group size
+            // RequestGroup(8u) = "process in 8 update frames" — matches native system's group size (TVDS-Buckets 0..7)
             EntityManager.SetComponentData(request, new RequestGroup(8u));
-            EntityManager.AddSharedComponent(request, new UpdateFrame(targetFrame));
 
             EntityManager.AddComponent<PathInformation>(request);
             EntityManager.AddBuffer<PathElement>(request);
@@ -2074,6 +2546,13 @@ public partial class DepotZoneDispatchSystem : GameSystemBase
         {
             var dispatch = pendingDispatches[i];
             Entity request = createdRequests[i];
+
+            // V459.1.1 (DZA-1): Eine Blocking-AKTIVIERUNG ersetzt die umgeleitete Vanilla-/Blocking-Request durch die frisch
+            // erzeugte `request`. Die abgeloeste wird in JEDEM der folgenden Pfade zerstoert (deferred) — auch wenn die
+            // Ersatz-Request selbst scheitert und zum Blocking-Halter wird: der Halter ist ab hier die neue Entity, die alte
+            // darf nie als zweiter Zombie in Vanillas Request-Maschine (stale Dispatched, Backoff) weiterleben.
+            if (dispatch.ReplacedRequest != Entity.Null && EntityManager.Exists(dispatch.ReplacedRequest))
+                oldRequestsToDestroy.Add(dispatch.ReplacedRequest);
 
             // Entity validity check
             if (!EntityManager.Exists(dispatch.LineEntity))
@@ -2146,69 +2625,17 @@ public partial class DepotZoneDispatchSystem : GameSystemBase
                 continue;
             }
 
-            // V401.32: Take over depot, cleaning up any existing non-zone request (DEFERRED)
-            var transportDepot = m_TransportDepotLookup[dispatch.DepotEntity];
-
-            // IMPORTANT: Save old request entity BEFORE overwriting!
-            Entity oldRequestEntity = transportDepot.m_TargetRequest;
-
-            if (oldRequestEntity != Entity.Null &&
-                m_TransportVehicleRequestLookup.HasComponent(oldRequestEntity))
-            {
-                // There's an existing request - clean references now, destroy later
-                var oldRequest = m_TransportVehicleRequestLookup[oldRequestEntity];
-                Entity oldRoute = oldRequest.m_Route;
-
-                // V401.24c: Check if m_Route is a TransportLine or a reversed request
-                if (m_TransportLineLookup.HasComponent(oldRoute))
-                {
-                    // Normal request - clean up line reference
-                    if (IsDebugLogging) DebugLog($"[DepotZoneDispatch]   Taking over depot from line {oldRoute.Index}");
-
-                    if (m_TransportLineLookup.TryGetComponent(oldRoute, out var oldLineData))
-                    {
-                        if (oldLineData.m_VehicleRequest == oldRequestEntity)
-                        {
-                            oldLineData.m_VehicleRequest = Entity.Null;
-                            m_TransportLineLookup[oldRoute] = oldLineData;
-                        }
-                    }
-                }
-                else
-                {
-                    // Reversed request - no line to clean up
-                }
-
-                // V401.38: Clean ServiceDispatch buffer entry for old request
-                if (m_ServiceDispatchLookup.TryGetBuffer(dispatch.DepotEntity, out var dispatchBuf))
-                {
-                    for (int j = dispatchBuf.Length - 1; j >= 0; j--)
-                    {
-                        if (dispatchBuf[j].m_Request == oldRequestEntity)
-                        {
-                            dispatchBuf.RemoveAt(j);
-                            if (IsDebugLogging) DebugLog($"[DepotZoneDispatch]   V401.38: Removed stale ServiceDispatch entry for request {oldRequestEntity.Index}");
-                            break;
-                        }
-                    }
-                }
-
-                // V401.32: Deferred destruction — collect for batch destroy at end
-                oldRequestsToDestroy.Add(oldRequestEntity);
-                if (IsDebugLogging) DebugLog($"[DepotZoneDispatch]   Queued old request {oldRequestEntity.Index} for deferred destruction");
-            }
-
-            transportDepot.m_TargetRequest = request;
-            m_TransportDepotLookup[dispatch.DepotEntity] = transportDepot;
-
             // Pathfinding
+            // V459.1.6 (DZA-6): Die Depot-Belegung ist eine TTE-eigene Reservierung (m_TteRequests/m_DepotReservations), das
+            // Vanilla-Feld depot.m_TargetRequest wird NICHT mehr beschrieben — es gehoert der depot-eigenen reversed Request, die
+            // TDAI bei JEDEM Spawn completet (TDAI.cs:725-729, [SICHER] am Decomp) und dabei eine dort geparkte TTE-Request
+            // kollateral zerstoerte, wenn das Depot fuer eine ANDERE Request spawnte. (Das Log 2026-10-14 10:52:30 -> 10:52:31 zeigt
+            // zwei Requests in 1,6 s fuer dieselbe Linie bei Available 3 -> 2 — es unterscheidet NICHT zwischen diesem Kollateralfall und
+            // "eigener Spawn + veraltetes RequireVehicles", s. DZA-3.) Reihenfolge: erst Pfadsuche anmelden, DANN erst fremde
+            // Reservierung verdraengen — scheitert die Anmeldung, bleibt der bisherige Halter intakt.
             if (!EnqueuePathfinding(pathfindQueue, request, dispatch.LineEntity, dispatch.DepotEntity))
             {
                 if (IsDebugLogging) DebugLog($"[DepotZoneDispatch] Pathfinding FAILED - converting to blocking request");
-
-                // Revert depot
-                transportDepot.m_TargetRequest = Entity.Null;
-                m_TransportDepotLookup[dispatch.DepotEntity] = transportDepot;
 
                 // Convert to blocking request
                 m_BlockingRequests[dispatch.LineEntity] = new BlockingRequestInfo
@@ -2220,6 +2647,20 @@ public partial class DepotZoneDispatchSystem : GameSystemBase
             }
             else
             {
+                // V401.32: Take over depot, cleaning up any existing non-zone request (DEFERRED)
+                TakeOverDepotReservation(dispatch.DepotEntity, dispatch.LineEntity, oldRequestsToDestroy);
+
+                // V459.1.3/V459.1.6: Request in die Buchhaltung aufnehmen (Reservierung + spaeter Karenz). Ein evtl. alter
+                // Eintrag dieser Linie (tote/ersetzte Request) wird dabei bewusst ueberschrieben.
+                m_TteRequests[dispatch.LineEntity] = new TteRequestRecord
+                {
+                    Request = request,
+                    Depot = dispatch.DepotEntity,
+                    CreatedFrame = currentFrame,
+                    NotBeforeFrame = currentFrame
+                };
+                m_DepotReservations[dispatch.DepotEntity] = dispatch.LineEntity;
+
                 if (IsDebugLogging) DebugLog($"[DepotZoneDispatch] Request {i}: Line {dispatch.LineEntity.Index} -> Depot {dispatch.DepotEntity.Index}, Zone {dispatch.ZoneId}"); // V426.115
                 m_RequestsCreatedThisFrame++;
             }

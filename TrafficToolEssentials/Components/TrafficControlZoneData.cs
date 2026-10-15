@@ -1,4 +1,4 @@
-#if TCZ_ENABLED
+﻿#if TCZ_ENABLED
 using System;
 using Colossal.Serialization.Entities;
 using Unity.Collections;

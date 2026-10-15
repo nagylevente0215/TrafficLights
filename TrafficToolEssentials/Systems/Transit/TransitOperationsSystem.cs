@@ -578,13 +578,16 @@ namespace C2VM.TrafficToolEssentials.Systems.Transit
             });
 
             // V400.4: Must exclude Deleted and Temp to match m_TransportLineQuery
+            // V446.0 (Audit K9/K14): ReadOnly statt typeof (= ReadWrite) — die Query dient nur AddComponent;
+            // als ReadWrite registrierte sie dieses System als TransportLine-WRITER und zog damit jeden
+            // TransportLine-Leser-Job der Vanilla hinter unseren Dependency-Handle.
             m_LinesWithoutHistoryQuery = GetEntityQuery(new EntityQueryDesc
             {
-                All = new ComponentType[] { typeof(Game.Routes.TransportLine) },
+                All = new ComponentType[] { ComponentType.ReadOnly<Game.Routes.TransportLine>() },
                 None = new ComponentType[] {
-                    typeof(TransitHistoryComponent),
-                    typeof(Deleted),
-                    typeof(Temp)
+                    ComponentType.ReadOnly<TransitHistoryComponent>(),
+                    ComponentType.ReadOnly<Deleted>(),
+                    ComponentType.ReadOnly<Temp>()
                 }
             });
 
@@ -646,29 +649,26 @@ namespace C2VM.TrafficToolEssentials.Systems.Transit
             base.OnDestroy();
         }
 
+        // V422.15: Entity-Cleanup VOR dem Laden — verhindert ChunkStore-Overflow bei Doppel-Laden
+        // V457.1.1: Entity-Destroy UNBEDINGT bei jedem Purpose (V457.0-Klasse: Cleanup war nicht
+        // behandelt → Zombie bei Load→Menu→Load).
+        protected override void OnGamePreload(Colossal.Serialization.Entities.Purpose purpose, GameMode mode)
+        {
+            base.OnGamePreload(purpose, mode);
+
+            if (m_TransitHistoryEntity != Entity.Null && EntityManager.Exists(m_TransitHistoryEntity))
+            {
+                EntityManager.DestroyEntity(m_TransitHistoryEntity);
+                Mod.LogDebug($"[TransitOps] V457.1.1: Destroyed transit history entity in OnGamePreload (purpose={purpose})");
+            }
+            m_TransitHistoryEntity = Entity.Null;
+        }
+
         /// <summary>
         /// V418.88: Reset ALL cached state when a different savegame is loaded.
         /// Without this, Entity-keyed dictionaries contain stale keys that could
         /// match recycled Entity IDs, causing wrong line data to be displayed.
         /// </summary>
-
-        // V422.15: Entity-Cleanup VOR dem Laden — verhindert ChunkStore-Overflow bei Doppel-Laden
-        protected override void OnGamePreload(Colossal.Serialization.Entities.Purpose purpose, GameMode mode)
-        {
-            base.OnGamePreload(purpose, mode);
-
-            if (purpose == Colossal.Serialization.Entities.Purpose.LoadGame ||
-                purpose == Colossal.Serialization.Entities.Purpose.NewGame)
-            {
-                if (m_TransitHistoryEntity != Entity.Null && EntityManager.Exists(m_TransitHistoryEntity))
-                {
-                    EntityManager.DestroyEntity(m_TransitHistoryEntity);
-                    Mod.LogDebug("[TransitOps] V422.15: Destroyed transit history entity in OnGamePreload");
-                }
-                m_TransitHistoryEntity = Entity.Null;
-            }
-        }
-
         protected override void OnGameLoadingComplete(Colossal.Serialization.Entities.Purpose purpose, GameMode mode)
         {
             base.OnGameLoadingComplete(purpose, mode);
@@ -783,6 +783,15 @@ namespace C2VM.TrafficToolEssentials.Systems.Transit
 
             try
             {
+                // V446.0 (Audit K14, Dev-Build-Falle-Klasse V445.7-3.6): die STRUKTURELLE Aenderung (AddComponent ueber die
+                // Query in EnsureHistoryComponents) VOR den Lookup-Updates. Ein ComponentLookup, der VOR einer strukturellen
+                // Aenderung geholt wurde, traegt im Safety-Build (ENABLE_UNITY_COLLECTIONS_CHECKS) einen invalidierten
+                // AtomicSafetyHandle ("has been invalidated by a structural change"); im Release-Build liest er ueber den
+                // EntityComponentStore zwar korrekt — die alte Reihenfolge war nur deshalb unauffaellig. Vorher stand der
+                // Aufruf NACH den 16 Updates.
+                // V400: Ensure all lines have history component
+                EnsureHistoryComponents();
+
                 // V413.8: Lookups nur updaten wenn wir tatsächlich Daten sammeln
                 m_ConnectedLookup.Update(this);
                 m_WaitingLookup.Update(this);
@@ -805,9 +814,6 @@ namespace C2VM.TrafficToolEssentials.Systems.Transit
                 m_DepotZoneAssignmentLookup.Update(this);
                 // V413.5: Custom line label lookup
                 m_LineCustomLabelLookup.Update(this);
-
-                // V400: Ensure all lines have history component
-                EnsureHistoryComponents();
 
                 // Get entities for job
                 entities = m_TransportLineQuery.ToEntityArray(Allocator.TempJob);
@@ -1386,6 +1392,10 @@ namespace C2VM.TrafficToolEssentials.Systems.Transit
         /// </summary>
         public void SetCustomLineNumber(Entity lineEntity, string customNumber)
         {
+            // V451.1 (Polish B-9b): Mauer fuer JEDEN Aufrufer mit stale Entity (oeffentliche API) — das AddComponentData
+            // unten schreibt im Player-Build ungeprueft in den Chunk-Slot der Entity (Beweis am Entities-Decomp s.
+            // UISystem.TransitOperationsBindings.SetLineNumber, der TTE-Aufrufer liest seitdem die Live-Query).
+            if (!EntityManager.Exists(lineEntity)) return;
             // V413.5: ECS Component statt Dictionary für Savegame-Persistenz
             if (string.IsNullOrWhiteSpace(customNumber))
             {
@@ -1440,6 +1450,7 @@ namespace C2VM.TrafficToolEssentials.Systems.Transit
         {
             if (!m_NameSystemValid || m_NameSystem == null)
                 return false;
+            if (!EntityManager.Exists(lineEntity)) return false; // V451.1 (Polish B-9b): s. SetCustomLineNumber
 
             try
             {

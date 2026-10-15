@@ -1,4 +1,4 @@
-using C2VM.TrafficToolEssentials.Components;
+﻿using C2VM.TrafficToolEssentials.Components;
 using C2VM.TrafficToolEssentials.Systems.DepotZone;
 using Colossal.UI.Binding;
 using Newtonsoft.Json;

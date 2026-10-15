@@ -1,4 +1,4 @@
-using System.Collections.Generic;
+﻿using System.Collections.Generic;
 using C2VM.TrafficToolEssentials.Components;
 using C2VM.TrafficToolEssentials.Systems.Overlay;
 using Colossal.Mathematics;  // V401.92: Segment

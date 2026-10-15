@@ -1,4 +1,4 @@
-using System.Collections.Generic;
+﻿using System.Collections.Generic;
 using Colossal.Mathematics;  // Line3.Segment
 using Game.Rendering;        // OverlayRenderSystem
 using Unity.Mathematics;

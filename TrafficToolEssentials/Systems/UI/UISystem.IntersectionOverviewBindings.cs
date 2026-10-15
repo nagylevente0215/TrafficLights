@@ -262,14 +262,27 @@ namespace C2VM.TrafficToolEssentials.Systems.UI
                     string gwGroupName = "";
                     int gwOffsetSeconds = 0;
                     var ctl = filterCtl; // V443.8: reuse from the pattern filter above
-                    isGreenWave = ctl.m_SyncGroupId > 0;
-                        if (isGreenWave)
-                        {
-                            // JSON-Escape: User-definierte Gruppennamen können Sonderzeichen enthalten
-                            // V443.22: EscapeJson (konsistent, spart Replace-Allokationskette)
-                            gwGroupName = EscapeJson(ctl.m_SyncGroupName.ToString());
-                            gwOffsetSeconds = ctl.m_CycleOffsetSeconds;
-                        }
+                    // V451.1 (Polish B-7): Formel-Quelle IsGreenWaveMember() (= UseSyncedCycle && Id > 0, V446.0) statt
+                    // "m_SyncGroupId > 0" allein. Der V451.0-Zwischenstand wollte die Id-Pruefung als "Mitgliedschaft"
+                    // belassen — am Code widerlegt: (a) "Gruppe bleibt, Sync aus" ist per GreenWavePanel-Checkbox
+                    // "Enable Sync" (handleToggleSynced -> CallUpdateSyncSettings) real erreichbar und laeuft im Sim als
+                    // STANDALONE (SyncGroupSystem.ApplySyncToIntersections raeumt avoid/manual, zaehlt standaloneCount),
+                    // ohne Gold-Korridor in Flow Rivers (RiverIterator.ProcessNode) und ohne GW-Festzeit
+                    // (CustomStateMachine) — die Uebersicht zeigte ihn trotzdem mit gruenem Tint ($gwActive) und
+                    // "Gruene Welle: <Gruppe>". (b) Genau in diesem Zustand darf die Selbstjustierung aktiviert werden
+                    // (CallSetDynamicPhaseMode gated auf IsGreenWaveMember) — die Uebersicht haette GW-Zeile UND
+                    // dp-Badge zugleich gezeigt, obwohl beide exklusiv sind (CTL m_DynamicPhaseMode-Doku). (c) Das
+                    // dp-Badge unten zeigt ebenfalls nur den AKTIVEN Betriebszustand. V447.0 (O-1) hatte diese Stelle
+                    // nicht bewusst belassen, sondern nicht gefunden (Umkehr-Grep auf m_UseSyncedCycle — hier stand nur
+                    // m_SyncGroupId). Bild-Aenderung nur fuer pausierte Mitglieder: keine GW-Zeile, kein Tint.
+                    isGreenWave = ctl.IsGreenWaveMember();
+                    if (isGreenWave)
+                    {
+                        // JSON-Escape: User-definierte Gruppennamen können Sonderzeichen enthalten
+                        // V443.22: EscapeJson (konsistent, spart Replace-Allokationskette)
+                        gwGroupName = EscapeJson(ctl.m_SyncGroupName.ToString());
+                        gwOffsetSeconds = ctl.m_CycleOffsetSeconds;
+                    }
 
                     // Flow Status (VPH-basiert, vereinfacht für Übersicht)
                     float[] historyData = GetOrCacheOverviewHistory(entity, in hist);

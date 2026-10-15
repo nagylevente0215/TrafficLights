@@ -75,8 +75,12 @@ interface DepotZone {
   active: boolean;
   depotCount?: number;       // V400.89: Number of depots within the zone
   lineCount?: number;        // V400.97: Number of assigned lines
-  activeVehicles?: number;   // V400.97: Placeholder for future use
+  activeVehicles?: number;   // V400.97: Fahrzeuge der Zonen-Depots, die nicht geparkt sind (Depot-Sicht, NICHT "Fahrzeuge der Zonen-Linien")
   maxVehicles?: number;      // V400.97: Placeholder for future use
+  // V459.1.4 (DZA-4): Aufschluesselung von activeVehicles (Summe == activeVehicles, per Konstruktion im Backend)
+  onLineVehicles?: number;     // faehrt auf einer Linie, die dieser Zone zugewiesen ist
+  returningVehicles?: number;  // Rueckkehr / Linie aufgegeben / Wartung
+  otherVehicles?: number;      // Fremdlinie, keine Route, Re-Tasking, fremder Depot-Typ im Polygon
   activityHistory?: number[];  // V401.46: 12-bucket activity history (4h per bucket, 48h total)
   allowUnrestrictedLines?: boolean;  // V401.43: Allow unrestricted lines to use zone depots
 }
@@ -1288,6 +1292,15 @@ const S: Record<string, CSSProperties> = {
     marginTop: '2rem',
     textTransform: 'uppercase',
     letterSpacing: '0.3rem',
+  },
+
+  // V459.1.4 (DZA-4): Aufschluesselung der "Unterwegs"-Zahl unter den Stat-Boxen. EIN Text-Node (Template-String) —
+  // mehrere Nodes waeren im Cohtml-Default (flex column) je eine Zeile (V442.31-Lehre).
+  zcBreakdown: {
+    marginTop: '6rem',
+    fontSize: '10rem',
+    color: TEXT_SECONDARY,
+    textAlign: 'center' as const,
   },
 
   // =========================================================================
@@ -2965,13 +2978,23 @@ export default function DepotZonesPanel({ onClose, selectedLineId, selectedLineN
                               </div>
                               <div style={S.zcStatBox}>
                                 <div style={S.zcStatValue}>{zone.activeVehicles ?? '--'}</div>
-                                <div style={S.zcStatLabel}>{t('DEPOT_ZONES_Active', 'Aktiv')}</div>
+                                {/* V459.1.4 (DZA-4): "Unterwegs" statt "Aktiv" — die Zahl ist die Depot-Sicht (alle nicht geparkten
+                                    Fahrzeuge der Zonen-Depots), nicht "Fahrzeuge meiner Linien"; "Aktiv" suggerierte Letzteres. */}
+                                <div style={S.zcStatLabel}>{t('DEPOT_ZONES_VehiclesOut', 'Unterwegs')}</div>
                               </div>
                               <div style={m(S.zcStatBox, S.zcStatBoxLast)}>
                                 <div style={S.zcStatValue}>{zone.maxVehicles ?? '--'}</div>
                                 <div style={S.zcStatLabel}>{t('DEPOT_ZONES_Max', 'Max')}</div>
                               </div>
                             </div>
+
+                            {/* V459.1.4 (DZA-4): Aufschluesselung der Unterwegs-Zahl — beantwortet "warum mehr als die Fahrzeuge meiner
+                                Zonen-Linien?" im Spiel selbst (Summe der drei Zahlen == Unterwegs). Nur bei Fahrzeugen unterwegs. */}
+                            {(zone.activeVehicles ?? 0) > 0 && zone.onLineVehicles !== undefined && (
+                              <div style={S.zcBreakdown}>
+                                {`${zone.onLineVehicles} ${t('DEPOT_ZONES_OnZoneLines', 'auf Zonen-Linien')} · ${zone.returningVehicles ?? 0} ${t('DEPOT_ZONES_ReturningVehicles', 'Rückkehr/Wartung')} · ${zone.otherVehicles ?? 0} ${t('DEPOT_ZONES_OtherVehicles', 'andere')}`}
+                              </div>
+                            )}
 
                             {/* V400.98: 48h Activity Chart (12 Balken × 4h) mit Grid */}
                             <div style={S.zcChartWrap}>

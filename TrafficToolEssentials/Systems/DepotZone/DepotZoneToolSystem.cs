@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.Collections.Generic;
 using C2VM.TrafficToolEssentials.Components;  // V400.78: Für DepotZoneData, DepotZonePoint
 using C2VM.TrafficToolEssentials.Systems.Overlay;

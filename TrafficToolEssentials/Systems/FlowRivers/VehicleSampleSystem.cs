@@ -210,10 +210,10 @@ public partial class VehicleSampleSystem : GameSystemBase
 
     // ================= Lifecycle (Guide Schritt 6 / P2-Load-Matrix) =================
 
+    // V457.1.5: Cleanup ergaenzt — Job-Completion bei jedem Purpose (E1-1 Crash-Klasse).
     protected override void OnGamePreload(Purpose purpose, GameMode mode)
     {
         base.OnGamePreload(purpose, mode);
-        if (purpose == Purpose.LoadGame || purpose == Purpose.NewGame)
         {
             m_JobChain.Complete();
             if (m_EdgeStatsAccum.IsCreated) m_EdgeStatsAccum.Clear();

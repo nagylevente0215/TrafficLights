@@ -1,4 +1,4 @@
-using Colossal.Serialization.Entities;
+﻿using Colossal.Serialization.Entities;
 using Unity.Entities;
 using Unity.Collections;
 
@@ -17,7 +17,8 @@ namespace C2VM.TrafficToolEssentials.Components
     public struct VehicleStatsHistoryComponent : IComponentData, ISerializable
     {
         // Schema für Savegame-Migration
-        private const ushort CURRENT_SCHEMA = 1;
+        // V448.0: Schema 2 — Laengen-Praefix (PTH-V426.110-Muster), Feldlayout identisch zu Schema 1
+        private const ushort CURRENT_SCHEMA = 2;
 
         // Timing-Konstanten
         public const int HISTORY_SIZE = 48;
@@ -147,6 +148,8 @@ namespace C2VM.TrafficToolEssentials.Components
         public void Serialize<TWriter>(TWriter writer) where TWriter : IWriter
         {
             writer.Write(CURRENT_SCHEMA);
+            // V448.0: Laengen-Praefix — die fuenf Listen sind variabel lang, deshalb dynamisch (Formel-Quelle ComputePayloadLength)
+            writer.Write(ComputePayloadLength());
 
             // Timing-State
             writer.Write(LastSampleTime);
@@ -162,14 +165,45 @@ namespace C2VM.TrafficToolEssentials.Components
             SerializeHistory(writer, ServiceHistory);
         }
 
+        /// <summary>
+        /// V448.0: Schema 2 payload (nach dem Laengen-Praefix) = 4 (LastSampleTime) + 1 (WriteIndex) + 1 (Count)
+        /// + 1 (Initialized) + 5 x [1 Laengen-byte + Length x 2 (ushort)] = 12 + 2 x Summe der Listenlaengen;
+        /// Maximum 12 + 2 x 5 x 48 (HISTORY_SIZE, AddToHistory/DeserializeHistory kappen dort) = 492.
+        /// Muss die Write-Reihenfolge in Serialize/SerializeHistory bitgenau spiegeln.
+        /// </summary>
+        private ushort ComputePayloadLength()
+        {
+            int n = 4 + 1 + 1 + 1;
+            n += 1 + 2 * TotalHistory.Length;
+            n += 1 + 2 * PersonalCarHistory.Length;
+            n += 1 + 2 * TruckHistory.Length;
+            n += 1 + 2 * TaxiHistory.Length;
+            n += 1 + 2 * ServiceHistory.Length;
+            return (ushort)n;
+        }
+
         public void Deserialize<TReader>(TReader reader) where TReader : IReader
         {
             reader.Read(out ushort schema);
 
-            if (schema != CURRENT_SCHEMA)
+            if (schema >= 2)
+            {
+                // V448.0: Schema 2+ traegt einen Laengen-Praefix; ein unbekanntes kuenftiges Schema wird byte-genau
+                // gedraint (ersetzt fuer alles >= 2 den Layout-Drain unten, der nur layout-gleiche Schemas deckte).
+                // Schema 2 selbst hat dasselbe Feldlayout wie Schema 1 und liest unten weiter.
+                reader.Read(out ushort payloadLength);
+                if (schema != CURRENT_SCHEMA)
+                {
+                    for (int i = 0; i < payloadLength; i++) reader.Read(out byte _);
+                    ResetToCleanState();
+                    return;
+                }
+            }
+            else if (schema != 1)
             {
                 // V426.108 (VSHC-1): Drain all bytes for Read/Write symmetry before resetting.
                 // Layout after schema: float+byte+byte+byte + 5 variable-length lists (byte len + len*ushort).
+                // V448.0: erreicht nur noch Schema 0 (Korruption — kein Build hat je 0 geschrieben); bleibt als Mauer.
                 reader.Read(out float _);   // LastSampleTime
                 reader.Read(out byte _);    // WriteIndex
                 reader.Read(out byte _);    // Count

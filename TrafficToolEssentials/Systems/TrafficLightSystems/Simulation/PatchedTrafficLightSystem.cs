@@ -156,17 +156,26 @@ public partial class PatchedTrafficLightSystem : GameSystemBase
                 // V445.3: Leerer Buffer → Vanilla-Pfad (GW-Bug-Fix: CustomPhase mit 0 Phasen verursacht
                 // None↔Beginning-Flicker, weil GetNextSignalGroup(0 Phasen)=0 → Beginning(next=0) → None → ∞).
                 // Eine Entity mit 0 Phasen kann im Custom-Pfad nichts Sinnvolles tun — Vanilla ist sicher.
+                // V445.4 (H-1): FORMEL-SPIEGEL — PatchedTrafficLightInitializationSystem.Execute prueft seit V445.4
+                // dasselbe Gate (hasCustomPhases, "Length > 0") und initialisiert 0-Phasen-Nodes als Vanilla
+                // (Vanilla-Masken + Vanilla-m_SignalGroupCount). V445.3 ALLEIN tauschte den Flicker nur gegen
+                // DAUERROT (User: "hat nicht geholfen"): die Init-Seite lief weiter durch den CustomPhase-Zweig
+                // (Count 0, MaxValue-Masken), und dieser Vanilla-Pfad mit Count 0 liefert in GetNextSignalGroup
+                // immer 0 => alle Lanes Stop, alle Lampen rot, endlos Ongoing(CSG=0). Beide Gates aendern =>
+                // IMMER beidseitig atomar (Zwei-Deckel-Klasse).
                 if (customTrafficLights.GetPatternOnly() == CustomTrafficLights.Patterns.CustomPhase && i < customPhaseDataBufferAccessor.Length && customPhaseDataBufferAccessor[i].Length > 0 && (trafficLights.m_Flags & TrafficLightFlags.MoveableBridge) == 0)
                 {
                     DynamicBuffer<CustomPhaseData> customPhaseDataBuffer = customPhaseDataBufferAccessor[i];
-                    CustomStateMachine.CalculatePriority(this, subLanes, customPhaseDataBuffer);
+                    // V445.9 (Perf): die drei Analysen bekommen die vorgefilterte Signal-Liste (FillLaneSignals oben)
+                    // statt des ganzen SubLane-Buffers — Begruendung in CustomStateMachine.CountApproachQueues.
+                    CustomStateMachine.CalculatePriority(this, laneSignals, customPhaseDataBuffer);
 
                     // V443.50 REVERT: Reihenfolge zurueck auf 3.2.1 (CalculateFlow VOR UpdateFlowHistory).
                     // V443.39 hatte die Reihenfolge getauscht wegen dem direkten LaneFlowHistory-Write
                     // (RW-Lookup). Da wir zurueck auf ECB sind (ReadOnly-Lookup), ist die alte Reihenfolge
                     // wieder korrekt: ECB-Write ist erst nach EndFrameBarrier sichtbar → UpdateFlowHistory
                     // liest den ALTEN Anker auch wenn es NACH CalculateFlow laeuft.
-                    CustomStateMachine.CalculateFlow(this, unfilteredChunkIndex, subLanes, trafficLights, customPhaseDataBuffer);
+                    CustomStateMachine.CalculateFlow(this, unfilteredChunkIndex, laneSignals, trafficLights, customPhaseDataBuffer); // V445.9: laneSignals
 
                     // V144: Update flow history with real LaneFlow data
                     CustomStateMachine.UpdateFlowHistory(this, unfilteredChunkIndex, nativeArray[i], subLanes);
@@ -174,7 +183,7 @@ public partial class PatchedTrafficLightSystem : GameSystemBase
                     // V442.96: Approach-queue vehicle count (per phase, deduplicated per
                     // source lane) — internally gated on active mode; feeds the QUEUE_WEIGHT
                     // term in AccumulateDynPhaseDemand below.
-                    CustomStateMachine.CountApproachQueues(this, nativeArray[i], in customTrafficLights, subLanes, customPhaseDataBuffer);
+                    CustomStateMachine.CountApproachQueues(this, nativeArray[i], in customTrafficLights, laneSignals, customPhaseDataBuffer); // V445.9: laneSignals
 
                     // V442.76: DynPhase demand integration — EVERY tick, after CalculatePriority
                     // (fresh occupancy counters) + CalculateFlow (fresh m_CarFlow.x for the
@@ -194,8 +203,18 @@ public partial class PatchedTrafficLightSystem : GameSystemBase
                         UpdateLaneSignals(laneSignals, trafficLights);
                         UpdateTrafficLightObjects(subObjects, trafficLights);
                     }
+
+                    // V445.7 (Audit N-6): CTL-Write-back NUR im Custom-Pfad — allein CustomStateMachine schreibt die
+                    // Komponente (Timer, DynPhase-Fenster/-Runden/-Chips, Mode-Healing); der Vanilla-Pfad liest sie seit
+                    // V445.7 per "in" (Compiler-Beweis) und schrieb vorher jeden Tick eine unveraenderte Kopie zurueck.
+                    // Der Laengen-Guard bleibt als Mauer: das Gate oben impliziert i < Length (new CustomTrafficLights()
+                    // traegt Pattern Vanilla), aber ein Out-of-Bounds-Write in Burst waere Fremdspeicher-Korruption.
+                    if (i < customTrafficLightsArray.Length)
+                    {
+                        customTrafficLightsArray[i] = customTrafficLights;
+                    }
                 }
-                else if (UpdateTrafficLightState(laneSignals, moveableBridgeData, ref trafficLights, ref customTrafficLights))
+                else if (UpdateTrafficLightState(laneSignals, moveableBridgeData, ref trafficLights, in customTrafficLights)) // V445.7: in — der Vanilla-Pfad liest CTL nur
                 {
                     UpdateLaneSignals(laneSignals, trafficLights);
                     UpdateTrafficLightObjects(subObjects, trafficLights);
@@ -205,11 +224,6 @@ public partial class PatchedTrafficLightSystem : GameSystemBase
                         UpdateMoveableBridge(trafficLights, m_TransformData[entity], moveableBridgeData, ref valueRW);
                         m_CommandBuffer.AddComponent<EffectsUpdated>(unfilteredChunkIndex, nativeArray[i]);
                     }
-                }
-
-                if (i < customTrafficLightsArray.Length)
-                {
-                    customTrafficLightsArray[i] = customTrafficLights;
                 }
 
                 nativeArray2[i] = trafficLights;
@@ -270,7 +284,11 @@ public partial class PatchedTrafficLightSystem : GameSystemBase
             }
         }
 
-        private bool UpdateTrafficLightState(NativeList<Entity> laneSignals, MoveableBridgeData moveableBridgeData, ref TrafficLights trafficLights, ref CustomTrafficLights customTrafficLights)
+        // V445.7: "in CustomTrafficLights" statt ref — der Vanilla-Pfad LIEST die Komponente nur (Ped-Phasenmaske und
+        // -Multiplikator im Ongoing-Zweig). Der frueher per ref an GetNextSignalGroup durchgereichte Parameter wurde dort
+        // seit dem C2VM-Ursprung nie gelesen (nur ein auskommentierter Block) und ist entfernt. Der Compiler garantiert
+        // damit, dass kein Vanilla-Zweig je CTL schreibt — das Write-back in Execute gehoert allein dem Custom-Pfad.
+        private bool UpdateTrafficLightState(NativeList<Entity> laneSignals, MoveableBridgeData moveableBridgeData, ref TrafficLights trafficLights, in CustomTrafficLights customTrafficLights)
         {
             bool canExtend;
             switch (trafficLights.m_State)
@@ -280,7 +298,7 @@ public partial class PatchedTrafficLightSystem : GameSystemBase
                     {
                         trafficLights.m_State = Game.Net.TrafficLightState.Beginning;
                         trafficLights.m_CurrentSignalGroup = 0;
-                        trafficLights.m_NextSignalGroup = (byte)GetNextSignalGroup(laneSignals, trafficLights, preferChange: true, out canExtend, ref customTrafficLights);
+                        trafficLights.m_NextSignalGroup = (byte)GetNextSignalGroup(laneSignals, trafficLights, preferChange: true, out canExtend);
                         trafficLights.m_Timer = 0;
                         return true;
                     }
@@ -312,7 +330,7 @@ public partial class PatchedTrafficLightSystem : GameSystemBase
                         }
 
                         bool canExtend2;
-                        int nextSignalGroup2 = GetNextSignalGroup(laneSignals, trafficLights, trafficLights.m_Timer >= num2, out canExtend2, ref customTrafficLights);
+                        int nextSignalGroup2 = GetNextSignalGroup(laneSignals, trafficLights, trafficLights.m_Timer >= num2, out canExtend2);
                         if (nextSignalGroup2 != trafficLights.m_CurrentSignalGroup)
                         {
                             trafficLights.m_State = (canExtend2 ? Game.Net.TrafficLightState.Extending : Game.Net.TrafficLightState.Ending);
@@ -329,7 +347,7 @@ public partial class PatchedTrafficLightSystem : GameSystemBase
                     if (++trafficLights.m_Timer >= 2)
                     {
                         bool canExtend4;
-                        int nextSignalGroup4 = GetNextSignalGroup(laneSignals, trafficLights, preferChange: true, out canExtend4, ref customTrafficLights);
+                        int nextSignalGroup4 = GetNextSignalGroup(laneSignals, trafficLights, preferChange: true, out canExtend4);
                         if (nextSignalGroup4 == trafficLights.m_CurrentSignalGroup)
                         {
                             trafficLights.m_State = Game.Net.TrafficLightState.Beginning;
@@ -350,7 +368,7 @@ public partial class PatchedTrafficLightSystem : GameSystemBase
                     if (++trafficLights.m_Timer >= 2)
                     {
                         bool canExtend3;
-                        int nextSignalGroup3 = GetNextSignalGroup(laneSignals, trafficLights, preferChange: true, out canExtend3, ref customTrafficLights);
+                        int nextSignalGroup3 = GetNextSignalGroup(laneSignals, trafficLights, preferChange: true, out canExtend3);
                         if (nextSignalGroup3 == trafficLights.m_CurrentSignalGroup)
                         {
                             trafficLights.m_State = Game.Net.TrafficLightState.Beginning;
@@ -383,7 +401,7 @@ public partial class PatchedTrafficLightSystem : GameSystemBase
                             break;
                         }
 
-                        int nextSignalGroup5 = GetNextSignalGroup(laneSignals, trafficLights, preferChange: true, out canExtend, ref customTrafficLights);
+                        int nextSignalGroup5 = GetNextSignalGroup(laneSignals, trafficLights, preferChange: true, out canExtend);
                         if ((trafficLights.m_Flags & TrafficLightFlags.MoveableBridge) != 0 && !IsEmpty(laneSignals, nextSignalGroup5))
                         {
                             return false;
@@ -423,7 +441,7 @@ public partial class PatchedTrafficLightSystem : GameSystemBase
                             break;
                         }
 
-                        int nextSignalGroup = GetNextSignalGroup(laneSignals, trafficLights, preferChange: true, out canExtend, ref customTrafficLights);
+                        int nextSignalGroup = GetNextSignalGroup(laneSignals, trafficLights, preferChange: true, out canExtend);
                         if (nextSignalGroup != trafficLights.m_NextSignalGroup)
                         {
                             if (RequireEnding(laneSignals, nextSignalGroup))
@@ -476,7 +494,12 @@ public partial class PatchedTrafficLightSystem : GameSystemBase
             return false;
         }
 
-        private int GetNextSignalGroup(NativeList<Entity> laneSignals, TrafficLights trafficLights, bool preferChange, out bool canExtend, ref CustomTrafficLights customTrafficLights)
+        // V445.7: Parameter "ref CustomTrafficLights customTrafficLights" ENTFERNT — in dieser Methode nie gelesen. Sein
+        // einziger Bezug war ein seit dem C2VM-Ursprung auskommentierter Block ("Stop pedestrian phase from hogging the
+        // green light": Prio der Ped-Phasen-Lanes auf Default senken), hier ebenfalls entfernt (Opus N-6): er war nie
+        // aktiv, und eine Reaktivierung waere eine Verhaltensaenderung mit eigener Testrunde, kein Aufraeumen. Bleibt:
+        // die Vanilla-Signatur plus der TTE-Zusatz IgnorePriority (ExtraLaneSignal) direkt darunter.
+        private int GetNextSignalGroup(NativeList<Entity> laneSignals, TrafficLights trafficLights, bool preferChange, out bool canExtend)
         {
             Entity entity = Entity.Null;
             Entity entity2 = Entity.Null;
@@ -502,12 +525,6 @@ public partial class PatchedTrafficLightSystem : GameSystemBase
                     {
                         value.m_Priority = value.m_Default;
                     }
-
-                    // Stop pedestrian phase from hogging the green light
-                    // if ((customTrafficLights.m_PedestrianPhaseGroupMask & value.m_GroupMask) != 0)
-                    // {
-                    //     value.m_Priority = value.m_Default;
-                    // }
                 }
 
                 int num5 = math.min(value.m_Priority, y);
@@ -882,8 +899,17 @@ public partial class PatchedTrafficLightSystem : GameSystemBase
         }
     }
 
-    private const uint UPDATE_INTERVAL = 64u;
-
+    // V445.7 (Audit N-6): "private const uint UPDATE_INTERVAL = 64u" ENTFERNT — Vanilla-Relikt ohne Leser (Grep ueber
+    // TrafficToolEssentials: nur die Definition). Das reale Intervall steht in GetUpdateInterval(): 4 Sim-Frames x 16
+    // UpdateFrame-Buckets = 64 Sim-Frames je Node (SimulationUtils.GetUpdateFrameWithInterval im OnUpdate unten).
+    // V445.7 (Opus M-1): internal statt public — einziger Leser ausserhalb dieser Klasse ist ExtraData (gleiche
+    // Assembly, Job-Snapshot im Ctor). Ein oeffentliches, mutierbares System-Feld laedt Fremd-Mods ein, die Referenz
+    // zu ueberschreiben; Vanilla haelt solche Felder private.
+    // V445.8 REVERT auf public (Zessons-Entscheid, API-Stabilitaet): beide Felder (dieses + m_TimeSystem) waren seit dem
+    // C2VM-Ursprung public — bei ~245k Subscribern kann ein Fremd-Mod per direkter Assembly-Referenz darauf zugreifen,
+    // und ein Sichtbarkeits-Wechsel ohne Migrationspfad ist ein API-Bruch ohne Not (TTE-intern aendert "internal" nichts:
+    // ExtraData liegt in derselben Assembly). Die V445.7-Kapselungs-Empfehlung bleibt als TODO fuer einen Major-Release
+    // mit Changelog-Hinweis stehen; bis dahin: public, Verhalten unveraendert.
     public SimulationSystem m_SimulationSystem;
 
     // V422.30: Cached reference — UpdateSync runs from here now, not UISystem
@@ -891,13 +917,30 @@ public partial class PatchedTrafficLightSystem : GameSystemBase
 
     private EndFrameBarrier m_EndFrameBarrier;
 
+    // V450.0 (Heisenbug-Audit P-3/P-5): Handle des ZULETZT geplanten eigenen Jobs. SyncGroupSystem.UpdateSync liest
+    // und schreibt CustomTrafficLights/TrafficLights auf dem MAIN-THREAD ueber ComponentLookups — die synchronisieren
+    // nicht (Entities-Decomp ComponentLookup.cs:23-41: Indexer ohne Complete; SystemState.cs:456-462: AddReaderWriter
+    // completet nur beim ERSTEN Registrieren eines Typs, die Typen sind seit OnCreate registriert). Vanillas Schutz
+    // ist SystemState.BeforeOnUpdate (:403-408, m_JobHandle.Complete() = unser Job des vorigen Laufs) — AUSSER
+    // UpdateSystem.Update hat vorher ResetDependency gerufen (UpdateSystem.cs:247-250: iterationIndex >= Intervall 4,
+    // also ab der 5. Sim-Iteration eines Render-Frames; SimulationSystem.cs:255-257 erlaubt bis 2 x Speed Iterationen,
+    // bei 3x und < ~36 FPS real). Dann laeuft UpdateSync, waehrend der Job von vor 4 Sim-Frames noch in Flight sein
+    // kann: Torn-Reads auf TrafficLights/CTL und ein verlorener avoid-Write (der Job schreibt die ganze CTL-Struct
+    // zurueck = die V422.30-Klasse, nur innerhalb eines Render-Frames). Deshalb completet OnUpdate diesen Handle VOR
+    // UpdateSync — in den Iterationen 0-3 ein No-op (BeforeOnUpdate war schneller), nur im ResetDependency-Fall ein
+    // echter Wait auf den eigenen Job. Kennzahl: syncJobWait=x/y (Debug, s. OnUpdate).
+    private JobHandle m_LastJobHandle;
+    private int m_SyncJobWaits;
+    private int m_SyncCalls;
+    private const int SYNC_DIAG_INTERVAL = 1024; // UpdateSync-Aufrufe je Kennzahlen-Zeile (~68 s bei 1x)
+
     private EntityQuery m_TrafficLightQuery;
 
     private TypeHandle __TypeHandle;
 
     private ExtraTypeHandle m_ExtraTypeHandle;
 
-    public TimeSystem m_TimeSystem;
+    public TimeSystem m_TimeSystem; // V445.8: public (Revert des V445.7-internal, API-Stabilitaet — Begruendung an m_SimulationSystem)
 
     public override int GetUpdateInterval(SystemUpdatePhase phase)
     {
@@ -930,13 +973,35 @@ public partial class PatchedTrafficLightSystem : GameSystemBase
         {
             if (m_SyncGroupSystem != null)
             {
+                // V450.0 (P-3/P-5): eigenen Vorlauf-Job completen, BEVOR UpdateSync Main-Thread-Lookups auf
+                // CustomTrafficLights/TrafficLights liest und schreibt — Begruendung am Feld m_LastJobHandle.
+                // default-Handle und bereits fertige Jobs: IsCompleted == true, kein Wait. Die Kennzahl zaehlt die
+                // echten Waits = die ResetDependency-Faelle (>= 5 Sim-Iterationen je Render-Frame, nur bei 3x).
+                m_SyncCalls++;
+                if (!m_LastJobHandle.IsCompleted)
+                {
+                    m_SyncJobWaits++;
+                    m_LastJobHandle.Complete();
+                }
+                if (m_SyncCalls >= SYNC_DIAG_INTERVAL)
+                {
+                    if (Mod.IsDebugLoggingEnabled)
+                    {
+                        Mod.LogDebug($"[PatchedTrafficLightSystem] V450.0 syncJobWait={m_SyncJobWaits}/{m_SyncCalls} (UpdateSync-Aufrufe mit noch laufendem Vorlauf-Job — Erwartung 0 bei 1x/2x, > 0 nur bei 3x mit >= 5 Sim-Iterationen je Render-Frame)");
+                    }
+                    m_SyncJobWaits = 0;
+                    m_SyncCalls = 0;
+                }
                 m_SyncGroupSystem.UpdateSync();
             }
         }
         catch (System.Exception e)
         {
             // Don't let sync errors block traffic light processing
-            Mod.LogError($"[PatchedTrafficLightSystem] V422.30: UpdateSync error: {e.Message}");
+            // V445.4 (Audit M-5, gleiche Klasse wie SGS.UpdateSync): volle Exception (Typ + Message + Stacktrace)
+            // statt nur Message — Mod.LogError hat seit V442.41 einen Wiederholungs-Filter, Dauerfehler werden
+            // dort komprimiert; ein Stacktrace ist in Support-Faellen der einzige Weg zur Ursache.
+            Mod.LogError($"[PatchedTrafficLightSystem] V422.30: UpdateSync error: {e}");
         }
 
         m_TrafficLightQuery.ResetFilter();
@@ -971,9 +1036,16 @@ public partial class PatchedTrafficLightSystem : GameSystemBase
             m_ExtraData = new ExtraData(this)
         }, m_TrafficLightQuery, base.Dependency);
         base.Dependency = dependency;
+        m_LastJobHandle = dependency; // V450.0: fuer den Complete-vor-UpdateSync im naechsten Lauf (Begruendung am Feld)
         m_EndFrameBarrier.AddJobHandleForProducer(base.Dependency);
     }
 
+    // V445.7 (Audit N-6): Erklaerung nachgezogen — gleiches Muster wie PatchedTrafficLightInitializationSystem.SetCompatibilityMode
+    // (V443.47 N3, Kommentar dort): RequireForUpdate (OnCreate) haelt die URSPRUENGLICHE Query ohne CTL-Filter; hier wird nur
+    // das Feld fuer Filter + Schedule getauscht. Die Required-Query ist eine OBERMENGE der Kompat-Query => OnUpdate wird nie
+    // faelschlich blockiert, im Kompat-Modus laeuft hoechstens ein Schedule ueber 0 Chunks (No-op). GetEntityQuery ist per
+    // Desc GECACHT (Decomp SystemState.cs:507-523) => kein Query-Leak beim Umschalten; enable=false liefert die OnCreate-
+    // Instanz zurueck. Bewusst nicht umgebaut (heisser Herd; der Kompat-Modus ist ein Nischenpfad).
     public void SetCompatibilityMode(bool enable)
     {
         if (enable)
@@ -1009,6 +1081,16 @@ public partial class PatchedTrafficLightSystem : GameSystemBase
 
     public static void UpdateLaneSignal(TrafficLights trafficLights, ref LaneSignal laneSignal, ref ExtraLaneSignal extraLaneSignal)
     {
+        UpdateLaneSignal(trafficLights, ref laneSignal, ref extraLaneSignal, out _);
+    }
+
+    // V450.1 (R-1/R-2-Runde): Overload mit out goSignalType = das GRUEN-Signal, das diese Lane in der aktuellen Phase
+    // traegt (Go, oder Yield wenn ExtraLaneSignal.m_YieldGroupMask das Bit der laufenden Phase haelt; bei CSG 0 immer Go).
+    // Einziger Konsument: CustomPhaseProcessor.ProcessLanes Pass 2 (Raeumzeit-Regel beim Re-Init im Ending-State) —
+    // er braucht exakt den Wert, den der Ending-/Changing-/Beginning-Zweig unten vergleicht, und darf ihn nicht
+    // nachrechnen (Formel-Spiegel-Verbot). Formel unveraendert; die beiden bestehenden Overloads delegieren hierher.
+    public static void UpdateLaneSignal(TrafficLights trafficLights, ref LaneSignal laneSignal, ref ExtraLaneSignal extraLaneSignal, out LaneSignalType goSignalType)
+    {
         int num = 0;
         int num2 = 0;
         if (trafficLights.m_CurrentSignalGroup > 0)
@@ -1021,7 +1103,7 @@ public partial class PatchedTrafficLightSystem : GameSystemBase
             num2 |= 1 << trafficLights.m_NextSignalGroup - 1;
         }
 
-        LaneSignalType goSignalType = LaneSignalType.Go;
+        goSignalType = LaneSignalType.Go;
 
         if ((extraLaneSignal.m_YieldGroupMask & (1 << trafficLights.m_CurrentSignalGroup - 1)) != 0)
         {

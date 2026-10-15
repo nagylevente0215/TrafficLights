@@ -22,6 +22,11 @@ public struct GroupMask
 
         public void Serialize<TWriter>(TWriter writer) where TWriter : IWriter
         {
+            // V447.0 (Audit K2): Version HART setzen (V442.95-Muster CTL/CPD/EGM/SLGM/ELS) — ein zero-init
+            // Signal/Turn (z.B. aus einem default(EdgeGroupMask)) truege sonst Version 0 im Save. Deserialize
+            // liest heute ohne Gate, deshalb harmlos; ein kuenftiges Read-Gate (>= 1) wuerde solche Elemente
+            // aber als "aelter als Schema 1" lesen. Kein Format-Wechsel: gueltige Elemente schreiben weiter 1.
+            m_SchemaVersion = 1;
             writer.Write(m_SchemaVersion);
             writer.Write(m_GoGroupMask);
             writer.Write(m_YieldGroupMask);
@@ -68,6 +73,7 @@ public struct GroupMask
 
         public void Serialize<TWriter>(TWriter writer) where TWriter : IWriter
         {
+            m_SchemaVersion = 1; // V447.0 (Audit K2): hart, s. Signal.Serialize
             writer.Write(m_SchemaVersion);
             writer.Write(m_Left);
             writer.Write(m_Straight);

@@ -436,6 +436,25 @@ public partial struct NodeUtils
         return GetEdgePosition(nodeEntity, edgeEntity, job.m_ExtraTypeHandle.m_Edge, job.m_ExtraTypeHandle.m_EdgeGeometry);
     }
 
+    // V459.3.2 (EC-3): Formel-Quelle zu GetEdgePosition — hat die Edge an DIESER Node einen Endpunkt (Start oder Ende)? Nur dann liefert
+    // GetEdgePosition eine echte Mundposition; fuer alle anderen Eintraege im ConnectedEdge-Buffer gibt sie den Sentinel (0,0,0) zurueck:
+    //   - MIDDLE-Edges: ReferencesSystem.cs:774-780 haengt jede Edge, deren ConnectedNode-Liste diese Node enthaelt, per TryAddUniqueValue
+    //     in den ConnectedEdge-Buffer der Node (die Edge hat hier weder Start noch Ende, die Node haengt ihr nur in der Mitte an).
+    //     Vanillas EdgeIterator.GetNext (EdgeIterator.cs:120-134) blendet sie aus, solange `includeMiddleConnections` fehlt; TTE iteriert
+    //     den rohen Buffer (GetEdgeInfoList, GetLaneConnectionMap, ValidateBuffer) und sieht sie deshalb. Sie sind KEIN Unfug: LaneSystem
+    //     erzeugt fuer sie Node-"MiddleConnection"-Lanes (LaneSystem.cs:4875-4912), ihre Edge kann also Quelle/Ziel einer Node-Lane sein.
+    //   - Edge-Eintraege ohne Edge-Komponente (TryGetComponent schlaegt fehl => default => weder Start noch Ende).
+    // Diese Funktion bildet exakt die Bedingung von GetEdgePosition nach (edge.m_Start == node || edge.m_End == node).
+    public static bool IsEdgeEndpoint(Entity nodeEntity, Entity edgeEntity, ComponentLookup<Edge> edgeLookup)
+    {
+        return edgeLookup.TryGetComponent(edgeEntity, out Edge edge) && (edge.m_Start.Equals(nodeEntity) || edge.m_End.Equals(nodeEntity));
+    }
+
+    public static bool IsEdgeEndpoint(ref InitializeTrafficLightsJob job, Entity nodeEntity, Entity edgeEntity)
+    {
+        return IsEdgeEndpoint(nodeEntity, edgeEntity, job.m_ExtraTypeHandle.m_Edge);
+    }
+
     public static float3 GetSubLanePosition(Entity subLane, ComponentLookup<Curve> curveLookup)
     {
         curveLookup.TryGetComponent(subLane, out Curve curve);

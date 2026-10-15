@@ -1,4 +1,4 @@
-// UTF-8 with BOM
+﻿// UTF-8 with BOM
 using Unity.Entities;
 using Unity.Collections;
 using Colossal.Serialization.Entities;
@@ -24,7 +24,9 @@ namespace C2VM.TrafficToolEssentials.Components
         /// </summary>
         public LineCustomLabel(string label)
         {
-            m_Label = new FixedString64Bytes(label ?? "");
+            // V447.0 (Audit K3): der Konstruktor war die einzige Stelle OHNE UTF-8-Guard (Deserialize kuerzt seit
+            // V426.108) — SetCustomLineNumber baut ihn direkt aus dem UI-String. Formel-Quelle TruncateToFixedString64.
+            m_Label = new FixedString64Bytes(Utils.StringUtils.TruncateToFixedString64(label));
         }
 
         /// <summary>
@@ -50,10 +52,8 @@ namespace C2VM.TrafficToolEssentials.Components
             {
                 reader.Read(out string label);
                 // V426.108 (DZS-1): Truncate on read to prevent ArgumentException from corrupt saves
-                string safeLabel = label ?? "";
-                while (safeLabel.Length > 0 && System.Text.Encoding.UTF8.GetByteCount(safeLabel) > 61)
-                    safeLabel = Utils.StringUtils.TrimLastCodePoint(safeLabel); // V443.43: Surrogate-safe
-                m_Label = new FixedString64Bytes(safeLabel);
+                // V447.0: Formel-Quelle StringUtils.TruncateToFixedString64 (vorher die V443.43-Schleife inline)
+                m_Label = new FixedString64Bytes(Utils.StringUtils.TruncateToFixedString64(label));
             }
             else
             {

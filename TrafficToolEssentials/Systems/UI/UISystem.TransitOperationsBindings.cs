@@ -386,9 +386,14 @@ namespace C2VM.TrafficToolEssentials.Systems.UI
             AppendHistoryArray(m_TransitJsonBuilder, "vehicleHistory", summary.VehicleHistory);
 
             // V422.18: TTE Status Counts (berechnet VOR dem Hash, s. V443.22 oben)
-            m_TransitJsonBuilder.Append($",\"tteIntersections\":{tteIntersectionCount}");
-            m_TransitJsonBuilder.Append($",\"greenWaveGroups\":{greenWaveGroupCount}");
-            m_TransitJsonBuilder.Append($",\"depotZones\":{depotZoneCount}");
+            // V446.0 (Audit K4): Append statt String-Interpolation — drei String-Allokationen je Rebuild; der
+            // Rest dieses Builders ist seit V399.17 allokationsfrei.
+            m_TransitJsonBuilder.Append(",\"tteIntersections\":");
+            m_TransitJsonBuilder.Append(tteIntersectionCount);
+            m_TransitJsonBuilder.Append(",\"greenWaveGroups\":");
+            m_TransitJsonBuilder.Append(greenWaveGroupCount);
+            m_TransitJsonBuilder.Append(",\"depotZones\":");
+            m_TransitJsonBuilder.Append(depotZoneCount);
 
             m_TransitJsonBuilder.Append('}');
 
@@ -695,14 +700,14 @@ namespace C2VM.TrafficToolEssentials.Systems.UI
                 m_LinesByTypeJsonBuilder.Append("{\"id\":");
                 m_LinesByTypeJsonBuilder.Append(line.Entity.Index);
                 m_LinesByTypeJsonBuilder.Append(",\"name\":\"");
-                m_LinesByTypeJsonBuilder.Append(EscapeJson(line.Name));
+                AppendJsonEscaped(m_LinesByTypeJsonBuilder, line.Name); // V446.0: direkt in den Builder (kein Zwischen-String je Linie)
                 m_LinesByTypeJsonBuilder.Append("\",\"lineNumber\":");
                 m_LinesByTypeJsonBuilder.Append(line.LineNumber);
                 // V399.11: Custom line number
                 if (!string.IsNullOrEmpty(line.CustomLineNumber))
                 {
                     m_LinesByTypeJsonBuilder.Append(",\"customLineNumber\":\"");
-                    m_LinesByTypeJsonBuilder.Append(EscapeJson(line.CustomLineNumber));
+                    AppendJsonEscaped(m_LinesByTypeJsonBuilder, line.CustomLineNumber); // V446.0
                     m_LinesByTypeJsonBuilder.Append('"');
                 }
                 m_LinesByTypeJsonBuilder.Append(",\"type\":");
@@ -765,17 +770,22 @@ namespace C2VM.TrafficToolEssentials.Systems.UI
         {
             try
             {
-                foreach (var line in m_TransitOperationsSystem.GetAllLines())
-                {
-                    if (line.Entity.Index == entityIndex)
-                    {
-                        m_TransitOperationsSystem.SetCustomLineNumber(line.Entity, customNumber);
-                        // V418.67: Invalidate cache to ensure UI refresh
-                        m_CachedLinesHash.Clear();
-                        return true;
-                    }
-                }
-                return false;
+                // V451.1 (Polish B-9b, Bulldoze-Race-Klasse V442.94): Entity ueber die LIVE-Query aufloesen
+                // (FindLineEntityByIndex — V400.95-Muster der Depot-Zonen-Setter dieser Datei) statt ueber den bis
+                // zu 3 s alten m_LineDataCache (GetAllLines). SetCustomLineNumber ruft AddComponentData; auf einer
+                // zwischenzeitlich geloeschten Linie ist das im Player-Build ein Write in einen freien/recycelten
+                // Chunk-Slot (Entities-Decomp: AddComponentData = Exists-geschuetztes AddComponent + UNGESCHUETZTES
+                // SetComponentData, EntityManager.cs:1720-1729 / EntityDataAccess.cs:748-757 /
+                // EntityComponentStore.cs:1734-1741 — GetEntityInChunk ohne Versionspruefung). Fuer existierende
+                // Linien dieselbe Menge: jeder Panel-Index stammt aus dem Cache, der eine Teilmenge der
+                // TransportLine-Query ist; eine geloeschte Linie liefert jetzt false statt des Fremdzugriffs.
+                Entity lineEntity = FindLineEntityByIndex(entityIndex);
+                if (lineEntity == Entity.Null)
+                    return false;
+                m_TransitOperationsSystem.SetCustomLineNumber(lineEntity, customNumber);
+                // V418.67: Invalidate cache to ensure UI refresh
+                m_CachedLinesHash.Clear();
+                return true;
             }
             catch (Exception ex)
             {
@@ -791,20 +801,18 @@ namespace C2VM.TrafficToolEssentials.Systems.UI
         {
             try
             {
-                foreach (var line in m_TransitOperationsSystem.GetAllLines())
+                // V451.1 (Polish B-9b): Live-Query statt Cache — Begruendung s. SetLineNumber (NameSystem.SetCustomName
+                // schreibt ebenfalls auf die Entity; eine geloeschte Linie liefert jetzt false).
+                Entity lineEntity = FindLineEntityByIndex(entityIndex);
+                if (lineEntity == Entity.Null)
+                    return false;
+                bool success = m_TransitOperationsSystem.SetLineName(lineEntity, newName);
+                if (success)
                 {
-                    if (line.Entity.Index == entityIndex)
-                    {
-                        bool success = m_TransitOperationsSystem.SetLineName(line.Entity, newName);
-                        if (success)
-                        {
-                            // V418.67: Invalidate cache to ensure UI refresh
-                            m_CachedLinesHash.Clear();
-                        }
-                        return success;
-                    }
+                    // V418.67: Invalidate cache to ensure UI refresh
+                    m_CachedLinesHash.Clear();
                 }
-                return false;
+                return success;
             }
             catch (Exception ex)
             {
@@ -817,13 +825,29 @@ namespace C2VM.TrafficToolEssentials.Systems.UI
         /// V418.75: RFC 8259 compliant JSON string escaping.
         /// Escapes all required characters: quotation mark, reverse solidus,
         /// and ALL control characters (U+0000 through U+001F).
+        /// V446.0 (Audit K4/K15): Kern ist AppendJsonEscaped (schreibt direkt in den Ziel-Builder — vorher ein
+        /// StringBuilder + ToString je Linie und Zone bei jedem Rebuild); dieser string-Wrapper bleibt fuer die
+        /// beiden Aufrufer in UISystem.IntersectionOverviewBindings, Ergebnis identisch.
         /// </summary>
         private string EscapeJson(string input)
         {
             if (string.IsNullOrEmpty(input))
                 return "";
 
-            var sb = new StringBuilder(input.Length);
+            var sb = new StringBuilder(input.Length + 8);
+            AppendJsonEscaped(sb, input);
+            return sb.ToString();
+        }
+
+        /// <summary>
+        /// V446.0: FORMEL-QUELLE des JSON-Escapings (RFC 8259, s. EscapeJson) — haengt den escapten Text an sb an,
+        /// ohne Zwischen-Allokation. null/leer = nichts anhaengen (EscapeJson lieferte dafuer "").
+        /// </summary>
+        private static void AppendJsonEscaped(StringBuilder sb, string input)
+        {
+            if (string.IsNullOrEmpty(input))
+                return;
+
             foreach (char c in input)
             {
                 switch (c)
@@ -846,7 +870,6 @@ namespace C2VM.TrafficToolEssentials.Systems.UI
                         break;
                 }
             }
-            return sb.ToString();
         }
 
         // =========================================================================
@@ -944,6 +967,10 @@ namespace C2VM.TrafficToolEssentials.Systems.UI
         /// Sets the depot zone assignment for a transport line.
         /// zoneId = 0 clears the assignment.
         /// V400.95: Refactored to use cached queries.
+        /// V459.1.2 (DZA-2): zoneId &lt;= 0 ("keine Zone") ENTFERNT die LineDepotZoneAssignment-Komponente, statt sie mit ZoneId 0
+        /// zurueckzuschreiben. "Nicht zugewiesen" ist damit ein EINZIGER Zustand (Komponente fehlt) — vorher gab es zwei
+        /// (fehlt / ZoneId 0), und das Filter-Praedikat von DepotZoneDispatchSystem unterschied sie falsch: der Toggle
+        /// "Fuer nicht zugewiesene Linien oeffnen" wirkte nur fuer Linien, die NIE eine Zuweisung hatten.
         /// </summary>
         private bool SetLineDepotZone(int entityIndex, int zoneId)
         {
@@ -956,18 +983,25 @@ namespace C2VM.TrafficToolEssentials.Systems.UI
                     return false;
                 }
 
-                // Ensure component exists
-                if (!EntityManager.HasComponent<LineDepotZoneAssignment>(foundEntity))
+                if (zoneId <= 0)
                 {
-                    EntityManager.AddComponent<LineDepotZoneAssignment>(foundEntity);
+                    // V459.1.2: Zuweisung aufheben = Komponente entfernen (die Linie hat danach gar keinen Zustand mehr)
+                    if (EntityManager.HasComponent<LineDepotZoneAssignment>(foundEntity))
+                        EntityManager.RemoveComponent<LineDepotZoneAssignment>(foundEntity);
+                    zoneId = 0; // negative Eingaben als "keine Zone" normalisieren (Cache/UI kennen nur 0 oder >0)
                 }
-
-                // V401.6 FIX: Factory Method verwenden - setzt m_IsEnabled = true!
-                var assignment = LineDepotZoneAssignment.CreateAssigned(zoneId);
-
-                // V400.95: Use cached DepotZoneData query instead of CreateEntityQuery
-                if (zoneId > 0)
+                else
                 {
+                    // Ensure component exists
+                    if (!EntityManager.HasComponent<LineDepotZoneAssignment>(foundEntity))
+                    {
+                        EntityManager.AddComponent<LineDepotZoneAssignment>(foundEntity);
+                    }
+
+                    // V401.6 FIX: Factory Method verwenden - setzt m_IsEnabled = true!
+                    var assignment = LineDepotZoneAssignment.CreateAssigned(zoneId);
+
+                    // V400.95: Use cached DepotZoneData query instead of CreateEntityQuery
                     using var zoneEntities = m_DepotZoneDataQuery.ToEntityArray(Unity.Collections.Allocator.Temp);
                     foreach (var ze in zoneEntities)
                     {
@@ -978,15 +1012,16 @@ namespace C2VM.TrafficToolEssentials.Systems.UI
                             break;
                         }
                     }
+
+                    EntityManager.SetComponentData(foundEntity, assignment);
                 }
 
-                EntityManager.SetComponentData(foundEntity, assignment);
                 // V418.67: Update TransitOperationsSystem cache immediately to avoid 3s stale window
                 m_TransitOperationsSystem.UpdateLineDepotZoneInCache(foundEntity, zoneId, true);
                 // V418.67: Invalidate lines cache to ensure UI refresh
                 m_CachedLinesHash.Clear();
                 m_AvailableDepotZonesBinding?.Update();  // V401.45: Sofortiges UI-Update für lineCount
-                Mod.LogInfo($"[UISystem.Transit] V400.95: Set depot zone {zoneId} for line entity {entityIndex}"); // V442.41: User-Aktion mit Persistenz = INFO
+                Mod.LogInfo($"[UISystem.Transit] V400.95: Set depot zone {zoneId} for line entity {entityIndex}{(zoneId == 0 ? " (assignment component removed)" : "")}"); // V442.41: User-Aktion mit Persistenz = INFO
                 return true;
             }
             catch (Exception ex)
@@ -1079,12 +1114,11 @@ namespace C2VM.TrafficToolEssentials.Systems.UI
                     if (!first) m_DepotZonesJsonBuilder.Append(',');
                     first = false;
 
-                    // Extract color as hex
+                    // Extract color as hex (V446.0: direkt per AppendFormat("X2") in den Builder, s. unten)
                     uint c = zoneData.m_Color;
                     byte r = (byte)((c >> 24) & 0xFF);
                     byte g = (byte)((c >> 16) & 0xFF);
                     byte b = (byte)((c >> 8) & 0xFF);
-                    string colorHex = $"#{r:X2}{g:X2}{b:X2}";
 
                     string zoneName = zoneData.m_ZoneName.ToString();
                     if (string.IsNullOrEmpty(zoneName))
@@ -1094,31 +1128,54 @@ namespace C2VM.TrafficToolEssentials.Systems.UI
                     lineCountByZone.TryGetValue(zoneData.m_ZoneId, out int lineCount);
 
                     // V401.46/V401.53b: Get vehicle stats for this zone (GC-free)
+                    // V459.1.4 (DZA-4): activeVehicles bleibt die Depot-Sicht; onLine/returning/otherVehicles schluesseln sie auf
+                    // (activeVehicles == onLineVehicles + returningVehicles + otherVehicles, per Konstruktion im Backend)
                     int activeVehicles = 0;
                     int maxVehicles = 0;
+                    int onLineVehicles = 0;
+                    int returningVehicles = 0;
+                    int otherVehicles = 0;
                     if (m_DepotZoneSystem != null)
                     {
                         var stats = m_DepotZoneSystem.GetZoneVehicleStats(zoneData.m_ZoneId);
                         activeVehicles = stats.active;
                         maxVehicles = stats.max;
+                        onLineVehicles = stats.onLines;
+                        returningVehicles = stats.returning;
+                        otherVehicles = stats.other;
                     }
 
-                    m_DepotZonesJsonBuilder.Append('{');
-                    m_DepotZonesJsonBuilder.Append($"\"id\":{zoneData.m_ZoneId},");
-                    m_DepotZonesJsonBuilder.Append($"\"name\":\"{EscapeJson(zoneName)}\",");
-                    m_DepotZonesJsonBuilder.Append($"\"color\":\"{colorHex}\",");
-                    m_DepotZonesJsonBuilder.Append($"\"active\":{(zoneData.m_IsActive ? "true" : "false")},");
-                    m_DepotZonesJsonBuilder.Append($"\"depotCount\":{depotCount},");
-                    m_DepotZonesJsonBuilder.Append($"\"lineCount\":{lineCount},");
-                    m_DepotZonesJsonBuilder.Append($"\"activeVehicles\":{activeVehicles},");
-                    m_DepotZonesJsonBuilder.Append($"\"maxVehicles\":{maxVehicles},");
+                    // V446.0 (Audit K4): Append-Ketten statt String-Interpolation (vorher ~10 String-Allokationen je
+                    // Zone und Rebuild, inkl. colorHex + EscapeJson-Zwischenstring; Muster der uebrigen Builder dieser
+                    // Datei). Ausgabe byte-identisch. Hex-Farbe via AppendFormat("X2") = kulturunabhaengig.
+                    m_DepotZonesJsonBuilder.Append("{\"id\":");
+                    m_DepotZonesJsonBuilder.Append(zoneData.m_ZoneId);
+                    m_DepotZonesJsonBuilder.Append(",\"name\":\"");
+                    AppendJsonEscaped(m_DepotZonesJsonBuilder, zoneName);
+                    m_DepotZonesJsonBuilder.Append("\",\"color\":\"#");
+                    m_DepotZonesJsonBuilder.AppendFormat("{0:X2}{1:X2}{2:X2}", r, g, b);
+                    m_DepotZonesJsonBuilder.Append("\",\"active\":");
+                    m_DepotZonesJsonBuilder.Append(zoneData.m_IsActive ? "true" : "false");
+                    m_DepotZonesJsonBuilder.Append(",\"depotCount\":");
+                    m_DepotZonesJsonBuilder.Append(depotCount);
+                    m_DepotZonesJsonBuilder.Append(",\"lineCount\":");
+                    m_DepotZonesJsonBuilder.Append(lineCount);
+                    m_DepotZonesJsonBuilder.Append(",\"activeVehicles\":");
+                    m_DepotZonesJsonBuilder.Append(activeVehicles);
+                    m_DepotZonesJsonBuilder.Append(",\"maxVehicles\":");
+                    m_DepotZonesJsonBuilder.Append(maxVehicles);
+                    m_DepotZonesJsonBuilder.Append(",\"onLineVehicles\":");      // V459.1.4 (DZA-4)
+                    m_DepotZonesJsonBuilder.Append(onLineVehicles);
+                    m_DepotZonesJsonBuilder.Append(",\"returningVehicles\":");   // V459.1.4 (DZA-4)
+                    m_DepotZonesJsonBuilder.Append(returningVehicles);
+                    m_DepotZonesJsonBuilder.Append(",\"otherVehicles\":");       // V459.1.4 (DZA-4)
+                    m_DepotZonesJsonBuilder.Append(otherVehicles);
 
                     // V401.53b: Activity history as JSON array (GC-free via StringBuilder)
-                    m_DepotZonesJsonBuilder.Append("\"activityHistory\":[");
+                    m_DepotZonesJsonBuilder.Append(",\"activityHistory\":[");
                     m_DepotZoneSystem?.WriteZoneActivityHistoryTo(zoneData.m_ZoneId, m_DepotZonesJsonBuilder);
-                    m_DepotZonesJsonBuilder.Append("],");
-
-                    m_DepotZonesJsonBuilder.Append($"\"allowUnrestrictedLines\":{(zoneData.m_AllowUnrestrictedLines ? "true" : "false")}");
+                    m_DepotZonesJsonBuilder.Append("],\"allowUnrestrictedLines\":");
+                    m_DepotZonesJsonBuilder.Append(zoneData.m_AllowUnrestrictedLines ? "true" : "false");
                     m_DepotZonesJsonBuilder.Append('}');
                 }
             }
@@ -1295,10 +1352,12 @@ namespace C2VM.TrafficToolEssentials.Systems.UI
 
             try
             {
-                var query = EntityManager.CreateEntityQuery(
+                // V446.0 (Audit K3): using — Query und Array werden auch bei einer Exception freigegeben
+                // (vorher manuelles Dispose am Blockende, das eine Exception uebersprang).
+                using var query = EntityManager.CreateEntityQuery(
                     ComponentType.ReadOnly<UIAssetMenuData>(),
                     ComponentType.ReadOnly<PrefabData>());
-                var entities = query.ToEntityArray(Unity.Collections.Allocator.Temp);
+                using var entities = query.ToEntityArray(Unity.Collections.Allocator.Temp);
 
                 var sb = new StringBuilder("[V445.2] Available UIAssetMenuPrefab names:");
                 for (int i = 0; i < entities.Length; i++)
@@ -1310,8 +1369,6 @@ namespace C2VM.TrafficToolEssentials.Systems.UI
                     }
                 }
                 Mod.LogDebug(sb.ToString());
-                entities.Dispose();
-                query.Dispose();
             }
             catch (Exception ex)
             {
@@ -1328,10 +1385,11 @@ namespace C2VM.TrafficToolEssentials.Systems.UI
         {
             try
             {
-                var query = EntityManager.CreateEntityQuery(
+                // V446.0 (Audit K3): using — Freigabe auch bei Exception (s. LogAvailableMenuNames)
+                using var query = EntityManager.CreateEntityQuery(
                     ComponentType.ReadOnly<UIAssetCategoryData>(),
                     ComponentType.ReadOnly<PrefabData>());
-                var entities = query.ToEntityArray(Unity.Collections.Allocator.Temp);
+                using var entities = query.ToEntityArray(Unity.Collections.Allocator.Temp);
 
                 Entity result = Entity.Null;
                 var sb = new StringBuilder("[V445.3d] Categories under menu:");
@@ -1358,9 +1416,6 @@ namespace C2VM.TrafficToolEssentials.Systems.UI
                     }
                 }
                 Mod.LogDebug(sb.ToString());
-
-                entities.Dispose();
-                query.Dispose();
                 return result;
             }
             catch (Exception ex)

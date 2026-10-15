@@ -1,5 +1,6 @@
-using Colossal.Serialization.Entities;
+﻿using Colossal.Serialization.Entities;
 using Unity.Entities;
+using Unity.Mathematics; // V445.6 (Opus N-7): math.clamp im Ped-Multiplier-Sanitize
 
 namespace C2VM.TrafficToolEssentials.Components;
 
@@ -224,11 +225,23 @@ public struct CustomTrafficLights : IComponentData, IQueryTypeParameter, ISerial
     /// </summary>
     public bool m_DynPhaseNeedsReset;
 
+    // V448.0: Schema 13 payload (nach dem Laengen-Praefix), Feldlayout identisch zu Schema 12:
+    // 4 (Pattern) + 4 (PedMultiplier) + 4 (PedGroupMask) + 4 (Timer) + 1 (ManualSignalGroup) + 4 (SyncGroupId)
+    // + 1 (UseSyncedCycle) + 2 (CycleOffsetSeconds) + 1 (SyncPhaseIndex) + 2 (SyncGroupBaseCycle)
+    // + 1 (SyncGroupAlwaysActive) + 6 (3 x TW Start/End) + 1 (UseSequentialPhases) + 1 (DynamicPhaseMode)
+    // + 1 (DynPhaseRound) + 1 (DynPhaseLearnedPhaseCount) = 38 feste Bytes
+    // + SyncGroupName als string (4 B Laengen-int + Zeichen-Bytes, Formel-Quelle StringUtils.SerializedStringByteLength).
+    private const ushort SCHEMA13_FIXED_PAYLOAD = 38;
+
     public void Serialize<TWriter>(TWriter writer) where TWriter : IWriter
     {
-        m_SchemaVersion = 12; // V442.96: Schema-Bump — learned-state fingerprint persisted
+        m_SchemaVersion = 13; // V448.0: Schema-Bump — Laengen-Praefix (12 = V442.96 learned-state fingerprint)
         writer.Write(uint.MaxValue);
         writer.Write(m_SchemaVersion);
+        // V448.0: Laengen-Praefix (PTH-V426.110-Muster) direkt hinter der Version. Der Name ist variabel lang, deshalb
+        // dynamisch; der String wird EINMAL materialisiert und fuer Laenge UND Write (Schema-7-Block) benutzt.
+        string syncGroupName = m_SyncGroupName.ToString();
+        writer.Write((ushort)(SCHEMA13_FIXED_PAYLOAD + Utils.StringUtils.SerializedStringByteLength(syncGroupName)));
         writer.Write((uint)m_Pattern);
         writer.Write(m_PedestrianPhaseDurationMultiplier);
         writer.Write(m_PedestrianPhaseGroupMask);
@@ -241,7 +254,7 @@ public struct CustomTrafficLights : IComponentData, IQueryTypeParameter, ISerial
         // Schema 6 - Sync Phase Selection
         writer.Write(m_SyncPhaseIndex);
         // Schema 7 - Embedded Sync Group Definition
-        writer.Write(m_SyncGroupName.ToString());
+        writer.Write(syncGroupName); // V448.0: derselbe String wie im Praefix (einmal materialisiert)
         writer.Write(m_SyncGroupBaseCycle);
         writer.Write(m_SyncGroupAlwaysActive);
         writer.Write(m_SyncGroupTW1Start);
@@ -266,34 +279,14 @@ public struct CustomTrafficLights : IComponentData, IQueryTypeParameter, ISerial
 
     public void Deserialize<TReader>(TReader reader) where TReader : IReader
     {
-        // Defaults
-        m_PedestrianPhaseDurationMultiplier = 1;
-        m_PedestrianPhaseGroupMask = 0;
-        m_SyncGroupId = 0;
-        m_UseSyncedCycle = false;
-        m_CycleOffsetSeconds = 0;
-        m_SyncPhaseIndex = 0;
-        // Schema 7 defaults
-        m_SyncGroupName = default;
-        m_SyncGroupBaseCycle = 60;
-        m_SyncGroupAlwaysActive = true;
-        m_SyncGroupTW1Start = 255;
-        m_SyncGroupTW1End = 255;
-        m_SyncGroupTW2Start = 255;
-        m_SyncGroupTW2End = 255;
-        m_SyncGroupTW3Start = 255;
-        m_SyncGroupTW3End = 255;
-        // Schema 8 defaults
-        m_UseSequentialPhases = false;
-        // Schema 10 defaults — V442.69: Dynamic Phase Durations
-        m_DynamicPhaseMode = 0;
-        m_DynPhaseWindowChanges = 0; // V442.85
-        m_DynPhaseWindowDirty = false;
-        m_DynPhaseTicksSinceCalc = 0; // V442.76
-        // Schema 11 defaults — V442.77
-        m_DynPhaseRound = 0;
-        // Schema 12 defaults — V442.96
-        m_DynPhaseLearnedPhaseCount = 0;
+        // V445.7: EINE Default-Quelle (Initialisation, unten) statt dreier handgepflegter Kopien (hier + beide
+        // Konstruktoren) — Muster CustomPhaseData/ExtraLaneSignal. Jedes gated Read unten ueberschreibt seinen
+        // Default; Felder, die ein aelteres Schema nicht traegt, behalten ihn. Bisher setzte dieser Block nur einen
+        // Teil der Felder und verliess sich fuer den Rest (m_Timer bei Schema < 4, m_AvoidSignalGroup, m_DynPhase-
+        // NeedsReset/-AllClamped) auf den Zero-Init des frischen Chunks — jetzt explizit, Ergebnis identisch.
+        // Das serialisierte FORMAT (Reihenfolge/Typen/Gates) ist unveraendert: kein Schema-Bump.
+        // (Gilt fuer V445.7 — der Laengen-Praefix unten ist ein eigener Schema-Bump 12 -> 13, V448.0.)
+        Initialisation();
 
         reader.Read(out uint uint1);
         if (uint1 == uint.MaxValue)
@@ -303,6 +296,20 @@ public struct CustomTrafficLights : IComponentData, IQueryTypeParameter, ISerial
         else
         {
             m_SchemaVersion = 1;
+        }
+        // V448.0: Schema 13+ traegt direkt hinter der Version einen Laengen-Praefix (ushort). Unbekanntes kuenftiges
+        // Schema: Payload byte-genau drainen und die Kreuzung auf Initialisation()-Defaults (Vanilla) lassen — der Load
+        // gelingt, statt mit ComponentSerializerException zu scheitern (V447.0 O-K16, Downgrade-Fall). Schema <= 12
+        // hat KEINEN Praefix und laeuft unveraendert durch die gated Reads (Bestands-Saves bit-identisch gelesen).
+        if (m_SchemaVersion >= 13)
+        {
+            reader.Read(out ushort payloadLength);
+            if (m_SchemaVersion != 13)
+            {
+                for (int i = 0; i < payloadLength; i++) reader.Read(out byte _);
+                ResetRuntimeStateAfterLoad();
+                return;
+            }
         }
         if (m_SchemaVersion == 1)
         {
@@ -321,7 +328,13 @@ public struct CustomTrafficLights : IComponentData, IQueryTypeParameter, ISerial
         {
             reader.Read(out float pedestrianPhaseDurationMultiplier);
             reader.Read(out int pedestrianPhaseGroupMask);
-            m_PedestrianPhaseDurationMultiplier = pedestrianPhaseDurationMultiplier;
+            // V445.6 (Opus N-7): NaN/Inf/negativ aus korrupten oder fremden (TLE-Fork-)Saves heilen — im
+            // Vanilla-Pfad (PatchedTrafficLightSystem, Ongoing-Zweig) gilt greenDuration *= Multiplier, und
+            // "++m_Timer >= NaN" ist NIE wahr => die Fussgaengerphase endet nie (Dauergruen, Fahrzeuge warten
+            // ewig); +Inf ebenso. Formel-Quelle: SanitizePedestrianPhaseDurationMultiplier (auch Setter und
+            // PTLIS-Self-Healing). Kein Schema-Bump: reine Werte-Normalisierung beim Lesen (Muster
+            // CustomPhaseData V442.80).
+            m_PedestrianPhaseDurationMultiplier = SanitizePedestrianPhaseDurationMultiplier(pedestrianPhaseDurationMultiplier);
             m_PedestrianPhaseGroupMask = pedestrianPhaseGroupMask;
         }
         if (m_SchemaVersion >= 4)
@@ -353,10 +366,8 @@ public struct CustomTrafficLights : IComponentData, IQueryTypeParameter, ISerial
             // V442.48 (SER-1): UTF-8-Truncation-Guard analog zu SyncGroup.Deserialize (V426.108 DZS-1).
             // Ohne dies wirft FixedString64Bytes bei >61 UTF-8-Bytes eine ArgumentException
             // → Entity-Daten gehen beim Laden verloren.
-            string safeGroupName = groupName ?? "";
-            while (safeGroupName.Length > 0 && System.Text.Encoding.UTF8.GetByteCount(safeGroupName) > 61)
-                safeGroupName = Utils.StringUtils.TrimLastCodePoint(safeGroupName); // V443.43: Surrogate-safe
-            m_SyncGroupName = new Unity.Collections.FixedString64Bytes(safeGroupName);
+            // V447.0: Formel-Quelle StringUtils.TruncateToFixedString64 (vorher die V443.43-Schleife inline).
+            m_SyncGroupName = new Unity.Collections.FixedString64Bytes(Utils.StringUtils.TruncateToFixedString64(groupName));
             reader.Read(out ushort baseCycle);
             m_SyncGroupBaseCycle = baseCycle;
             reader.Read(out bool alwaysActive);
@@ -383,6 +394,15 @@ public struct CustomTrafficLights : IComponentData, IQueryTypeParameter, ISerial
         if (m_SchemaVersion >= 10)
         {
             reader.Read(out byte dynamicPhaseMode);
+            // V446.0 (Audit K7): Wertebereich 0..3 (0 = aus, 1-3 = Grob/Standard/Praezise; der UI-Setter
+            // CallSetDynamicPhaseMode klemmt auf 0..3). Ein Byte > 3 kommt nur aus Korruption oder Fremdschreibern
+            // und lief bisher STILL als Standard-Tempo (alle mode-Switches in CustomStateMachine fallen auf die
+            // Standard-Arme 0.45 / 3 Zyklen / 2 Kalibrierrunden), waehrend das Panel den unbekannten Wert zeigte.
+            // Normalisierung auf 2 (Standard) = verhaltensidentisch zum bisherigen Laufzeitpfad, nur ehrlich
+            // angezeigt. NICHT auf 0: das liesse die neutralisierten Phasen (8/90/1.0 + Snapshot-Bit) ohne
+            // Restore zurueck (m_DynPhaseNeedsReset ist nach Load false). Kein Schema-Bump (reine Werte-
+            // Normalisierung beim Lesen, Muster V445.6 Ped-Multiplier).
+            if (dynamicPhaseMode > 3) dynamicPhaseMode = 2;
             m_DynamicPhaseMode = dynamicPhaseMode;
         }
         // V442.77: learned-state round counter (schema 11) — keeps the calibration state
@@ -407,21 +427,23 @@ public struct CustomTrafficLights : IComponentData, IQueryTypeParameter, ISerial
         if (m_SchemaVersion <= 8 && m_UseSequentialPhases && m_SyncGroupId == 0 && m_SyncGroupName.Length > 0)
         {
             m_UseSequentialPhases = false;
-            // Embedded Group-Daten ebenfalls clearen (waren auch stale)
-            m_SyncGroupName = default;
-            m_SyncGroupBaseCycle = 60;
-            m_SyncGroupAlwaysActive = true;
-            m_SyncGroupTW1Start = 255;
-            m_SyncGroupTW1End = 255;
-            m_SyncGroupTW2Start = 255;
-            m_SyncGroupTW2End = 255;
-            m_SyncGroupTW3Start = 255;
-            m_SyncGroupTW3End = 255;
+            // Embedded Group-Daten ebenfalls clearen (waren auch stale) — V445.7: Formel-Quelle ClearSyncGroupDefinition
+            ClearSyncGroupDefinition();
         }
         if (GetPatternOnly() == Patterns.SplitPhasingAdvancedObsolete)
         {
             SetPatternOnly(Patterns.SplitPhasing);
         }
+        ResetRuntimeStateAfterLoad();
+    }
+
+    /// <summary>
+    /// V448.0: Post-Load-Schluss von Deserialize (vorher inline am Methodenende) — Laufzeitfelder nullen, DynPhase-
+    /// Fenster dirty markieren, Schema normalisieren. Eigene Methode, damit der Praefix-Drain-Pfad (unbekanntes
+    /// kuenftiges Schema) denselben Endzustand erreicht wie der Normalpfad ("Mechanismus schlaegt Warnung").
+    /// </summary>
+    private void ResetRuntimeStateAfterLoad()
+    {
         m_ManualSignalGroup = 0;
         // V442.85: Runtime window state — not serialized; mark the window dirty so the
         // first CalculateDynamicPhaseDurations tick after load zeroes the accumulators
@@ -431,24 +453,61 @@ public struct CustomTrafficLights : IComponentData, IQueryTypeParameter, ISerial
         m_DynPhaseTicksSinceCalc = 0; // V442.76: window counter restarts with the accumulators
         m_DynPhaseChipLog = default;  // V443.1 [2]: chip history is runtime-only — empty after load
 
-        m_SchemaVersion = 12; // V442.96: Konsistent mit Serialize
+        m_SchemaVersion = 13; // V448.0: Konsistent mit Serialize
     }
 
-    public CustomTrafficLights()
+    /// <summary>
+    /// V445.7: EINZIGE Default-Quelle fuer ALLE Felder — gerufen von beiden Konstruktoren und von Deserialize (dort
+    /// ueberschreiben die gated Reads anschliessend ihre Felder). Muster CustomPhaseData.Initialisation /
+    /// ExtraLaneSignal.Initialisation; vorher standen dieselben Defaults in drei handgepflegten Kopien. Explizite
+    /// Zuweisungen statt "this = default", damit der Code bit-identisch zum bisherigen Konstruktor bleibt — der
+    /// parameterlose Ctor laeuft in den Burst-Jobs von PatchedTrafficLightSystem (new CustomTrafficLights()) und
+    /// PatchedTrafficLightInitializationSystem (new CustomTrafficLights(ModDefault)). Neue Felder: HIER eintragen.
+    /// </summary>
+    private void Initialisation()
     {
-        m_SchemaVersion = 12; // V442.96: Schema-Bump — learned-state fingerprint persisted
+        m_SchemaVersion = 13; // V448.0: Schema-Bump — Laengen-Praefix (12 = V442.96 learned-state fingerprint)
         m_Pattern = Patterns.Vanilla;
         m_PedestrianPhaseDurationMultiplier = 1;
         m_PedestrianPhaseGroupMask = 0;
         m_Timer = 0;
         m_ManualSignalGroup = 0;
+        m_AvoidSignalGroup = 0; // runtime-only (nicht serialisiert)
         // Schema 5 defaults
         m_SyncGroupId = 0;
         m_UseSyncedCycle = false;
         m_CycleOffsetSeconds = 0;
         // Schema 6 defaults
         m_SyncPhaseIndex = 0;
-        // Schema 7 defaults
+        // Schema 7 defaults (Formel-Quelle ClearSyncGroupDefinition)
+        ClearSyncGroupDefinition();
+        // Schema 8 defaults
+        m_UseSequentialPhases = false;
+        // Schema 10 defaults — V442.69
+        m_DynamicPhaseMode = 0;
+        m_DynPhaseWindowChanges = 0; // V442.85
+        m_DynPhaseWindowDirty = false;
+        m_DynPhaseAllClamped = false; // V442.89, runtime-only
+        m_DynPhaseTicksSinceCalc = 0; // V442.76
+        // Schema 11 defaults — V442.77
+        m_DynPhaseRound = 0;
+        // Schema 12 defaults — V442.96
+        m_DynPhaseLearnedPhaseCount = 0;
+        m_DynPhaseChipLog = default; // V443.1 [2], runtime-only
+        m_DynPhaseNeedsReset = false; // V442.74, runtime-only
+    }
+
+    /// <summary>
+    /// V445.7: Formel-Quelle fuer die eingebetteten Gruppen-Defaults (Schema 7: Name leer, BaseCycle 60, AlwaysActive,
+    /// Zeitfenster 255 = aus). Konsumenten: Initialisation, die V422.11-Stale-Migration in Deserialize und
+    /// ClearSyncMembership (V449.0 — darueber SyncGroupSystem RemoveIntersectionFromGroup / ClearIntersectionReferencesToGroup
+    /// und der Load-Heal) sowie seit V451.1 der Austritts-Zweig von UISystem.UIBindings.CallUpdateSyncSettings
+    /// (dort stand bis dahin ein vierter Inline-Spiegel) — vorher vier Kopien derselben
+    /// neun Zuweisungen. Ein leerer Name per default ist semantisch identisch zu SetSyncGroupName("") (Laenge 0;
+    /// Serialize schreibt ToString() = "", Equals vergleicht nur bis zur Laenge).
+    /// </summary>
+    public void ClearSyncGroupDefinition()
+    {
         m_SyncGroupName = default;
         m_SyncGroupBaseCycle = 60;
         m_SyncGroupAlwaysActive = true;
@@ -458,54 +517,17 @@ public struct CustomTrafficLights : IComponentData, IQueryTypeParameter, ISerial
         m_SyncGroupTW2End = 255;
         m_SyncGroupTW3Start = 255;
         m_SyncGroupTW3End = 255;
-        // Schema 8 defaults
-        m_UseSequentialPhases = false;
-        // Schema 10 defaults — V442.69
-        m_DynamicPhaseMode = 0;
-        m_DynPhaseWindowChanges = 0; // V442.85
-        m_DynPhaseWindowDirty = false;
-        m_DynPhaseTicksSinceCalc = 0; // V442.76
-        // Schema 11 defaults — V442.77
-        m_DynPhaseRound = 0;
-        // Schema 12 defaults — V442.96
-        m_DynPhaseLearnedPhaseCount = 0;
+    }
+
+    public CustomTrafficLights()
+    {
+        Initialisation(); // V445.7: eine Default-Quelle
     }
 
     public CustomTrafficLights(Patterns pattern)
     {
-        m_SchemaVersion = 12; // V442.96: Schema-Bump — learned-state fingerprint persisted
+        Initialisation(); // V445.7: eine Default-Quelle
         m_Pattern = pattern;
-        m_PedestrianPhaseDurationMultiplier = 1;
-        m_PedestrianPhaseGroupMask = 0;
-        m_Timer = 0;
-        m_ManualSignalGroup = 0;
-        // Schema 5 defaults
-        m_SyncGroupId = 0;
-        m_UseSyncedCycle = false;
-        m_CycleOffsetSeconds = 0;
-        // Schema 6 defaults
-        m_SyncPhaseIndex = 0;
-        // Schema 7 defaults
-        m_SyncGroupName = default;
-        m_SyncGroupBaseCycle = 60;
-        m_SyncGroupAlwaysActive = true;
-        m_SyncGroupTW1Start = 255;
-        m_SyncGroupTW1End = 255;
-        m_SyncGroupTW2Start = 255;
-        m_SyncGroupTW2End = 255;
-        m_SyncGroupTW3Start = 255;
-        m_SyncGroupTW3End = 255;
-        // Schema 8 defaults
-        m_UseSequentialPhases = false;
-        // Schema 10 defaults — V442.69
-        m_DynamicPhaseMode = 0;
-        m_DynPhaseWindowChanges = 0; // V442.85
-        m_DynPhaseWindowDirty = false;
-        m_DynPhaseTicksSinceCalc = 0; // V442.76
-        // Schema 11 defaults — V442.77
-        m_DynPhaseRound = 0;
-        // Schema 12 defaults — V442.96
-        m_DynPhaseLearnedPhaseCount = 0;
     }
 
     public Patterns GetPattern()
@@ -533,9 +555,31 @@ public struct CustomTrafficLights : IComponentData, IQueryTypeParameter, ISerial
         m_Pattern = (Patterns)(((uint)m_Pattern & 0xFFFF0000) | ((uint)pattern & 0xFFFF));
     }
 
+    /// <summary>
+    /// V445.6 (Opus N-7): FORMEL-QUELLE fuer den Wertebereich des Ped-Multipliers — gerufen von Deserialize,
+    /// SetPedestrianPhaseDurationMultiplier und PatchedTrafficLightInitializationSystem.HealCustomTrafficLightsAfterLoad.
+    /// NaN / Inf / &lt;= 0 =&gt; 1 (Default). Grund: im Vanilla-Pfad (PatchedTrafficLightSystem, Ongoing) gilt
+    /// greenDuration *= Multiplier, und "++m_Timer &gt;= NaN" bzw. "&gt;= +Inf" ist NIE wahr = die Fussgaengerphase
+    /// endet nie (Dauergruen, Fahrzeuge warten ewig). Sonst Clamp auf [0.1, 10]: Obergrenze = Maximum des
+    /// UI-Sliders (UISystem.UIBindings GetMainPanel: min 0.5 / max 10 / step 0.5, kein Textfeld) — alles
+    /// darueber ist Korruption oder Fremdschreiber und naehert sich dem Dauergruen; die Untergrenze liegt BEWUSST
+    /// unter dem Slider-Minimum, damit kein je legitim gesetzter Wert veraendert wird (Werte in (0, 0.5) sind
+    /// harmlos: die Phase endet nach 1 Tick). Main-Thread-Aufrufer, aber Burst-vertraeglich (keine managed Refs).
+    /// </summary>
+    public static float SanitizePedestrianPhaseDurationMultiplier(float value)
+    {
+        if (float.IsNaN(value) || float.IsInfinity(value) || value <= 0f)
+        {
+            return 1f;
+        }
+        return math.clamp(value, 0.1f, 10f);
+    }
+
     public void SetPedestrianPhaseDurationMultiplier(float durationMultiplier)
     {
-        m_PedestrianPhaseDurationMultiplier = durationMultiplier;
+        // V445.6 (Opus N-7): Sanitize — der UI-Binding-Setter (CallMainPanelUpdateValue) reichte den
+        // JSON-Wert bisher ungeprueft durch; Formel-Quelle SanitizePedestrianPhaseDurationMultiplier.
+        m_PedestrianPhaseDurationMultiplier = SanitizePedestrianPhaseDurationMultiplier(durationMultiplier);
     }
 
     public void SetPedestrianPhaseGroupMask(int groupMask)
@@ -570,10 +614,8 @@ public struct CustomTrafficLights : IComponentData, IQueryTypeParameter, ISerial
     {
         // V442.48 (SER-1): UTF-8-Truncation-Guard (defensiv — SyncGroup.cs schuetzt schon,
         // aber SetSyncGroupName kann auch von Deserialize/Migration-Pfaden kommen)
-        string safeName = name ?? "";
-        while (safeName.Length > 0 && System.Text.Encoding.UTF8.GetByteCount(safeName) > 61)
-            safeName = Utils.StringUtils.TrimLastCodePoint(safeName); // V443.43: Surrogate-safe
-        m_SyncGroupName = new Unity.Collections.FixedString64Bytes(safeName);
+        // V447.0: Formel-Quelle StringUtils.TruncateToFixedString64 (vorher die V443.43-Schleife inline).
+        m_SyncGroupName = new Unity.Collections.FixedString64Bytes(Utils.StringUtils.TruncateToFixedString64(name));
     }
 
     public void SetSyncGroupBaseCycle(ushort baseCycle)
@@ -623,6 +665,55 @@ public struct CustomTrafficLights : IComponentData, IQueryTypeParameter, ISerial
     public void SetUseSequentialPhases(bool useSequential)
     {
         m_UseSequentialPhases = useSequential;
+    }
+
+    /// <summary>
+    /// V446.0 (Audit K1): FORMEL-QUELLE "Kreuzung ist aktives Gruene-Welle-Mitglied" — BEIDE Bedingungen
+    /// (m_UseSyncedCycle UND m_SyncGroupId > 0, V421.01). Vorher stand das Begriffspaar an 13 Stellen
+    /// ausgeschrieben (8x CustomStateMachine, 5x UISystem.UIBindings, teils in vertauschter Reihenfolge);
+    /// V443.51 dokumentiert, wie eine ABWEICHENDE Variante ("avoid > 0 && GW") daneben jahrelang lebte.
+    /// readonly: Burst-vertraeglich, keine Defensiv-Kopie bei "in"-Parametern.
+    /// V447.0 (O-1): die Restspiegel in SyncGroupSystem (BuildGroupMembersIndex, CleanupOrphanedDictionaryEntries,
+    /// ApplySyncToIntersections, PreComputeGroupStates) und FlowRiversSystem.RiverIterator (TryGetSyncGroupThroughChain,
+    /// ProcessNode) sind umgestellt — alle auf lokalen by-value-Kopien aus Lookup/TryGetComponent, bit-identisch
+    /// ("!= 0" == "> 0" fuer uint). BEWUSST NICHT umgestellt, weil ANDERE Bedingungen: SyncGroupSystem
+    /// ApplySyncToIntersections "UseSynced && Id == 0" (Stale-Mitglied ohne Gruppe, Diagnosezaehler) und
+    /// UpdateGroupBaseCycle "Id != groupId || !UseSynced" (Vergleich gegen eine KONKRETE Gruppen-Id; mit dieser
+    /// Methode nur fuer groupId > 0 bit-identisch). Projektweiter Umkehr-Grep auf m_UseSyncedCycle: nur noch
+    /// Setter/Getter-Spiegel (UISystem Fresh-Read, JSON-Felder, IntersectionInfo) und die zwei genannten Stellen.
+    /// </summary>
+    public readonly bool IsGreenWaveMember()
+    {
+        return m_UseSyncedCycle && m_SyncGroupId > 0;
+    }
+
+    /// <summary>
+    /// V449.0: FORMEL-QUELLE "vollstaendiger Austritt aus der Gruene-Welle-Gruppe". Die acht Zuweisungen standen
+    /// vorher zweimal inline in SyncGroupSystem (RemoveIntersectionFromGroup, ClearIntersectionReferencesToGroup);
+    /// der Load-Heal (PatchedTrafficLightInitializationSystem.HealCustomTrafficLightsAfterLoad, Punkt 6) ist der
+    /// dritte Konsument und darf nicht driften (V445.7-Lehre: handgepflegte Kopien laufen auseinander).
+    /// Reihenfolge und Werte bit-identisch zu den beiden alten Inline-Bloecken. Begruendungen der Zuweisungen
+    /// (woertlich von den alten Stellen uebernommen):
+    ///   - V422.01: Vollstaendiger Cleanup — auch Sequential Mode und SyncPhaseIndex zuruecksetzen. Ohne dies
+    ///     bleibt m_UseSequentialPhases=true haengen => Multiplikatoren wirkungslos.
+    ///   - V445.7: Embedded Group-Daten ueber ClearSyncGroupDefinition (verhindert Phantom-Rekonstruktion der
+    ///     Gruppe beim naechsten Game-Load, s. SyncGroupSystem.MergeGroupsFromIntersections).
+    ///   - V426.84 (Audit B-5): avoid/manual an der Quelle mitraeumen. Sonst bleibt m_AvoidSignalGroup nach dem
+    ///     Loeschen der LETZTEN Gruppe permanent stehen, weil ApplySyncToIntersections bei groups.Length==0 vor
+    ///     dem V118-Cleanup returnt => P1 dauerhaft blockiert, Lanes rot bis Save/Load (avoid nicht serialisiert).
+    ///     Gilt genauso fuer eine einzeln entfernte Kreuzung, falls sie das letzte Gruppenmitglied war.
+    /// NICHT angefasst: Pattern, Phasen, Masken, Timer, DynPhase — der Austritt ist eine reine GW-Angelegenheit.
+    /// </summary>
+    public void ClearSyncMembership()
+    {
+        SetSyncGroupId(0);
+        SetUseSyncedCycle(false);
+        SetCycleOffsetSeconds(0);
+        SetSyncPhaseIndex(0);
+        SetUseSequentialPhases(false);
+        ClearSyncGroupDefinition();
+        m_AvoidSignalGroup = 0;
+        SetManualSignalGroup(0);
     }
 
     // V442.74: Dynamic Phase Durations — mode setter with clean transitions.

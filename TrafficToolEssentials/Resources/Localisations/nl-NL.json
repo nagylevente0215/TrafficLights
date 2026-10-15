@@ -120,7 +120,7 @@
     "MaintenanceTimeWindowModeLabel": "Wegonderhoud",
     "MaintenanceTimeWindowModeDesc": "Wanneer onderhoudsvoertuigen ingezet mogen worden. Adaptief vermijdt automatisch spitsuren. Handmatig laat je eigen tijden instellen.",
     "PolicePatrolTimeWindowModeLabel": "Politiepatrouilles",
-    "PolicePatrolTimeWindowModeDesc": "Wanneer patrouillewagens ingezet mogen worden. Adaptief vermijdt automatisch spitsuren. Handmatig laat je eigen tijden instellen. Noodoproepen worden nooit beinvloed.",
+    "PolicePatrolTimeWindowModeDesc": "Wanneer patrouillewagens ingezet mogen worden. Adaptief vermijdt automatisch spitsuren. Handmatig laat je eigen tijden instellen. Noodoproepen worden nooit beïnvloed.",
     "ServiceWindowFromHourLabel": "Toegestaan vanaf (uur)",
     "ServiceWindowToHourLabel": "Toegestaan tot (uur)",
     "ServiceTimeWindowModeOff": "Uit",

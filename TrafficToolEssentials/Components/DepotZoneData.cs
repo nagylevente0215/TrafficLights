@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.Text;
 using Colossal.Serialization.Entities;
 using Unity.Collections;
@@ -30,6 +30,11 @@ public struct DepotZoneData : IComponentData, ISerializable
     public FixedString64Bytes m_ZoneName;
     public byte m_PointCount;
     public bool m_IsActive;
+    /// <summary>
+    /// V448.0: Legacy-Slot — seit Schema 4 NICHT mehr serialisiert und von keinem System mehr geschrieben
+    /// (V447.0 O-DZD: kein Leser im Projekt; die beiden Schreibstellen in DepotZoneSystem sind entfernt).
+    /// Bleibt per Auftrag deklariert; Schema <= 3 liest die 12 Bytes und verwirft sie. Wert ist immer float3.zero.
+    /// </summary>
     public float3 m_Centroid;
 
     // V401.43: Allow unrestricted lines to use depots in this zone
@@ -180,7 +185,7 @@ public struct DepotZoneData : IComponentData, ISerializable
     {
         return new DepotZoneData
         {
-            m_SchemaVersion = 3,  // V401.53: Schema version 3
+            m_SchemaVersion = 4,  // V448.0: Schema version 4 (3 = V401.53 Activity-History)
             m_ZoneId = zoneId,
             m_Color = color == 0 ? PRESET_COLORS[zoneId % PRESET_COLORS.Length] : color,
             m_ZoneName = default,
@@ -200,32 +205,41 @@ public struct DepotZoneData : IComponentData, ISerializable
     }
 
     // Helper Properties
-    public readonly UnityEngine.Color GetFillColor()
+    // V453.0 (E-2): RGB-Extraktion in Helfer gezogen (vorher identisch in GetFillColor/GetOutlineColor)
+    private readonly UnityEngine.Color GetColorWithAlpha(float alpha)
     {
         float r = ((m_Color >> 24) & 0xFF) / 255f;
         float g = ((m_Color >> 16) & 0xFF) / 255f;
         float b = ((m_Color >> 8) & 0xFF) / 255f;
-        return new UnityEngine.Color(r, g, b, 0.15f);
+        return new UnityEngine.Color(r, g, b, alpha);
     }
 
-    public readonly UnityEngine.Color GetOutlineColor()
-    {
-        float r = ((m_Color >> 24) & 0xFF) / 255f;
-        float g = ((m_Color >> 16) & 0xFF) / 255f;
-        float b = ((m_Color >> 8) & 0xFF) / 255f;
-        return new UnityEngine.Color(r, g, b, 1f);
-    }
+    public readonly UnityEngine.Color GetFillColor() => GetColorWithAlpha(0.15f);
+
+    public readonly UnityEngine.Color GetOutlineColor() => GetColorWithAlpha(1f);
+
+    // V448.0: Schema 4 payload (nach dem Laengen-Praefix) = 4 (ZoneId int) + 4 (Color uint) + 1 (PointCount byte)
+    // + 1 (IsActive bool) + 1 (AllowUnrestrictedLines bool) + 48 (12 x Act int) + 1 (ActWriteIndex byte)
+    // + 1 (ActCount byte) + 4 (ActLastNormTime float) + 4 (ActLastDayNum int) = 69 feste Bytes
+    // + ZoneName als string (4 B Laengen-int + Zeichen-Bytes, Formel-Quelle StringUtils.SerializedStringByteLength).
+    // Schema 3 trug zusaetzlich m_Centroid (12 B, float3) zwischen IsActive und AllowUnrestrictedLines.
+    private const ushort SCHEMA4_FIXED_PAYLOAD = 69;
 
     // Serialization — reader.Read(out var) Pattern!
     public void Serialize<TWriter>(TWriter writer) where TWriter : IWriter
     {
-        writer.Write((ushort)3);  // V401.53: Schema version 3
+        m_SchemaVersion = 4; // V448.0: Schema-Bump — Laengen-Praefix + m_Centroid raus (3 = V401.53 Activity-History)
+        writer.Write(m_SchemaVersion);
+        // V448.0: Laengen-Praefix (PTH-V426.110-Muster); der Name ist variabel lang, deshalb dynamisch — der String
+        // wird EINMAL materialisiert und fuer Laenge UND Write benutzt.
+        string zoneName = m_ZoneName.ToString();
+        writer.Write((ushort)(SCHEMA4_FIXED_PAYLOAD + Utils.StringUtils.SerializedStringByteLength(zoneName)));
         writer.Write(m_ZoneId);
         writer.Write(m_Color);
-        writer.Write(m_ZoneName.ToString());
+        writer.Write(zoneName);
         writer.Write(m_PointCount);
         writer.Write(m_IsActive);
-        writer.Write(m_Centroid);
+        // V448.0: m_Centroid wird NICHT mehr geschrieben (V447.0 O-DZD: toter serialisierter Wert, kein Leser).
         writer.Write(m_AllowUnrestrictedLines);  // V401.43: New field
 
         // V401.53: Activity history
@@ -241,17 +255,37 @@ public struct DepotZoneData : IComponentData, ISerializable
     public void Deserialize<TReader>(TReader reader) where TReader : IReader
     {
         reader.Read(out m_SchemaVersion);
+        // V448.0: Schema 4+ traegt einen Laengen-Praefix. Unbekanntes kuenftiges Schema: byte-genau drainen und die
+        // Zone als INAKTIVE Default-Zone (Id 0) zuruecklassen — Tool, Overlay, Dispatch ueberspringen !m_IsActive
+        // (DepotZoneToolSystem:588, DepotZoneSystem:455, DepotZoneOverlaySystem:282, DepotZoneDispatchSystem:2355),
+        // RecoverNextZoneId bildet nur das Maximum. Der Load gelingt; die Zone ist wirkungslos, bis der User sie
+        // loescht (Downgrade-Fall: aelterer Build liest neueren Save). Schema <= 3 hat KEINEN Praefix und liest unten
+        // wie bisher (Bestands-Saves bit-identisch).
+        if (m_SchemaVersion >= 4)
+        {
+            reader.Read(out ushort payloadLength);
+            if (m_SchemaVersion != 4)
+            {
+                for (int i = 0; i < payloadLength; i++) reader.Read(out byte _);
+                this = Create(0);
+                m_IsActive = false;
+                return;
+            }
+        }
         reader.Read(out m_ZoneId);
         reader.Read(out m_Color);
         reader.Read(out string zoneName);
         // V426.108 (DZS-1): Truncate on read to prevent ArgumentException from corrupt/future saves
-        string safeZoneName = zoneName ?? "";
-        while (safeZoneName.Length > 0 && System.Text.Encoding.UTF8.GetByteCount(safeZoneName) > 61)
-            safeZoneName = Utils.StringUtils.TrimLastCodePoint(safeZoneName); // V443.43: Surrogate-safe
-        m_ZoneName = new FixedString64Bytes(safeZoneName);
+        // V447.0: Formel-Quelle StringUtils.TruncateToFixedString64 (vorher die V443.43-Schleife inline)
+        m_ZoneName = new FixedString64Bytes(Utils.StringUtils.TruncateToFixedString64(zoneName));
         reader.Read(out m_PointCount);
         reader.Read(out m_IsActive);
-        reader.Read(out m_Centroid);
+        // V448.0: m_Centroid liegt nur in Schema <= 3 im Save (12 B, float3) — lesen und verwerfen; ab Schema 4 nicht
+        // mehr geschrieben. Das Feld bleibt float3.zero (kein Leser, s. Feld-Kommentar).
+        if (m_SchemaVersion <= 3)
+        {
+            reader.Read(out float3 _);
+        }
 
         // V401.43: Read new field if schema version >= 2
         if (m_SchemaVersion >= 2)

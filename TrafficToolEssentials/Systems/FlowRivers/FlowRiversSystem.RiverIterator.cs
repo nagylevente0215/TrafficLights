@@ -1154,7 +1154,12 @@ public partial class FlowRiversSystem
                     else
                     {
                         warpAb = (startSumBwd / nStartBwd + pAb) * 0.5f - strand.a; // V429.0 Warp; bwd .a am endNode
-                        seamBasisAb = (nStartBwd + nPAb) * 0.5f * LANE_NOMINAL_WIDTH;
+                        // V451.0 (Polish B-2): wie der Fwd-Zweig seit V441.36 — eigene Seite mit ECHTEN Breiten
+                        // (wStartBwd, gesammelt wie wStartFwd), Partner ueber seine Lane-Zahl. Der Bwd-Zweig war bei
+                        // V441.36 nicht nachgezogen und rechnete beide Haelften mit der Nominalbreite; die Weld-Basis
+                        // (RegisterWeld/TryGetWeld mittelt beide Partner) wich damit an jeder 2-Arm-Naht mit
+                        // Bwd-Spuren != 4 m von der Fwd-Seite ab. Marker-Charakter (> 0.5f bei nStartBwd > 0) bleibt.
+                        seamBasisAb = (wStartBwd + nPAb * LANE_NOMINAL_WIDTH) * 0.5f;
                     }
                 }
                 else
@@ -1176,7 +1181,7 @@ public partial class FlowRiversSystem
                     else
                     {
                         warpDb = (endSumBwd / nEndBwd + pDb) * 0.5f - strand.d; // V429.0 Warp; bwd .d am startNode
-                        seamBasisDb = (nEndBwd + nPDb) * 0.5f * LANE_NOMINAL_WIDTH;
+                        seamBasisDb = (wEndBwd + nPDb * LANE_NOMINAL_WIDTH) * 0.5f; // V451.0 (B-2), s. Start-Zweig
                     }
                 }
                 else
@@ -1831,7 +1836,7 @@ public partial class FlowRiversSystem
                     return false;
                 if (m_CustomTrafficLightsLookup.TryGetComponent(node, out var chainCtl))
                 {
-                    if (chainCtl.m_UseSyncedCycle && chainCtl.m_SyncGroupId != 0)
+                    if (chainCtl.IsGreenWaveMember()) // V447.0 (O-1): Formel-Quelle CustomTrafficLights, bit-identisch
                     {
                         group = chainCtl.m_SyncGroupId;
                         offset = chainCtl.m_CycleOffsetSeconds; // V443.38
@@ -2262,7 +2267,7 @@ public partial class FlowRiversSystem
             {
                 if (m_CustomTrafficLightsLookup.TryGetComponent(node, out var ctl))
                 {
-                    greenWave = ctl.m_UseSyncedCycle && ctl.m_SyncGroupId != 0;
+                    greenWave = ctl.IsGreenWaveMember(); // V447.0 (O-1): Formel-Quelle CustomTrafficLights, bit-identisch
                 }
                 else if (armCount == 2 && m_ConnectedEdgeLookup.TryGetBuffer(node, out DynamicBuffer<Game.Net.ConnectedEdge> gwCe))
                 {

@@ -173,6 +173,44 @@ namespace C2VM.TrafficToolEssentials.Systems.Transit
     }
 
     /// <summary>
+    /// V446.0 (Audit K4/K15): Burst-Chunk-Job fuer den Strassenzustand — ersetzt das V418.49-Round-Robin
+    /// (ToEntityArray(Persistent) ueber alle Roads je Runde, sechs Batches a 2000 Entities mit ComponentLookup je
+    /// Entity ueber 12 s, ~130 Zeilen Batch-/Timer-/Dispose-Zustand). Muster TrafficFlowSumJob (V443.39 B-3):
+    /// linearer Chunk-Scan ueber NetCondition, synchron im 10-s-Pfad (Schedule(base.Dependency).Complete()).
+    /// base.Dependency enthaelt den Writer (NetDeteriorationSystem.UpdateNetConditionJob, ScheduleParallel auf
+    /// base.Dependency, Decomp NetDeteriorationSystem.cs:312-330) — dieses System ist ueber m_RoadConditionQuery und
+    /// m_NetConditionTypeHandle als NetCondition-Reader registriert. Formel unveraendert zur Round-Robin-Schleife:
+    /// avgWear = (wear.x + wear.y) / 2 je Road, Mittel ueber alle Roads; NaN/Inf-Roads werden wie bisher
+    /// uebersprungen. Ergebnis in EINEM Lauf statt nach 12 s. Bewusst single-threaded (zwei Akkumulatoren in einem
+    /// NativeArray, kein Merge, keine Atomics).
+    /// </summary>
+    [BurstCompile]
+    public struct RoadConditionSumJob : IJobChunk
+    {
+        [ReadOnly] public ComponentTypeHandle<NetCondition> m_NetConditionType;
+
+        /// <summary>[0] = Sigma(avgWear), [1] = Anzahl gezaehlter Roads; vom Aufrufer genullt, Laenge 2.</summary>
+        public NativeArray<double> m_Sums;
+
+        public void Execute(in ArchetypeChunk chunk, int unfilteredChunkIndex, bool useEnabledMask, in v128 chunkEnabledMask)
+        {
+            NativeArray<NetCondition> conditions = chunk.GetNativeArray(ref m_NetConditionType);
+            double sumWear = m_Sums[0];
+            double count = m_Sums[1];
+            for (int i = 0; i < conditions.Length; i++)
+            {
+                float2 wear = conditions[i].m_Wear;
+                float avgWear = (wear.x + wear.y) / 2f;
+                if (!math.isfinite(avgWear)) continue; // NaN/Inf (defensiv, wie V418.49)
+                sumWear += avgWear;
+                count += 1.0;
+            }
+            m_Sums[0] = sumWear;
+            m_Sums[1] = count;
+        }
+    }
+
+    /// <summary>
     /// V418.34: Burst-compiled aggregation job.
     /// Runs synchronously via .Run() but with Burst optimization (~10x faster).
     /// CompileSynchronously ensures Burst compilation before first use (no managed fallback).
@@ -303,24 +341,22 @@ namespace C2VM.TrafficToolEssentials.Systems.Transit
         // V418.32: Combined query for all active vehicles (PKW + LKW + Taxi)
         private EntityQuery m_AllActiveVehiclesQuery;
 
-        // V418.48/49: Road Condition (Round Robin)
+        // V418.48: Road Condition (0-100 %). V446.0: Burst-Chunk-Job (RoadConditionSumJob) statt V418.49-Round-Robin —
+        // Chunk-TypeHandle + persistente Akkumulatoren (Laenge 2, Allokation in OnCreate, Dispose in OnDestroy),
+        // Muster TrafficFlowSumJob. Das Persistent-Entity-Array und der Batch-/Partial-/InProgress-Zustand sind weg.
         private EntityQuery m_RoadConditionQuery;
         private float m_LastRoadConditionTime = 0f;
         private int m_CachedRoadCondition = 100;
-        private ComponentLookup<NetCondition> m_NetConditionLookup;
-        // V418.49: Round Robin state
-        private NativeArray<Entity> m_RoadConditionEntities;
-        private int m_RoadConditionBatchIndex = 0;
-        private double m_RoadConditionPartialWear = 0;
-        private int m_RoadConditionPartialCount = 0;
-        private bool m_RoadConditionInProgress = false;
+        private ComponentTypeHandle<NetCondition> m_NetConditionTypeHandle;
+        private NativeArray<double> m_RoadConditionSums;
 
         // V443.18: Traffic Flow (gewichtetes Tagesmittel ueber alle Roads)
         private EntityQuery m_TrafficFlowQuery;
         private float m_LastTrafficFlowTime = 0f;
         private int m_CachedTrafficFlow = -1; // -1 = keine Daten (ehrlicher No-Data-Zustand)
         // V443.39 (B-3): Chunk-TypeHandle + persistente Akkumulatoren (Laenge 2) fuer TrafficFlowSumJob —
-        // ersetzt m_RoadLookup + ToEntityArray der managed Schleife. Dispose in OnDestroy.
+        // ersetzt m_RoadLookup + ToEntityArray der managed Schleife. V446.0: Allokation in OnCreate (vorher lazy
+        // im 10-s-Pfad von UpdateTrafficFlow), Dispose in OnDestroy.
         private ComponentTypeHandle<Road> m_RoadTypeHandle;
         private NativeArray<double> m_TrafficFlowSums;
         // V443.18: Prefab-basierte Schwellen (aus InfoviewNetStatusData, wie FlowRiversSystem)
@@ -342,9 +378,6 @@ namespace C2VM.TrafficToolEssentials.Systems.Transit
         private float m_LastUpdateTime = 0f;
         private const float UPDATE_INTERVAL = 2.0f; // Update every 2 seconds
         private float m_LastFleetUpdateTime = 0f; // V443.22: Fleet-Drossel (Gebaeude-Queries alle ~10s statt 2s)
-
-        // V418.49: Road Condition Round Robin
-        private const int ROAD_CONDITION_BATCH_SIZE = 2000;
 
         // V399.18: Only update when UI is visible
         private bool m_PanelVisible = false;
@@ -657,8 +690,9 @@ namespace C2VM.TrafficToolEssentials.Systems.Transit
                 }
             });
 
-            // V418.48: Initialize lookup
-            m_NetConditionLookup = GetComponentLookup<NetCondition>(true);
+            // V446.0: Chunk-TypeHandle + Akkumulatoren fuer RoadConditionSumJob (ersetzt den V418.48-ComponentLookup)
+            m_NetConditionTypeHandle = GetComponentTypeHandle<NetCondition>(true);
+            m_RoadConditionSums = new NativeArray<double>(2, Allocator.Persistent);
 
             // V443.18: Traffic Flow Query — Road + Edge + Aggregated, Exclude Native/Deleted/Temp
             // Native-Ausschluss haelt Map-Rand-Autobahnen raus (gleiche Grundgesamtheit wie Vanilla)
@@ -678,6 +712,7 @@ namespace C2VM.TrafficToolEssentials.Systems.Transit
                 }
             });
             m_RoadTypeHandle = GetComponentTypeHandle<Road>(true); // V443.39 (B-3): Chunk-Scan statt Lookup
+            m_TrafficFlowSums = new NativeArray<double>(2, Allocator.Persistent); // V446.0: einmal hier statt lazy im 10-s-Pfad
 
             // V443.18: Prefab-Query fuer Traffic Flow Schwellen (InfoviewNetStatusData)
             m_NetStatusQuery = GetEntityQuery(ComponentType.ReadOnly<Game.Prefabs.InfoviewNetStatusData>());
@@ -714,19 +749,18 @@ namespace C2VM.TrafficToolEssentials.Systems.Transit
         /// </summary>
 
         // V422.15: Entity-Cleanup VOR dem Laden — verhindert ChunkStore-Overflow bei Doppel-Laden
+        // V457.1.2: Entity-Destroy UNBEDINGT bei jedem Purpose (V457.0-Klasse: Cleanup war nicht
+        // behandelt → Zombie bei Load→Menu→Load).
         protected override void OnGamePreload(Purpose purpose, GameMode mode)
         {
             base.OnGamePreload(purpose, mode);
 
-            if (purpose == Purpose.LoadGame || purpose == Purpose.NewGame)
+            if (m_HistoryEntity != Entity.Null && EntityManager.Exists(m_HistoryEntity))
             {
-                if (m_HistoryEntity != Entity.Null && EntityManager.Exists(m_HistoryEntity))
-                {
-                    EntityManager.DestroyEntity(m_HistoryEntity);
-                    Mod.LogDebug("[VehicleStats] V422.15: Destroyed history entity in OnGamePreload");
-                }
-                m_HistoryEntity = Entity.Null;
+                EntityManager.DestroyEntity(m_HistoryEntity);
+                Mod.LogDebug($"[VehicleStats] V457.1.2: Destroyed history entity in OnGamePreload (purpose={purpose})");
             }
+            m_HistoryEntity = Entity.Null;
         }
 
         protected override void OnGameLoadingComplete(Purpose purpose, GameMode mode)
@@ -734,18 +768,9 @@ namespace C2VM.TrafficToolEssentials.Systems.Transit
             base.OnGameLoadingComplete(purpose, mode);
 
             // ═══════════════════════════════════════════════════════════════
-            // CRITICAL: Dispose NativeArrays BEFORE reset to prevent memory leak!
+            // Road Condition — V446.0: kein Round-Robin-Zustand und kein Persistent-Entity-Array mehr (RoadConditionSumJob
+            // laeuft synchron zu Ende, die Akkumulatoren gehoeren OnCreate/OnDestroy); nur Timer + Cache zuruecksetzen.
             // ═══════════════════════════════════════════════════════════════
-            if (m_RoadConditionEntities.IsCreated)
-                m_RoadConditionEntities.Dispose();
-
-            // ═══════════════════════════════════════════════════════════════
-            // Road Condition Round Robin State — MUST reset to prevent stale entity access
-            // ═══════════════════════════════════════════════════════════════
-            m_RoadConditionInProgress = false;
-            m_RoadConditionBatchIndex = 0;
-            m_RoadConditionPartialWear = 0;
-            m_RoadConditionPartialCount = 0;
             m_LastRoadConditionTime = 0f;  // Allow immediate recalc
             m_CachedRoadCondition = 100;   // Safe default
 
@@ -808,7 +833,7 @@ namespace C2VM.TrafficToolEssentials.Systems.Transit
             // General State
             // ═══════════════════════════════════════════════════════════════
             m_Stats = new VehicleStats();
-            m_Stats.RoadCondition = m_CachedRoadCondition; // V443.22: Cached Default (100) sofort uebernehmen — sonst zeigt Frontend 0% rot bis zur ersten FinalizeRoadCondition
+            m_Stats.RoadCondition = m_CachedRoadCondition; // V443.22: Cached Default (100) sofort uebernehmen — sonst zeigt Frontend 0% rot bis zum ersten UpdateRoadCondition (V446.0: Name nachgezogen)
             m_Stats.TrafficFlow = -1; // V443.18: -1 = "keine Daten" (sonst zeigt Frontend 0% statt --)
             m_LastUpdateTime = 0f;
 
@@ -825,10 +850,8 @@ namespace C2VM.TrafficToolEssentials.Systems.Transit
             // V443.39 (B-3): Akkumulatoren des TrafficFlowSumJob (der Job laeuft immer synchron zu Ende —
             // kein Complete-vor-Dispose noetig, der Handle ist nach UpdateTrafficFlow stets complete).
             if (m_TrafficFlowSums.IsCreated) m_TrafficFlowSums.Dispose();
-
-            // V418.49: Dispose Road Condition entities if still allocated
-            if (m_RoadConditionEntities.IsCreated)
-                m_RoadConditionEntities.Dispose();
+            // V446.0: dito fuer RoadConditionSumJob (synchron, Handle nach UpdateRoadCondition stets complete).
+            if (m_RoadConditionSums.IsCreated) m_RoadConditionSums.Dispose();
 
             base.OnDestroy();
         }
@@ -879,38 +902,42 @@ namespace C2VM.TrafficToolEssentials.Systems.Transit
                 if (entities.Length == 0)
                 {
                     UpdateServiceVehiclesAndHistory(0, 0, 0, 0, 0, 0, 0, 0);
-                    return;
+                }
+                else
+                {
+                    results = new NativeArray<VehicleStatsRawData>(entities.Length, Allocator.TempJob);
+
+                    var job = new CollectVehicleStatsJob
+                    {
+                        VehicleEntities = entities,
+                        PersonalCarLookup = m_PersonalCarLookup,
+                        TaxiLookup = m_TaxiLookup,
+                        DeliveryTruckLookup = m_DeliveryTruckLookup,
+                        CarTrailerLookup = m_CarTrailerLookup,
+                        TargetLookup = m_TargetLookup,
+                        OwnerLookup = m_OwnerLookup,  // V418.43
+                        OutsideConnectionLookup = m_OutsideConnectionLookup,
+                        PassengerLookup = m_PassengerLookup,
+                        Results = results
+                    };
+
+                    // V418.35: Schedule AND Complete in same frame - no memory leak possible!
+                    // V443.56 (R1): base.Dependency sichert gegen parallele Vanilla-Writer auf
+                    // BufferLookup<Passenger> (Race-Klasse V443.44).
+                    job.Schedule(entities.Length, 64, base.Dependency).Complete();
+
+                    // V422.20: UpdateFleetSizesRoundRobin entfernt — Fleet-Werte werden jetzt direkt
+                    // per CalculateEntityCount() in AggregateAndUpdateStats berechnet (V422.19)
+
+                    // Aggregate and update
+                    AggregateAndUpdateStats(results);
                 }
 
-                results = new NativeArray<VehicleStatsRawData>(entities.Length, Allocator.TempJob);
-
-                var job = new CollectVehicleStatsJob
-                {
-                    VehicleEntities = entities,
-                    PersonalCarLookup = m_PersonalCarLookup,
-                    TaxiLookup = m_TaxiLookup,
-                    DeliveryTruckLookup = m_DeliveryTruckLookup,
-                    CarTrailerLookup = m_CarTrailerLookup,
-                    TargetLookup = m_TargetLookup,
-                    OwnerLookup = m_OwnerLookup,  // V418.43
-                    OutsideConnectionLookup = m_OutsideConnectionLookup,
-                    PassengerLookup = m_PassengerLookup,
-                    Results = results
-                };
-
-                // V418.35: Schedule AND Complete in same frame - no memory leak possible!
-                // V443.56 (R1): base.Dependency sichert gegen parallele Vanilla-Writer auf
-                // BufferLookup<Passenger> (Race-Klasse V443.44).
-                job.Schedule(entities.Length, 64, base.Dependency).Complete();
-
-                // V422.20: UpdateFleetSizesRoundRobin entfernt — Fleet-Werte werden jetzt direkt
-                // per CalculateEntityCount() in AggregateAndUpdateStats berechnet (V422.19)
-
-                // Aggregate and update
-                AggregateAndUpdateStats(results);
-
-                // V418.49: Update Road Condition (Round Robin)
-                UpdateRoadConditionRoundRobin(currentTime);
+                // V446.0: Strassenzustand + Verkehrsfluss UNABHAENGIG von der Zahl aktiver PKW/LKW/Taxis — vorher standen
+                // beide hinter dem "0 Fahrzeuge"-Return und blieben in einer Stadt ohne Individualverkehr (nur Service-/
+                // OePNV-Fahrzeuge) dauerhaft auf 100 % / "keine Daten", obwohl Roads existieren und abnutzen.
+                // V418.49/V446.0: Road Condition (10-s-Kadenz, Burst-Chunk-Job RoadConditionSumJob statt Round-Robin)
+                UpdateRoadCondition(currentTime);
 
                 // V443.18: Update Traffic Flow (10s-Kadenz; V443.39 (B-3): Burst-Chunk-Job statt managed Schleife)
                 UpdateTrafficFlow(currentTime);
@@ -1132,9 +1159,10 @@ namespace C2VM.TrafficToolEssentials.Systems.Transit
         }
 
         /// <summary>
-        /// <summary>
         /// V419.21: Zählt nur Service-Fahrzeuge die tatsächlich IM EINSATZ sind.
         /// Fahrzeuge im Depot haben kein gültiges Target (m_Target == Entity.Null).
+        /// (V446.0: doppeltes &lt;summary&gt;-Tag entfernt — der XML-Doc-Block dieser Methode und der von
+        /// UpdateServiceVehiclesAndHistory waren ineinander verschachtelt.)
         /// </summary>
         private int CountActiveServiceVehicles(EntityQuery query)
         {
@@ -1159,6 +1187,7 @@ namespace C2VM.TrafficToolEssentials.Systems.Transit
             return count;
         }
 
+        /// <summary>
         /// V418.32: Update service vehicles and history (runs after job aggregation)
         /// </summary>
         private void UpdateServiceVehiclesAndHistory(int personalCars, int taxis, int trucks, int trucksImport, int trucksExport, int trucksIntern, int passengersEnRoute, int cargoLoad)
@@ -1427,137 +1456,52 @@ namespace C2VM.TrafficToolEssentials.Systems.Transit
             }
         }
 
-        // V418.49: Road Condition mit Round Robin
-        // Verarbeitet ~12.000 Entities in Batches a 2000, ein Batch pro 2s-Aggregationszyklus
-        private void UpdateRoadConditionRoundRobin(float currentTime)
-        {
-            // === Phase 1: Keine Berechnung läuft — prüfe ob Zeit für neue Runde ===
-            if (!m_RoadConditionInProgress)
-            {
-                if (currentTime - m_LastRoadConditionTime < 10f) return;
-
-                // V418.77: Timer-Reset erfolgt jetzt in FinalizeRoadCondition()
-                // Starte neue Runde
-
-                try
-                {
-                    m_RoadConditionEntities = m_RoadConditionQuery.ToEntityArray(Allocator.Persistent);
-
-                    if (m_RoadConditionEntities.Length == 0)
-                    {
-                        m_CachedRoadCondition = 100;
-                        m_Stats.RoadCondition = m_CachedRoadCondition;
-                        m_RoadConditionEntities.Dispose();
-                        m_LastRoadConditionTime = currentTime;  // V418.77b: Timer auch bei leerem Query
-                        return;
-                    }
-
-                    // Reset Round Robin state
-                    m_RoadConditionBatchIndex = 0;
-                    m_RoadConditionPartialWear = 0;
-                    m_RoadConditionPartialCount = 0;
-                    m_RoadConditionInProgress = true;
-                    // Fällt direkt durch zu Phase 2 → erster Batch im selben Frame
-                }
-                catch (Exception ex)
-                {
-                    Mod.LogError($"[RoadCondition] Failed to start round: {ex.Message}");
-                    m_CachedRoadCondition = 100;
-                    m_Stats.RoadCondition = m_CachedRoadCondition;
-                    if (m_RoadConditionEntities.IsCreated)
-                        m_RoadConditionEntities.Dispose();
-                    m_LastRoadConditionTime = currentTime;  // V418.77b: Timer auch bei Exception
-                    return;
-                }
-            }
-
-            // === Phase 2: Berechnung läuft — verarbeite nächsten Batch ===
-            if (m_RoadConditionInProgress)
-            {
-                // Safety check: Array muss noch valid sein
-                if (!m_RoadConditionEntities.IsCreated)
-                {
-                    Mod.LogError("[RoadCondition] Entity array was disposed unexpectedly");
-                    m_RoadConditionInProgress = false;
-                    m_LastRoadConditionTime = currentTime;  // V418.77b: Timer auch bei unerwartetem Dispose
-                    return;
-                }
-
-                try
-                {
-                    // KRITISCH: Lookup JEDES Frame aktualisieren!
-                    // ECS kann Chunks zwischen Frames verschieben
-                    m_NetConditionLookup.Update(this);
-
-                    int totalCount = m_RoadConditionEntities.Length;
-                    int endIndex = math.min(m_RoadConditionBatchIndex + ROAD_CONDITION_BATCH_SIZE, totalCount);
-
-                    // Verarbeite Batch
-                    for (int i = m_RoadConditionBatchIndex; i < endIndex; i++)
-                    {
-                        var entity = m_RoadConditionEntities[i];
-
-                        // Entity könnte zwischen Frames gelöscht worden sein
-                        if (m_NetConditionLookup.TryGetComponent(entity, out var condition))
-                        {
-                            float avgWear = (condition.m_Wear.x + condition.m_Wear.y) / 2f;
-
-                            // Skip NaN/Infinity (defensive)
-                            if (float.IsNaN(avgWear) || float.IsInfinity(avgWear))
-                                continue;
-
-                            m_RoadConditionPartialWear += avgWear;
-                            m_RoadConditionPartialCount++;
-                        }
-                    }
-
-                    m_RoadConditionBatchIndex = endIndex;
-
-                    // === Phase 3: Alle Batches fertig — Finalisieren ===
-                    if (m_RoadConditionBatchIndex >= totalCount)
-                    {
-                        FinalizeRoadCondition(currentTime);
-                    }
-                }
-                catch (Exception ex)
-                {
-                    Mod.LogError($"[RoadCondition] Batch processing failed: {ex.Message}");
-                    FinalizeRoadCondition(currentTime);  // V418.77: Finalize mit was wir haben
-                }
-            }
-        }
-
         /// <summary>
-        /// V418.49: Finalize Round Robin — berechne Ergebnis und cleanup
-        /// V418.77: Timer am Ende zurücksetzen für Ruhephase zwischen Runden
+        /// V446.0 (Audit K4/K15): Strassenzustand — Mittel des Wear aller Roads, 10-s-Kadenz, Burst-Chunk-Job
+        /// (RoadConditionSumJob, Begruendung an dessen Kopf). Ersetzt UpdateRoadConditionRoundRobin +
+        /// FinalizeRoadCondition (V418.49/V418.77: Persistent-Entity-Array je Runde, 6 Batches a 2000 ueber 12 s,
+        /// dann 10 s Pause => ein Wert je ~22 s; jetzt ein vollstaendiger Wert je 10 s).
+        /// Prozent-Umrechnung (V443.17, Decomp-belegt): NetDeteriorationSystem clampt m_Wear auf [0, 10]
+        /// (math.min(..., 10f), NetDeteriorationSystem.cs:46, Node-Uebertrag :167-171), Vanilla GetMaintenancePriority
+        /// normalisiert via cmax(wear) / 10f * 100f (:335). Die alte Formel (100 - wear*25) skalierte auf [0,4] statt
+        /// [0,10] und clampte alles ab wear>=4 auf 0% — die oberen 60% des Bereichs waren unsichtbar.
+        /// 0 Roads (oder nur NaN-Roads) => 100 %, wie der Leer-Query-Pfad des Round-Robin.
         /// </summary>
-        private void FinalizeRoadCondition(float currentTime)
+        private void UpdateRoadCondition(float currentTime)
         {
-            if (m_RoadConditionPartialCount == 0)
+            if (currentTime - m_LastRoadConditionTime < 10f) return;
+            m_LastRoadConditionTime = currentTime;
+
+            try
             {
-                m_CachedRoadCondition = 100;
+                m_RoadConditionSums[0] = 0.0;
+                m_RoadConditionSums[1] = 0.0;
+                m_NetConditionTypeHandle.Update(this);
+                JobChunkExtensions.Schedule(new RoadConditionSumJob
+                {
+                    m_NetConditionType = m_NetConditionTypeHandle,
+                    m_Sums = m_RoadConditionSums
+                }, m_RoadConditionQuery, base.Dependency).Complete();
+
+                double count = m_RoadConditionSums[1];
+                if (count > 0.5)
+                {
+                    float avgWearTotal = (float)(m_RoadConditionSums[0] / count);
+                    float conditionPercent = 100f * (1f - avgWearTotal / 10f);
+                    m_CachedRoadCondition = (int)math.clamp(conditionPercent, 0f, 100f);
+                }
+                else
+                {
+                    m_CachedRoadCondition = 100;
+                }
             }
-            else
+            catch (Exception ex)
             {
-                // V443.17: Wear in Condition% umrechnen — Decomp-belegt:
-                // NetDeteriorationSystem clampt m_Wear auf [0, 10] (math.min(..., 10f)),
-                // Vanilla GetMaintenancePriority normalisiert via cmax(wear) / 10f * 100f.
-                // Alte Formel (100 - wear*25) skalierte auf [0,4] statt [0,10] und clampte
-                // alles ab wear>=4 auf 0% — die oberen 60% des Bereichs waren unsichtbar.
-                float avgWearTotal = (float)(m_RoadConditionPartialWear / m_RoadConditionPartialCount);
-                float conditionPercent = 100f * (1f - avgWearTotal / 10f);
-                m_CachedRoadCondition = (int)math.clamp(conditionPercent, 0f, 100f);
+                Mod.LogError($"[RoadCondition] Calculation failed: {ex.Message}");
+                m_CachedRoadCondition = 100;
             }
 
             m_Stats.RoadCondition = m_CachedRoadCondition;
-
-            // Cleanup
-            if (m_RoadConditionEntities.IsCreated)
-                m_RoadConditionEntities.Dispose();
-
-            // V418.77: Timer am ENDE zurücksetzen — garantiert 10s Pause nach jeder Runde
-            m_LastRoadConditionTime = currentTime;
-            m_RoadConditionInProgress = false;
         }
 
         /// <summary>
@@ -1617,9 +1561,7 @@ namespace C2VM.TrafficToolEssentials.Systems.Transit
                 // base.Dependency (enthaelt die Road-Writer-Jobs — dieses System ist ueber m_TrafficFlowQuery
                 // und m_RoadTypeHandle als Road-Reader registriert) + Complete() im selben Frame.
                 // 0 Roads => sumWeight bleibt 0 => -1 (identisch zum frueheren Early-Return).
-                if (!m_TrafficFlowSums.IsCreated)
-                    m_TrafficFlowSums = new NativeArray<double>(2, Allocator.Persistent);
-                m_TrafficFlowSums[0] = 0.0;
+                m_TrafficFlowSums[0] = 0.0; // V446.0: Allokation in OnCreate (kein Lazy-Check je 10 s mehr)
                 m_TrafficFlowSums[1] = 0.0;
                 m_RoadTypeHandle.Update(this);
                 JobChunkExtensions.Schedule(new TrafficFlowSumJob

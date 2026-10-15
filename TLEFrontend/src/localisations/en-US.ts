@@ -956,6 +956,11 @@
   DEPOT_ZONES_Max: "Max",
   DEPOT_ZONES_MaxShort: "Max",  // For subtitle
   DEPOT_ZONES_ChartNow: "now",  // V401.57: Live bar label
+  // V459.1.4 (DZA-4): Zonen-Karte - Depot-Sicht heisst jetzt 'Unterwegs' + Aufschluesselung (auf Zonen-Linien / Rueckkehr / andere)
+  DEPOT_ZONES_VehiclesOut: "En route",
+  DEPOT_ZONES_OnZoneLines: "on zone lines",
+  DEPOT_ZONES_ReturningVehicles: "returning/maintenance",
+  DEPOT_ZONES_OtherVehicles: "other",
 
   // V401.72: Dashboard Redesign
   DEPOT_ZONES_SystemStatus: "System Status",
@@ -1087,7 +1092,7 @@
   FR_GreenWaveNoneHint: "There are no green-wave corridors in the current view. They appear once traffic lights are linked into a sync group in TTE.", // V442.34: Erklaerzeile unter der GW-Kachel, wenn im Ausschnitt keine Korridore liegen
   // V442.31: Slider "Anzahl Gebiete" unter der Hotspot-Kachel (Label + Info-Banner-Text)
   FR_HotspotLimit: "Number of areas",
-  FR_TT_HotspotLimit: "Sets how many of the most sought-after destination areas are shown. A "+" on the counter means: there are more.",
+  FR_TT_HotspotLimit: "Sets how many of the most sought-after destination areas are shown. A \"+\" on the counter means: there are more.", // Loca-Audit 2026-10-13: inner quotes escaped (was string concatenation, the plus sign was missing in the UI)
 
   // V442.55: Simulationseinstellungen Panel
   SIM_MenuButton: "Simulation settings",

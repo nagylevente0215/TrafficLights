@@ -99,6 +99,19 @@ public partial class UISystem : UISystemBase
     // Delayed redraw after paste (500ms)
     private float m_PendingRedrawTime = -1f;
 
+    // V450.1 (F-05-Vorbedingung, Debug-only): Hitch-Messung des Vanilla-Node-Rebuilds nach einem Updated-Edit.
+    // F-05 (TTEReinit statt Updated, workspace/2026-10-12/F05_TTEReinit_Entwurf.md) ist zurueckgestellt, bis der Hitch
+    // beziffert ist — der Entwurf nennt das selbst als Vorbedingung (< ~15 ms = Komfort, darueber Pflicht). Messung:
+    // OnUpdate (UIUpdate, MainLoop) stempelt jeden Frame; UpdateEntity(addUpdated) laeuft in GameManager.UpdateUI NACH
+    // dem OnUpdate desselben Frames N, der Vanilla-Rebuild in den Modification-Phasen des MainLoop von Frame N+1 VOR
+    // dessen OnUpdate => das Delta OnUpdate(N+1) - OnUpdate(N) enthaelt den Rebuild genau einmal (plus Render/Sim des
+    // Frames N wie jedes andere Delta). Baseline = EMA der Deltas ohne Rebuild; "Rebuild-Hitch" = Delta - Baseline.
+    // Zwei Frames werden geloggt (ModificationEnd/Pathfind/Batches koennen in den Folgeframe reichen). Deutbar nur bei
+    // PAUSE und ruhender Kamera (Sim-/Render-Rauschen minimal). Kein Sim-Einfluss, nur bei Debug-Logging aktiv.
+    private long m_HitchFrameStamp;        // Stopwatch-Ticks des letzten OnUpdate (0 = kein Vorframe / Messung aus)
+    private double m_HitchBaselineMs;      // EMA der Frame-Deltas ohne Rebuild (0 = noch keine Baseline)
+    private int m_HitchPendingFrames;      // > 0: die naechsten Deltas sind Rebuild-Frames und werden geloggt
+
     // V443.39 (B-6 perf): Gizmo-Signatur-Gate — SimulationUpdate ruft RedrawGizmo 4x pro 64 Sim-Frames
     // (UpdateFrame-Bucket trifft 4 aufeinanderfolgende Frames). Zwischen den 4 Aufrufen aendert sich
     // NICHTS (gleiche Phase, gleiche Selektion). Signatur-Vergleich spart 3 von 4 Rebuilds.
@@ -266,6 +279,32 @@ public partial class UISystem : UISystemBase
 
     protected override void OnUpdate()
     {
+        // V450.1 (F-05-Vorbedingung): Frame-Delta-Messung — Begruendung an m_HitchFrameStamp.
+        if (Mod.IsDebugLoggingEnabled)
+        {
+            long now = System.Diagnostics.Stopwatch.GetTimestamp();
+            if (m_HitchFrameStamp != 0)
+            {
+                double deltaMs = (now - m_HitchFrameStamp) * 1000.0 / System.Diagnostics.Stopwatch.Frequency;
+                if (m_HitchPendingFrames > 0)
+                {
+                    m_HitchPendingFrames--;
+                    Mod.LogDebug($"[V450.1 F05-DIAG] Frame +{2 - m_HitchPendingFrames} nach Updated-Edit: {deltaMs:F1} ms (Baseline {m_HitchBaselineMs:F1} ms, Rebuild-Hitch ~{deltaMs - m_HitchBaselineMs:F1} ms) — Vanilla-Node-Rebuild der Modification-Phasen; nur bei PAUSE + ruhender Kamera deutbar");
+                }
+                else
+                {
+                    m_HitchBaselineMs = m_HitchBaselineMs <= 0 ? deltaMs : m_HitchBaselineMs * 0.9 + deltaMs * 0.1;
+                }
+            }
+            m_HitchFrameStamp = now;
+        }
+        else if (m_HitchFrameStamp != 0)
+        {
+            m_HitchFrameStamp = 0;
+            m_HitchBaselineMs = 0;
+            m_HitchPendingFrames = 0;
+        }
+
         // V422.26: JEDEN Frame updaten wenn Panels sichtbar sind (nicht nur bei Position-Änderung)
         // Kamera-Rotation ändert m_CameraUpdateSystem.position NICHT (Pivot bleibt gleich),
         // aber WorldToScreenPoint() gibt andere Koordinaten → Panels driften sonst bei Rotation.
@@ -408,6 +447,15 @@ public partial class UISystem : UISystemBase
         TeardownKeyBindings();
 
         ClearEdgeInfo();
+
+        // V449.0 (Audit B-1): base.OnDestroy() fehlte — als EINZIGES TTE-System. UISystemBase.OnDestroy (Decomp
+        // Game.UI/UISystemBase.cs:30-37) entfernt jedes per AddBinding registrierte Binding aus
+        // GameManager.instance.userInterface.bindings und ruft GameSystemBase.OnDestroy (GameSystemBase.cs:46-58:
+        // onWorldReady/onGamePreload/onGameLoadingComplete/LoadGameSystem/focusChanged deregistrieren). Ohne den
+        // Aufruf blieben alle TTE-Bindings und fuenf Event-Handler auf dem zerstoerten System stehen — genau die
+        // Delegate-Leak-Klasse, die V396 H2 oben adressieren wollte. Muster: alle anderen OnDestroy im Projekt
+        // (zuletzt als Eigenes, s. FlowRiversSystem "deregistriert GameManager-Events — nicht weglassen").
+        base.OnDestroy();
     }
 
     private int m_PostLoadRefreshCounter = 0;
@@ -449,7 +497,9 @@ public partial class UISystem : UISystemBase
             // ist das Cross-Save-Szenario in einer Logzeile diagnostizierbar.
             try
             {
-                var dynQuery = GetEntityQuery(ComponentType.ReadOnly<CustomTrafficLights>());
+                // V446.0 (Audit K4): die bereits gecachte CTL-Query (GetOrCreateTrafficLightsQuery, identische Signatur)
+                // statt eines zweiten GetEntityQuery-Aufrufs je Load.
+                var dynQuery = GetOrCreateTrafficLightsQuery();
                 using (var ctlArray = dynQuery.ToComponentDataArray<CustomTrafficLights>(Allocator.Temp))
                 {
                     int dynActive = 0;
@@ -471,6 +521,13 @@ public partial class UISystem : UISystemBase
         m_IsDepotZonesPanelOpen = false;
         m_IsZonesTabActive = false;
         m_ShowNotificationUnsaved = false;
+        // V449.0 (Audit B-2): Depot-Zonen-Aenderungserkennung neu ankern. UpdateDepotZoneBindings refresht die
+        // Zonen-Liste nur, wenn sich Zonen- ODER Depot-Anzahl gegenueber dem letzten Tick aendert — nach einem
+        // Load mit denselben Zahlen (Save-Kopie, zweite Stadt mit gleicher Depot-Zahl) blieb die gepushte Liste
+        // (Entities/Namen des ALTEN Saves) bis zur naechsten Zahl-Aenderung oder bis zum Panel-Open-Throttle
+        // stehen. -1 ist kein gueltiger Count (DOKTRIN F-4) => der naechste Throttle-Tick refresht sicher.
+        m_LastKnownZoneCount = -1;
+        m_LastKnownDepotCount = -1;
         // V441.11: m_IsFlowRiversPanelOpen-Reset entfernt (Feld war toter Code, s. UISystem.FlowRiversBindings.cs-Kopf)
         m_FlowRiversStateBinding?.Update(); // V427.1: Frontend-State nach Load synchronisieren (event-getrieben, N24)
         // V443.38: GW-Dashboard-Overlay-State — das Panel schliesst beim Load (gameLoadedCounter), die
@@ -526,6 +583,7 @@ public partial class UISystem : UISystemBase
 
         // V426.108 (CLIP-1): Clear phase clipboard — entity refs from previous save are stale
         m_PhaseClipboard?.Clear();
+        m_ClipboardCountBinding?.Update(0); // V457.0.1: Badge nach Load zuruecksetzen (Clipboard war leer, UI zeigte alten Stand)
 
         // V401.76: Notify frontend about game load
         // Frontend reagiert auf Counter-Aenderung und schliesst alle Panels
@@ -819,7 +877,10 @@ public partial class UISystem : UISystemBase
                 // statt den (potenziell stale) UI-Cache zurückzuschreiben. Sonst reanimiert ein
                 // Phasen-/Pattern-Edit nach "Aus Gruppe entfernen" die alte SyncGroupId
                 // (Zombie-Membership), die im Savegame persistiert und von
-                // ReconstructGroupsFromIntersections sogar gelöschte Gruppen wiedererweckt. Diese
+                // MergeGroupsFromIntersections (V445.4: Name aktualisiert — die destruktive
+                // ReconstructGroupsFromIntersections ist entfernt; der nicht-destruktive Merge ergaenzt
+                // eine auf Kreuzungen referenzierte, im Buffer fehlende Id genauso) sogar gelöschte
+                // Gruppen wiedererweckt. Diese
                 // Felder setzen ausschließlich die Sync-Bindings (CallUpdateSyncSettings/
                 // CallSetPhaseMode) — die schreiben direkt aufs Entity UND refreshen den Cache,
                 // verlassen sich also NIE auf UpdateEntity. BEWUSST aus dem Cache bleiben:
@@ -842,6 +903,17 @@ public partial class UISystem : UISystemBase
                 // setzt es via Cache + UpdateEntity(addUpdated:false) — fresh-read würde die manuelle
                 // User-Phasenwahl zerstören.
                 m_CustomTrafficLights.m_AvoidSignalGroup = liveCtl.m_AvoidSignalGroup;
+                // V450.0 (Heisenbug-Audit, Stale-Cache-Klasse B1-1): m_PedestrianPhaseGroupMask ist SIM-EIGENTUM —
+                // einzige Schreiber sind der Init-Job (PatchedTrafficLightInitializationSystem.Execute
+                // SetPedestrianPhaseGroupMask(0) + PredefinedPatternsProcessor.AddExclusivePedestrianPhase; Vollgrep
+                // V450.0), nie das Panel. Der Cache traegt den Wert vom Selektionszeitpunkt; nach einem Pattern-Wechsel
+                // (Re-Init rechnet die Maske neu in den Chunk, der Cache bleibt stehen) schrieb jedes
+                // addUpdated:false-UpdateEntity (UpdateManualSignalGroup, Panel schliessen via SaveSelectedEntity/
+                // SetMainPanelState) die ALTE Maske zurueck — ohne Re-Init stand sie bis zum naechsten Strassenbau
+                // oder Load, und der Vanilla-Pfad (PatchedTrafficLightSystem, Ongoing-Zweig) verlor den Fussgaenger-
+                // Multiplikator fuer die Ped-Phase (ExclusivePedestrian). Frisch lesen wie avoid; bit-identisch,
+                // wenn Cache und Chunk uebereinstimmen.
+                m_CustomTrafficLights.SetPedestrianPhaseGroupMask(liveCtl.m_PedestrianPhaseGroupMask);
                 // V442.79: DynPhase-Runtime-Felder IMMER frisch vom Entity (B1-1/B-4-Muster).
                 // Die Simulation besitzt Fensterzaehler/Round (schreibt jeden Tick);
                 // der Setter (CallSetDynamicPhaseMode) schreibt direkt aufs Entity + refresht
@@ -885,6 +957,11 @@ public partial class UISystem : UISystemBase
             if (addUpdated)
             {
                 EntityManager.AddComponentData(m_SelectedEntity, default(Updated));
+                // V450.1 (F-05-Vorbedingung): die naechsten zwei Frame-Deltas als Rebuild-Frames loggen (s. m_HitchFrameStamp).
+                if (Mod.IsDebugLoggingEnabled)
+                {
+                    m_HitchPendingFrames = 2;
+                }
             }
         }
     }

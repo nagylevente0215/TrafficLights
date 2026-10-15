@@ -255,6 +255,8 @@ public class Mod : IMod
         m_World.GetOrCreateSystemManaged<C2VM.TrafficToolEssentials.Systems.DepotZone.DepotZoneSystem>();
         m_World.GetOrCreateSystemManaged<C2VM.TrafficToolEssentials.Systems.DepotZone.DepotZoneToolSystem>();
         m_World.GetOrCreateSystemManaged<C2VM.TrafficToolEssentials.Systems.DepotZone.DepotZoneOverlaySystem>();
+        // V459.4 (DZA-5): Re-Tasking-Guard (laeuft direkt nach TransportVehicleDispatchSystem, Registrierung in SystemSetup)
+        m_World.GetOrCreateSystemManaged<C2VM.TrafficToolEssentials.Systems.DepotZone.DepotZoneRetaskGuardSystem>();
 
         // V427.0: Flow Rivers (TTE 3.1) — Verkehrsfluss-Overlay
         m_World.GetOrCreateSystemManaged<C2VM.TrafficToolEssentials.Systems.FlowRivers.FlowRiversSystem>();
@@ -293,16 +295,18 @@ public class Mod : IMod
         m_Settings?.UnregisterInOptionsUI();
     }
 
-    /// <summary>
-    /// Cleans up legacy files from the old mod name (C2VM.TrafficLightsEnhancement).
-    /// This is now a backup - the static constructor should have already handled migration.
-    /// </summary>
     // V445.2b: Prueft ob ein TLE-Fork geladen ist (Assembly-Name oder Typ-Signatur).
     // TLE und alle Forks teilen den gleichen Code-Ursprung (C2VM.TrafficLightsEnhancement) und
     // kollidieren mit TTE bei System-Ersetzung + Entity-Komponenten. Ergebnis in LegacyForkDetected.
     // V445.2b: Erkennung per Assembly-NAME — gezielt, kein Reflection-Scan (Performance bei grossen
     // Modpacks; kein Risiko fuer False Positives bei Mods die zufaellig aehnliche Typen haben).
-    // Alle bekannten TLE-Forks behalten den "TrafficLightsEnhancement"-Namen im Assembly.
+    // [ANNAHME, V445.4-Kennzeichnung (Audit §2)]: "Alle bekannten TLE-Forks behalten den
+    // 'TrafficLightsEnhancement'-Namen im Assembly" ist nicht belegbar (Fork-Code liegt nicht im Repo) —
+    // ein Fork mit umbenannter Assembly bleibt unerkannt (False Negative), ein Fork mit dem String im
+    // Namen wird erkannt. Eigene Assemblies sind ausgeschlossen (C2VM.TrafficToolEssentials,
+    // C2VM.CommonLibraries.LaneSystem — der Repo-Name TrafficLightsEnhancement ist KEIN Assembly-Name).
+    // Bekannte Luecken (Audit N-12/N-13, nicht in V445.4): asm.Location wird nicht geloggt, IsDynamic nicht
+    // ausgeschlossen, der Lauf ist einmalig in OnLoad (spaeter geladene Mods bleiben unerkannt).
     private static void DetectLegacyForks()
     {
         try
@@ -327,9 +331,13 @@ public class Mod : IMod
         }
     }
 
+    /// <summary>
+    /// Cleans up legacy files from the old mod name (C2VM.TrafficLightsEnhancement).
+    /// This is now a backup - the static constructor should have already handled migration.
+    /// </summary>
+    // V451.0 (Polish B-4): die XML-Summary stand seit V445.2b ueber DetectLegacyForks() — wieder an ihrer Methode.
     private void CleanupLegacyFiles()
     {
-        
         try
         {
             string localLowPath = System.Environment.GetFolderPath(System.Environment.SpecialFolder.LocalApplicationData);
@@ -409,18 +417,34 @@ public class Mod : IMod
         updateSystem.UpdateAt<C2VM.TrafficToolEssentials.Systems.FlowRivers.VehicleSampleSystem>(SystemUpdatePhase.GameSimulation);
 
         // V400.106: Depot Zone Dispatch System — runs in GameSimulation.
-        // V443.41-Korrektur (stale seit V401.37): Es laeuft NACH TransportVehicleDispatchSystem UND NACH
-        // TransportDepotAISystem — nicht wegen eines Attributs (CS2 ignoriert [UpdateAfter]/[UpdateBefore]),
-        // sondern weil UpdateAt nach Registrierungs-Index sortiert und Mod-Systeme nach allen Vanilla-
-        // Systemen der Phase landen (Decomp UpdateSystem.cs:39-47). Das System filtert die von TVDS
-        // befuellten Depot-Buffer, bevor TDAI sie konsumiert; Update-Takt/Offset s. DepotZoneDispatchSystem.GetUpdateOffset.
-        updateSystem.UpdateAt<C2VM.TrafficToolEssentials.Systems.DepotZone.DepotZoneDispatchSystem>(SystemUpdatePhase.GameSimulation);
-        // V444.0 FIX (Durchrutscher K-1): DZDS muss VOR TDAI im selben Frame laufen (Offset jetzt = TDAI-Offset & 3).
-        // Ohne dieses UpdateBefore laeuft DZDS per Registrierungs-Index NACH TDAI, und TDAI spawnt ungefiltert.
+        // V444.0 FIX (Durchrutscher K-1): DZDS muss VOR TDAI im selben Frame laufen (Offset = TDAI-Offset & 3,
+        // s. DepotZoneDispatchSystem.GetUpdateOffset); es filtert die von TVDS befuellten Depot-Buffer, bevor
+        // TDAI sie konsumiert. Platz laut SystemOrder.cs: direkt vor TDAI (:524), damit VOR TVDS (:557)/Taxi (:561).
+        // V451.0 (Polish B-1): NUR dieses UpdateBefore. Bis V450 stand davor zusaetzlich
+        // UpdateAt<DepotZoneDispatchSystem>(GameSimulation) — ein ZWEITER Eintrag derselben Phase: Refresh()
+        // (Decomp UpdateSystem.cs:309ff) expandiert m_Systems (UpdateAt, :454) und m_RefMap (UpdateBefore,
+        // :388/:425) unabhaengig nach m_Updates, ohne Dedup; beide Eintraege trugen Intervall 4 + Offset
+        // tdaiOffset&3 => OnUpdate lief ZWEIMAL je Dispatch-Frame (Log-Beweis TrafficToolEssentials.log
+        // 2026-10-13: "=== FRAME 45434400 ===" doppelt, 17 ms auseinander) mit vollem CompleteDependency,
+        // Lookup-Refresh, Depot-Scan und Request-Aufbau — der zweite Lauf fand nichts mehr zu filtern.
+        // UpdateBefore allein registriert vollstaendig (Vanilla-Muster SystemOrder.cs; in dieser Methode ebenso
+        // FlowRiversSystem). Filter-Garantie unveraendert: jeder TVDS-/Taxi-Write wird spaetestens 4 Frames
+        // spaeter und in jedem TDAI-Frame VOR TDAI gefiltert (TDAI liest nur alle 256 Frames).
         updateSystem.UpdateBefore<C2VM.TrafficToolEssentials.Systems.DepotZone.DepotZoneDispatchSystem, Game.Simulation.TransportDepotAISystem>(SystemUpdatePhase.GameSimulation);
+
+        // V459.4 (DZA-5): Re-Tasking-Guard — MUSS im SELBEN Frame DIREKT NACH TransportVehicleDispatchSystem laufen. Vanilla widmet
+        // Heimkehrer-Fahrzeuge um (Request landet im ServiceDispatch-Buffer des FAHRZEUGS statt des Depots); die Fahrzeug-AIs (Intervall
+        // 16, SystemOrder :317-327) lesen ihn je nach Offset-Lage schon im Folgeframe — nur ein Filter im TVDS-Frame selbst ist offsetunabhaengig dicht
+        // (Beweis: DepotZoneRetaskGuardSystem-Klassenkommentar). UpdateAfter vererbt dem Guard bei GLEICHEM Intervall den (engine-
+        // verteilten) Offset von TVDS (UpdateSystem.cs:406-410/431-436) — daher GENAU dieser eine Eintrag, KEIN UpdateAt dazu (jeder
+        // weitere Eintrag waere ein weiterer Lauf je Zyklus, vgl. V451.0) und GetUpdateOffset bleibt im Guard auf dem Default (-1).
+        updateSystem.UpdateAfter<C2VM.TrafficToolEssentials.Systems.DepotZone.DepotZoneRetaskGuardSystem, Game.Simulation.TransportVehicleDispatchSystem>(SystemUpdatePhase.GameSimulation);
 
         // V444.0: Service Time Windows — MUSS VOR den 4 Dispatch-Systemen laufen (Pre-Dispatch Cooldown).
         // Mechanismus: m_Cooldown=2 blockiert SimulationUtils.TickServiceRequest (Decomp :180-186).
+        // V452.1 REVERTIERT: Sicherheitsnetz, runs=5 wie 3.3.0. Root Cause war V454.0 (TryWork SET statt
+        // CLEAR), nicht das fehlende UpdateAt — aber der 5. Lauf schadet nicht und gibt dem Cycle ein
+        // zusaetzliches Verarbeitungsfenster. DZDS-Entfernung (V451.0 B-1) ist davon unabhaengig.
         updateSystem.UpdateAt<C2VM.TrafficToolEssentials.Systems.ServiceTimeWindow.ServiceTimeWindowSystem>(SystemUpdatePhase.GameSimulation);
         updateSystem.UpdateBefore<C2VM.TrafficToolEssentials.Systems.ServiceTimeWindow.ServiceTimeWindowSystem, Game.Simulation.GarbageCollectorDispatchSystem>(SystemUpdatePhase.GameSimulation);
         updateSystem.UpdateBefore<C2VM.TrafficToolEssentials.Systems.ServiceTimeWindow.ServiceTimeWindowSystem, Game.Simulation.PostVanDispatchSystem>(SystemUpdatePhase.GameSimulation);

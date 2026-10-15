@@ -199,7 +199,10 @@ public partial class ServiceTimeWindowSystem : GameSystemBase
     internal int[] m_SparklinePolicePatrol = new int[24];
     private int m_PrevHour = -1;  // Stundenwechsel-Erkennung (-1 = noch nie gesetzt)
     private bool m_SparklineNeedLoad = true; // V444.8: einmalig nach Load aus Entity laden
-    private bool m_NeedsRushReanalyze = true; // V444.15: Rush-Reanalyse nach Load
+    // V444.15/V446.0: einmalige LOAD-PROFILE-Diagnosezeile nach Load. Hiess m_NeedsRushReanalyze — der Name beschrieb
+    // den V444.17-N-1 ENTFERNTEN Reanalyse-Pfad (die Maske ist serialisiert; eine erneute Analyse ohne neuen Tag waere
+    // wegen Hysterese nicht bit-identisch). Was uebrig ist, ist nur das Log.
+    private bool m_LogProfileAfterLoad = true;
 
     // V444.16: Sub-Stunden-Akkumulator (RUNTIME, nicht serialisiert; Reset in OnGamePreload).
     // 6 Samples je Spielstunde: Sub-Slot aus hourSlot + Stundenfraktion (frame-/speed-unabhaengig).
@@ -213,19 +216,23 @@ public partial class ServiceTimeWindowSystem : GameSystemBase
     // V444.0/V444.2: Reset bei Load/NewGame — Counter, PrevHour, Manager-Entity zuruecksetzen.
     // V444.2: Entity-Cleanup VOR dem Laden (SyncGroupSystem V422.15-Muster) — verhindert
     // Doppel-Entities bei wiederholtem Laden innerhalb derselben Session.
+    // V457.0: Entity-Destroy UNBEDINGT bei jedem Purpose (SGS-Zombie-Fix: Cleanup war nicht
+    // behandelt, ResetForNewGame nullte Referenz ohne Destroy → Zombie bei Load→Menu→Load).
     protected override void OnGamePreload(Colossal.Serialization.Entities.Purpose purpose, Game.GameMode mode)
     {
         base.OnGamePreload(purpose, mode);
+
+        // V457.0: Entity-Destroy unabhaengig vom Purpose — Cleanup-Luecke schliessen
+        if (m_ManagerEntity != Entity.Null && EntityManager.Exists(m_ManagerEntity))
+        {
+            EntityManager.DestroyEntity(m_ManagerEntity);
+            Mod.LogDebug($"[ServiceTimeWindow] V457.0: Destroyed manager entity in OnGamePreload (purpose={purpose})");
+        }
+        m_ManagerEntity = Entity.Null;
+
         if (purpose == Colossal.Serialization.Entities.Purpose.LoadGame ||
             purpose == Colossal.Serialization.Entities.Purpose.NewGame)
         {
-            // V444.2: Manager-Entity aus vorheriger Session zerstoeren (SyncGroupSystem-Muster)
-            if (m_ManagerEntity != Entity.Null && EntityManager.Exists(m_ManagerEntity))
-            {
-                EntityManager.DestroyEntity(m_ManagerEntity);
-                Mod.LogDebug("[ServiceTimeWindow] V444.2: Destroyed manager entity in OnGamePreload");
-            }
-            m_ManagerEntity = Entity.Null;
 
             m_MaintenanceCurrentWaiting = 0;
             m_PolicePatrolCurrentWaiting = 0;
@@ -252,7 +259,7 @@ public partial class ServiceTimeWindowSystem : GameSystemBase
             m_PrevHour = -1;
             m_CurrentHour = 0f; // V444.17 N-9: Panel zeigt sonst die Uhrzeit des alten Saves bei Pause nach Load
             m_SparklineNeedLoad = true; // V444.8: einmalig aus Entity laden sobald verfuegbar
-            m_NeedsRushReanalyze = true; // V444.15: Rush-Reanalyse nach Load
+            m_LogProfileAfterLoad = true; // V444.15/V446.0: LOAD-PROFILE-Diagnosezeile nach Load (s. Felddoku)
             // V444.16: Sub-Stunden-Akkumulator leeren
             m_HourAccum = 0;
             m_HourSampleCount = 0;
@@ -275,6 +282,10 @@ public partial class ServiceTimeWindowSystem : GameSystemBase
         m_ManagerEntity = Entity.Null;
         m_SimulationSystem = World.GetOrCreateSystemManaged<SimulationSystem>();
         m_TimeSystem = World.GetOrCreateSystemManaged<TimeSystem>();
+        // V444.2/V446.0: Manager-Query hier statt lazy in CreateOrFindManagerEntity (Checkliste: Queries in OnCreate; der
+        // Lazy-Init war das V229-Muster gegen "GetEntityQuery je Aufruf", nicht gegen eine Reihenfolge — OnCreate laeuft
+        // IMMER vor den UI-Lesepfaden, UISystem.OnCreate holt dieses System per GetOrCreateSystemManaged).
+        m_TrafficRulesConfigQuery = GetEntityQuery(ComponentType.ReadOnly<TrafficRulesConfig>());
         // V444.17 M-5: m_EconomyParameterQuery ENTFERNT (OnCreate, WorkDay-Heuristik toter Pfad).
 
         // V444.0: Eine Query pro Service-Typ (Decomp-Pattern: GarbageCollectorDispatchSystem.cs:518)
@@ -459,14 +470,15 @@ public partial class ServiceTimeWindowSystem : GameSystemBase
         // V444.17 N-1: Nach Load NUR Diagnose — keine Reanalyse. Die Maske ist serialisiert und stammt
         // vom selben Algorithmus (Schema 3); erneute Analyse ohne neuen Tag waere wegen Hysterese
         // (hadRush/oldMask) nicht garantiert bit-identisch. Algorithmus-Wechsel -> Schema-Bump + Masken-Reset.
-        if (m_NeedsRushReanalyze && IsDebugLogging && EntityManager.HasComponent<TrafficDensityProfile>(m_ManagerEntity))
+        // V446.0: EIN Block statt zweier if-Bloecke auf demselben Flag (Flag umbenannt, s. Felddoku).
+        if (m_LogProfileAfterLoad)
         {
-            var reProfile = EntityManager.GetComponentData<TrafficDensityProfile>(m_ManagerEntity);
-            Mod.LogDebug($"[ServiceTimeWindow] LOAD-PROFILE days={reProfile.m_FilledDays}/{TrafficDensityProfile.RING_DAYS} wip={math.countbits(reProfile.m_WipHourMask)}h mask=0x{reProfile.m_RushMask:X6} thresh={reProfile.m_Threshold}");
-        }
-        if (m_NeedsRushReanalyze)
-        {
-            m_NeedsRushReanalyze = false;
+            m_LogProfileAfterLoad = false;
+            if (IsDebugLogging && EntityManager.HasComponent<TrafficDensityProfile>(m_ManagerEntity))
+            {
+                var reProfile = EntityManager.GetComponentData<TrafficDensityProfile>(m_ManagerEntity);
+                Mod.LogDebug($"[ServiceTimeWindow] LOAD-PROFILE days={reProfile.m_FilledDays}/{TrafficDensityProfile.RING_DAYS} wip={math.countbits(reProfile.m_WipHourMask)}h mask=0x{reProfile.m_RushMask:X6} thresh={reProfile.m_Threshold}");
+            }
         }
 
         var config = EntityManager.GetComponentData<TrafficRulesConfig>(m_ManagerEntity);
@@ -1646,12 +1658,7 @@ public partial class ServiceTimeWindowSystem : GameSystemBase
     /// </summary>
     private void CreateOrFindManagerEntity(bool allowCreate)
     {
-        // V444.2: Cached Query (V229-Muster: GetEntityQuery allokiert bei jedem Aufruf)
-        if (m_TrafficRulesConfigQuery == default)
-        {
-            m_TrafficRulesConfigQuery = GetEntityQuery(ComponentType.ReadOnly<TrafficRulesConfig>());
-        }
-
+        // V444.2: Cached Query — V446.0: in OnCreate erzeugt (s. dort), kein Lazy-Init mehr.
         if (!m_TrafficRulesConfigQuery.IsEmpty)
         {
             NativeArray<Entity> entities = default;
@@ -1793,11 +1800,19 @@ public partial class ServiceTimeWindowSystem : GameSystemBase
     // um Faktor ~16 verzoegert = stille Vanilla-Balance-Aenderung. Der einmalige Uebergangs-/Load-Clear loescht
     // Vanillas Disabled mit; Vanilla setzt es im naechsten Facility-Tick (<= 256 Frames) wieder — akzeptiert.
     // Beweiszahl: m_CountMiss/m_Stats zaehlen im STATIONAEREN Sperrzustand die Fahrzeuge ohne Disabled vor dem Set
-    // (recallMiss=x/y in der Diagnose-Zeile; Erwartung deutlich unter 5 %).
+    // (recallMiss=x/y in der Diagnose-Zeile).
+    // V459.6 Einordnung (Ingame 2026-10-14, 122 Stichproben): Muell/Post/Polizei durchgehend 0/N; bei Wartung
+    // zeigen ~6 % der Stichproben M=N/N (7/122) — dann trug in EINER Stichprobe jedes gesperrte Fahrzeug kein
+    // Disabled. Das Muster passt zu einem Batch-Clear im 256-Frame-Facility-Tick: genau EIN unserer 16 Recall-
+    // Laeufe je Facility-Tick sieht den frisch gecleartten Zustand (1/16 = 6,25 %) [ANNAHME zur Ursache, nicht
+    // am Decomp einzeln belegt]. Folge: hoechstens ein 16-Frame-Fenster je 256 Frames ohne Disabled — der naechste
+    // Recall-Lauf setzt es wieder, es ist kein Dauerzustand. Neue Dispatches bleiben unabhaengig davon durch den
+    // ServiceRequest-Cooldown und die Reihenfolge STW vor *DispatchSystem (Mod.cs, UpdateBefore) gesperrt.
+    // Die fruehere Erwartung "deutlich unter 5 %" war zu knapp gegriffen.
     //
-    // Maintenance-Spezialfall: TryWork+Working+ClearingDebris werden gecleard damit
-    // das Fahrzeug die Strasse SOFORT freigibt statt die Reparatur zu beenden.
-    // ReturnToDepot im naechsten Frame cleaned dieselben Flags ohnehin (Z909-919).
+    // V454.0 Maintenance-Spezialfall: TryWork wird GESETZT, Working+ClearingDebris gecleart.
+    // MVAIS Z.305 (TryWork|Working)!=TryWork → false → faellt durch zu Dispatching → Cooldown
+    // blockiert → SelectNextDispatch false → ReturnToDepot (Z.331/915) raeumt TryWork.
     // Emergency-Polizei: Ignoriert Disabled (Decomp PoliceCarAISystem.cs:372) — Notfaelle
     // werden NIE unterbrochen, wie im UI-Text versprochen ("Emergencies are never affected").
     // ═══════════════════════════════════════════════════════════════
@@ -1913,10 +1928,20 @@ public partial class ServiceTimeWindowSystem : GameSystemBase
                         if ((v.m_State & Game.Vehicles.MaintenanceVehicleFlags.Disabled) == 0) acc.m_MaintenanceMiss++;
                     }
                     v.m_State |= Game.Vehicles.MaintenanceVehicleFlags.Disabled;
-                    // V444.9: Arbeit ABBRECHEN — Strasse sofort freigeben statt Reparatur beenden.
-                    // ReturnToDepot (Z909-919) cleared dieselben Flags ohnehin — wir tun es 1 Frame frueher.
-                    v.m_State &= ~(Game.Vehicles.MaintenanceVehicleFlags.TryWork
-                                 | Game.Vehicles.MaintenanceVehicleFlags.Working
+                    // V454.0 (Ingame-Befund 2026-10-14, Root Cause am Decomp): TryWork SETZEN, nicht clearen.
+                    // Die V444.9-Logik clearete TryWork+Working+ClearingDebris — das fuehrte dazu, dass
+                    // Vanilla's MaintenanceVehicleAISystem.Tick (Decomp Z.305) den Working-Block betrat
+                    // ((TryWork|Working) != TryWork → 0 != 8 → true), der sofort TryMaintain rief und
+                    // TryWork zuruecksetzte → return, BEVOR der Disabled-Check (Z.386-393) erreicht wurde.
+                    // Endlosschleife: Recall cleart TryWork → MVAIS setzt TryWork → Recall cleart → ...
+                    // Fix: TryWork SETZEN + Working/ClearingDebris clearen. Dann ist
+                    // (TryWork|Working) != TryWork → 8 != 8 → false → faellt durch zum Dispatching-Block
+                    // (Z.328). SelectNextDispatch findet keine Auftraege (unser Cooldown m_Cooldown=2 blockiert),
+                    // gibt false zurueck (Z.906) → ReturnToDepot (Z.331/915) raeumt TryWork.
+                    // Danach Z.386: Disabled=true, TryWork=false → ReturnToDepot.
+                    // SELF-HEALING: wirkt sofort auf bestehende Saves (RecallJob laeuft jeden 16-Frame-Zyklus).
+                    v.m_State |= Game.Vehicles.MaintenanceVehicleFlags.TryWork;
+                    v.m_State &= ~(Game.Vehicles.MaintenanceVehicleFlags.Working
                                  | Game.Vehicles.MaintenanceVehicleFlags.ClearingDebris);
                 }
                 else

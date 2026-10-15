@@ -1,4 +1,4 @@
-using Colossal.Serialization.Entities;
+﻿using Colossal.Serialization.Entities;
 using Unity.Collections;
 using Unity.Entities;
 
@@ -82,13 +82,24 @@ public struct SyncGroup : IBufferElementData, ISerializable
     /// </summary>
     public byte m_TimeWindow3End;
 
+    // V448.0: Schema 3 payload (nach dem Laengen-Praefix) = 4 (GroupId uint) + 2 (BaseCycleDuration ushort)
+    // + 1 (AlwaysActive bool) + 6 (3 x TimeWindow Start/End byte) = 13 feste Bytes
+    // + Name als string (4 B Laengen-int + Zeichen-Bytes, Formel-Quelle StringUtils.SerializedStringByteLength).
+    // Maximum bei 61 UTF-8-Bytes Name deutlich unter 200 — ushort reicht.
+    private const ushort SCHEMA3_FIXED_PAYLOAD = 13;
+
     public void Serialize<TWriter>(TWriter writer) where TWriter : IWriter
     {
-        m_SchemaVersion = 2;  // Updated schema version for time windows
+        m_SchemaVersion = 3;  // V448.0: Schema-Bump — Laengen-Praefix (2 = time windows)
         writer.Write(m_SchemaVersion);
+        // V448.0: Laengen-Praefix (PTH-V426.110-Muster) — ein aelterer Build (>= V448.0) draint ein kuenftiges Schema
+        // byte-genau statt mit ComponentSerializerException abzubrechen. Der Name ist variabel lang, deshalb wird der
+        // Payload dynamisch berechnet; der String wird EINMAL materialisiert und fuer Laenge UND Write benutzt.
+        string groupName = m_GroupName.ToString();
+        writer.Write((ushort)(SCHEMA3_FIXED_PAYLOAD + Utils.StringUtils.SerializedStringByteLength(groupName)));
         writer.Write(m_GroupId);
         // FixedString64Bytes can't be serialized directly - convert to string
-        writer.Write(m_GroupName.ToString());
+        writer.Write(groupName);
         writer.Write(m_BaseCycleDuration);
         // Time window fields (new in schema v2)
         writer.Write(m_AlwaysActive);
@@ -104,14 +115,26 @@ public struct SyncGroup : IBufferElementData, ISerializable
     public void Deserialize<TReader>(TReader reader) where TReader : IReader
     {
         reader.Read(out m_SchemaVersion);
+        // V448.0: Schema 3+ traegt einen Laengen-Praefix. Unbekanntes (kuenftiges) Schema: Payload byte-genau drainen
+        // und das Element auf Ctor-Defaults setzen (GroupId 0 = "keine Gruppe": ApplySyncToIntersections erkennt es nie
+        // als Mitgliedschaft, s. SyncGroupManager V447.0 — wirkungslos, aber der Load gelingt; Downgrade-Fall).
+        // Schema <= 2 hat KEINEN Praefix und liest wie bisher (Bestands-Saves bit-identisch).
+        if (m_SchemaVersion >= 3)
+        {
+            reader.Read(out ushort payloadLength);
+            if (m_SchemaVersion != 3)
+            {
+                for (int i = 0; i < payloadLength; i++) reader.Read(out byte _);
+                this = new SyncGroup();
+                return;
+            }
+        }
         reader.Read(out m_GroupId);
         // Read string and convert to FixedString64Bytes
         reader.Read(out string groupName);
         // V426.108 (DZS-1): Truncate on read to prevent ArgumentException from corrupt/future saves
-        string safeGroupName = groupName ?? "";
-        while (safeGroupName.Length > 0 && System.Text.Encoding.UTF8.GetByteCount(safeGroupName) > 61)
-            safeGroupName = Utils.StringUtils.TrimLastCodePoint(safeGroupName); // V443.43: Surrogate-safe
-        m_GroupName = new FixedString64Bytes(safeGroupName);
+        // V447.0: Formel-Quelle StringUtils.TruncateToFixedString64 (vorher die V443.43-Schleife inline)
+        m_GroupName = new FixedString64Bytes(Utils.StringUtils.TruncateToFixedString64(groupName));
         reader.Read(out m_BaseCycleDuration);
         
         // Time window fields (schema v2+)
@@ -144,7 +167,7 @@ public struct SyncGroup : IBufferElementData, ISerializable
 
     public SyncGroup()
     {
-        m_SchemaVersion = 2;
+        m_SchemaVersion = 3; // V448.0
         m_GroupId = 0;
         m_GroupName = default;
         m_BaseCycleDuration = 60;
@@ -162,13 +185,10 @@ public struct SyncGroup : IBufferElementData, ISerializable
 
     public SyncGroup(uint groupId, string name, ushort cycleDuration)
     {
-        m_SchemaVersion = 2;
+        m_SchemaVersion = 3; // V448.0
         m_GroupId = groupId;
-        // V426.108 (DZD-1): UTF-8 truncation guard + null-safety
-        string safeName = name?.Trim() ?? "";
-        while (safeName.Length > 0 && System.Text.Encoding.UTF8.GetByteCount(safeName) > 61)
-            safeName = Utils.StringUtils.TrimLastCodePoint(safeName); // V443.43: Surrogate-safe
-        m_GroupName = new FixedString64Bytes(safeName);
+        // V426.108 (DZD-1): UTF-8 truncation guard + null-safety — V447.0: Formel-Quelle TruncateToFixedString64
+        m_GroupName = new FixedString64Bytes(Utils.StringUtils.TruncateToFixedString64(name?.Trim()));
         m_BaseCycleDuration = cycleDuration;
         m_GroupTimer = 0;
         m_GoTimestamp = 0;
@@ -233,11 +253,8 @@ public struct SyncGroup : IBufferElementData, ISerializable
     /// </summary>
     public void SetName(string name)
     {
-        // V426.108 (DZD-1): UTF-8 truncation guard + null-safety
-        string safeName = name?.Trim() ?? "";
-        while (safeName.Length > 0 && System.Text.Encoding.UTF8.GetByteCount(safeName) > 61)
-            safeName = Utils.StringUtils.TrimLastCodePoint(safeName); // V443.43: Surrogate-safe
-        m_GroupName = new FixedString64Bytes(safeName);
+        // V426.108 (DZD-1): UTF-8 truncation guard + null-safety — V447.0: Formel-Quelle TruncateToFixedString64
+        m_GroupName = new FixedString64Bytes(Utils.StringUtils.TruncateToFixedString64(name?.Trim()));
     }
 }
 
@@ -254,22 +271,44 @@ public struct SyncGroupManager : IComponentData, ISerializable
     /// </summary>
     public uint m_NextGroupId;
 
+    // V448.0: Schema 2 payload (nach dem Laengen-Praefix) = 4 (m_NextGroupId uint) = 4 bytes
+    private const ushort SCHEMA2_PAYLOAD_LENGTH = 4;
+
     public void Serialize<TWriter>(TWriter writer) where TWriter : IWriter
     {
-        m_SchemaVersion = 1;
+        m_SchemaVersion = 2; // V448.0: Schema-Bump — Laengen-Praefix (Feldlayout wie Schema 1)
         writer.Write(m_SchemaVersion);
+        writer.Write(SCHEMA2_PAYLOAD_LENGTH); // V448.0: Laengen-Praefix (PTH-V426.110-Muster)
         writer.Write(m_NextGroupId);
     }
 
     public void Deserialize<TReader>(TReader reader) where TReader : IReader
     {
         reader.Read(out m_SchemaVersion);
+        // V448.0: Schema 2+ traegt einen Laengen-Praefix; ein unbekanntes kuenftiges Schema wird byte-genau gedraint
+        // und auf den Ctor-Default (NextGroupId 1) gesetzt. Schema 1 (Bestands-Saves) liest ohne Praefix wie bisher.
+        if (m_SchemaVersion >= 2)
+        {
+            reader.Read(out ushort payloadLength);
+            if (m_SchemaVersion != 2)
+            {
+                for (int i = 0; i < payloadLength; i++) reader.Read(out byte _);
+                this = new SyncGroupManager();
+                return;
+            }
+        }
         reader.Read(out m_NextGroupId);
+        // V447.0 (Audit K3/K5): 0 ist "keine Gruppe" (CustomTrafficLights.m_SyncGroupId == 0 = Standalone).
+        // CreateGroup vergibt m_NextGroupId unveraendert — ein korruptes 0 erzeugte eine Gruppe mit Id 0, die
+        // ApplySyncToIntersections nie als Mitgliedschaft erkennt (unsichtbare, wirkungslose Gruppe). Der Ctor
+        // startet bei 1, MergeGroupsFromIntersections hebt nur an (maxGroupId + 1) — bei leerem Buffer bliebe
+        // die 0 stehen. Self-Heal auf den ersten gueltigen Wert.
+        if (m_NextGroupId == 0) m_NextGroupId = 1;
     }
 
     public SyncGroupManager()
     {
-        m_SchemaVersion = 1;
+        m_SchemaVersion = 2; // V448.0
         m_NextGroupId = 1; // Start at 1, 0 means "no group"
     }
 }

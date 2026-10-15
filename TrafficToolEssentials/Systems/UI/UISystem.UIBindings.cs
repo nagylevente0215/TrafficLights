@@ -317,7 +317,7 @@ public partial class UISystem : UISystemBase
                 // Die Formel hier ist ein SPIEGEL — bei Aenderung an GwPhaseTicks/m_GwTransitionTicks
                 // MUSS diese Stelle mitgezogen werden (Doktrin §6, geteilte Formel-Quellen).
                 // m_GwTransitionTicks = 2 + ECT + 2 (Ending-Basis + ExtraClearTicks + Changing + Beginning).
-                bool isGreenWave = ctl.m_UseSyncedCycle && ctl.m_SyncGroupId > 0;
+                bool isGreenWave = ctl.IsGreenWaveMember(); // V446.0: Formel-Quelle (CTL)
                 uint totalCycleDuration = 0;
                 int phaseCount = 0;
                 // V443.55: ECT-Wert aus Settings lesen (identisch zu SGS.UpdateSync + ExtraData)
@@ -1005,7 +1005,7 @@ public partial class UISystem : UISystemBase
             bool isCustomPhaseActive = m_CustomTrafficLights.GetPatternOnly() == CustomTrafficLights.Patterns.CustomPhase;
             bool gwBlockedByDynPhase = EntityManager.TryGetComponent<CustomTrafficLights>(m_SelectedEntity, out var gwGateCtl)
                 && gwGateCtl.m_DynamicPhaseMode > 0
-                && !(gwGateCtl.m_UseSyncedCycle && gwGateCtl.m_SyncGroupId > 0);
+                && !gwGateCtl.IsGreenWaveMember(); // V446.0: Formel-Quelle (CTL)
             menu.items.Add(new UITypes.ItemButton{
                 label = "GreenWaveButton",
                 key = "greenwave",
@@ -1059,6 +1059,18 @@ public partial class UISystem : UISystemBase
         }
         else if (m_MainPanelState == MainPanelState.CustomPhase)
         {
+            // V451.0 (Polish B-8): Exists-Guard wie RS-C1/RS-C2 oben — der CustomPhase-Zweig hatte keinen. Erreichbar
+            // [SICHER am Code]: Editor offen (State CustomPhase), Kreuzung abgerissen; der ERSTE Zugriff (RS-C1 in
+            // UpdateEntity, RS-C3 in RedrawGizmo oder der Guard am Kopf dieser Methode) setzt m_SelectedEntity auf
+            // Null, OHNE den State zu wechseln; der NAECHSTE GetMainPanel (Dashboard-Takt in OnUpdate laeuft
+            // unabhaengig von der Selektion) sprang dann hierher und rief AddBuffer auf Entity.Null — im Editor
+            // eine Exception im Binding-Getter, im Player-Build (keine Entity-Existenz-Checks) ein Structural Change
+            // auf einer nicht existierenden Entity. Jetzt dieselbe Antwort wie RS-C2: leeres JSON.
+            if (!HasValidSelectedEntity())
+            {
+                m_SelectedEntity = Entity.Null;
+                return "{}";
+            }
             DynamicBuffer<CustomPhaseData> customPhaseDataBuffer;
             if (!EntityManager.TryGetBuffer(m_SelectedEntity, true, out customPhaseDataBuffer))
             {
@@ -1240,6 +1252,7 @@ public partial class UISystem : UISystemBase
         var oldPattern = m_CustomTrafficLights.GetPatternOnly();
         var newPatternValue = uint.Parse(pattern.value);
         var newPattern = (CustomTrafficLights.Patterns)(newPatternValue & 0x0000FFFF);
+        uint gwGroupIdBeforePatternSwitch = 0; // V449.1 (P-1): gesetzt im GW-Austritts-Block unten
         if (oldPattern == CustomTrafficLights.Patterns.CustomPhase && newPattern != CustomTrafficLights.Patterns.CustomPhase)
         {
             UpdateActiveEditingCustomPhaseIndex(-1);
@@ -1259,6 +1272,23 @@ public partial class UISystem : UISystemBase
                 liveCtl.m_DynPhaseNeedsReset = false;
                 EntityManager.SetComponentData(m_SelectedEntity, liveCtl);
                 m_CustomTrafficLights.CopyDynPhaseRuntimeFrom(liveCtl);
+            }
+            // V449.1 (P-1): GW-Austritt beim Pattern-Wechsel weg von CustomPhase. Eine CustomPhase-
+            // Kreuzung in einer GW-Gruppe laeuft nach dem Wechsel auf SplitPhasing/Vanilla im PTLS-
+            // Vanilla-Pfad, aber SyncGroupSystem behandelt sie weiterhin als GW-Mitglied (IsGreenWave-
+            // Member prueft nur UseSyncedCycle + SyncGroupId, nicht das Pattern). Sie kann Referenz
+            // werden und im Vanilla-Takt ticken — die gesamte Gruppe desynchronisiert (P-1-Fund,
+            // Opus-Analyse 2026-10-13).
+            // V458.1 [SELBSTKORREKTUR]: V449.1-ClearSyncMembership auf dem UI-Cache war ein No-Op —
+            // UpdateEntity (Z.894-898) liest Sync-Felder FRISCH vom Entity und ueberschreibt den Cache
+            // (V426.85-Muster: "Sync-Felder IMMER frisch vom Entity"). Fix: RemoveIntersectionFromGroup
+            // schreibt DIREKT auf die Entity (Lookup-Write), dann sieht der Fresh-Read die geclarten Felder.
+            // Cache-Clear bleibt fuer m_ManualSignalGroup (nicht vom Fresh-Read abgedeckt).
+            if (m_CustomTrafficLights.IsGreenWaveMember())
+            {
+                gwGroupIdBeforePatternSwitch = m_CustomTrafficLights.m_SyncGroupId;
+                m_SyncGroupSystem.RemoveIntersectionFromGroup(m_SelectedEntity);
+                m_CustomTrafficLights.ClearSyncMembership();
             }
         }
 
@@ -1284,6 +1314,15 @@ public partial class UISystem : UISystemBase
             m_CustomTrafficLights.SetPattern(CustomTrafficLights.Patterns.CustomPhase);
         }
         UpdateEntity();
+        // V458.1: SGS-Pflege NACH UpdateEntity — Gruppe braucht Resync + BaseCycle-Update nach
+        // dem Austritt (RemoveIntersectionFromGroup hat die Entity DIREKT gecleart, UpdateEntity
+        // hat den Fresh-Read gemacht). Muster: CallRemoveIntersectionFromGroup.
+        if (gwGroupIdBeforePatternSwitch > 0)
+        {
+            m_SyncGroupSystem.ForceGroupResync(gwGroupIdBeforePatternSwitch);
+            m_SyncGroupSystem.UpdateGroupBaseCycle(gwGroupIdBeforePatternSwitch);
+            m_SyncGroupSystem.SetCycleWarningsDirty();
+        }
         m_MainPanelBinding.Update();
         return "";
     }
@@ -1337,7 +1376,12 @@ public partial class UISystem : UISystemBase
 
     protected string CallLaneDirectionToolReset(string input)
     {
-        if (m_SelectedEntity != Entity.Null)
+        // V452.1 (B-9): HasValidSelectedEntity statt nur != Entity.Null — Konsistenz mit allen anderen
+        // Handlern (V442.94-Muster). EntityManager.RemoveComponent ist zwar im Release-Build auf
+        // zerstoerten Entities ein Silent NOP (Entities-Decomp EntityComponentStore.cs:3783-3790), aber
+        // das ist ein Implementierungsdetail, kein API-Vertrag; im Editor-Build wuerde es eine Exception
+        // werfen. Defense-in-Depth: der Guard kostet nichts und schliesst den letzten Loch-Kandidaten.
+        if (HasValidSelectedEntity())
         {
             EntityManager.RemoveComponent<CommonLibraries.LaneSystem.CustomLaneDirection>(m_SelectedEntity);
             m_MainPanelBinding.Update();
@@ -1386,7 +1430,7 @@ public partial class UISystem : UISystemBase
     /// </summary>
     private void NotifyPhaseTopologyChanged()
     {
-        if (m_CustomTrafficLights.m_SyncGroupId > 0 && m_CustomTrafficLights.m_UseSyncedCycle)
+        if (m_CustomTrafficLights.IsGreenWaveMember()) // V446.0: Formel-Quelle (CTL) — stand hier in vertauschter Reihenfolge
         {
             uint groupId = m_CustomTrafficLights.m_SyncGroupId;
             m_SyncGroupSystem.UpdateGroupBaseCycle(groupId); // BaseCycle-Anzeige aktualisieren
@@ -1687,26 +1731,42 @@ public partial class UISystem : UISystemBase
         }
 
         EdgeGroupMask[] groupMaskArray = JsonConvert.DeserializeObject<EdgeGroupMask[]>(input);
-        DynamicBuffer<EdgeGroupMask> groupMaskBuffer;
-        if (EntityManager.HasBuffer<EdgeGroupMask>(m_SelectedEntity))
+        // V459.2.6 (LSD-11): BEIDE Mask-Buffer zuerst sicherstellen, DANN die Handles holen — AddBuffer ist ein STRUCTURAL CHANGE und
+        // wuerde einen zuvor geholten Handle invalidieren (V442.94-Muster "ensure-all-then-acquire", s. TryGetPhaseEditBuffers).
+        // Der SubLane-Buffer wird fuers Seeding unten gebraucht (Umschalten einer Edge auf PerLaneSignal); fehlte er bisher, legte
+        // der erste Lane-Klick ihn an — jetzt gibt es ihn schon, bevor eine Edge "entkoppelt" wird.
+        if (!EntityManager.HasBuffer<EdgeGroupMask>(m_SelectedEntity))
         {
-            groupMaskBuffer = EntityManager.GetBuffer<EdgeGroupMask>(m_SelectedEntity, false);
+            EntityManager.AddBuffer<EdgeGroupMask>(m_SelectedEntity);
         }
-        else
+        if (!EntityManager.HasBuffer<SubLaneGroupMask>(m_SelectedEntity))
         {
-            groupMaskBuffer = EntityManager.AddBuffer<EdgeGroupMask>(m_SelectedEntity);
+            EntityManager.AddBuffer<SubLaneGroupMask>(m_SelectedEntity);
         }
+        DynamicBuffer<EdgeGroupMask> groupMaskBuffer = EntityManager.GetBuffer<EdgeGroupMask>(m_SelectedEntity, false);
+        DynamicBuffer<SubLaneGroupMask> subLaneMaskBuffer = EntityManager.GetBuffer<SubLaneGroupMask>(m_SelectedEntity, false);
 
         foreach (var newValue in groupMaskArray)
         {
             int index = CustomPhaseUtils.TryGet(groupMaskBuffer, newValue, out EdgeGroupMask oldValue);
+            EdgeGroupMask stored = new EdgeGroupMask(oldValue, newValue);
+            // V459.2.6: "Unlink" = PerLaneSignal wird NEU gesetzt (der Eintrag hatte es nicht). Ab dann liest ProcessLanes die Masken je
+            // SubLane — ohne SubLane-Eintraege waeren ALLE Lanes der Edge sofort dauerrot und das Panel zeigte "alles Stop", bis jede
+            // Spur neu zugewiesen ist (LSD-11: sah aus wie Datenverlust). Die Lanes uebernehmen deshalb die Maske, die ProcessLanes
+            // bisher fuer sie gewaehlt hat.
+            bool perLaneActivated = (stored.m_Options & EdgeGroupMask.Options.PerLaneSignal) != 0
+                && (index < 0 || (oldValue.m_Options & EdgeGroupMask.Options.PerLaneSignal) == 0);
             if (index >= 0)
             {
-                groupMaskBuffer[index] = new EdgeGroupMask(oldValue, newValue);
+                groupMaskBuffer[index] = stored;
             }
             else
             {
-                groupMaskBuffer.Add(new EdgeGroupMask(oldValue, newValue));
+                groupMaskBuffer.Add(stored);
+            }
+            if (perLaneActivated)
+            {
+                SeedSubLaneMasksFromEdgeMask(in stored, subLaneMaskBuffer);
             }
         }
 
@@ -1715,6 +1775,105 @@ public partial class UISystem : UISystemBase
         NotifyPhaseAssignmentChanged(); // V442.98: Spur-Zuordnung = Phasen-Definition geaendert
 
         return "";
+    }
+
+    /// <summary>
+    /// V459.2.6 (LSD-11, Seeding beim Umschalten auf PerLaneSignal): legt fuer jede SubLane der Edge, die noch KEINEN Eintrag hat, einen
+    /// an, der die Maske uebernimmt, die der Edge-Zweig von ProcessLanes bisher fuer sie gewaehlt hat (Formel-Quelle
+    /// CustomPhaseUtils.SeedSubLaneMask) — das Verhalten bleibt im Moment des Umschaltens UNVERAENDERT. Bestandsschutz: Lanes mit
+    /// vorhandenem Eintrag (frueheres Unlink -> Link -> Unlink) behalten ihre eigene Konfiguration, es wird nie ueberschrieben.
+    /// Die Lane-Liste kommt aus dem EdgeInfo-Cache der Selektion (dieselbe Wahrheit wie das Panel: SubLaneInfo), die Typ-Entscheidungen
+    /// (PublicOnly, Stop-/NonStop-Linie, zustaendige Edge einer Crosswalk) aus denselben Quellen wie ProcessLanes
+    /// (CarLane.PublicOnly, NodeUtils.IsCrossingStopLine, GetLaneConnectionFromNodeSubLane mit der Source-vor-Dest-Regel).
+    /// </summary>
+    private void SeedSubLaneMasksFromEdgeMask(in EdgeGroupMask edgeMask, DynamicBuffer<SubLaneGroupMask> subLaneMaskBuffer)
+    {
+        if (!m_EdgeInfoDictionary.TryGetValue(m_SelectedEntity, out var edgeInfoArray) || !edgeInfoArray.IsCreated)
+        {
+            return;
+        }
+        int edgeIdx = -1;
+        for (int i = 0; i < edgeInfoArray.Length; i++)
+        {
+            if (edgeInfoArray[i].m_Edge == edgeMask.m_Edge)
+            {
+                edgeIdx = i;
+                break;
+            }
+        }
+        if (edgeIdx < 0 || !edgeInfoArray[edgeIdx].m_SubLaneInfoList.IsCreated)
+        {
+            return;
+        }
+        NativeArray<NodeUtils.SubLaneInfo> subLaneInfos = edgeInfoArray[edgeIdx].m_SubLaneInfoList;
+
+        // Lookups frisch (Sim-Jobs schreiben LaneSignal/Lanes — Muster GetMainPanel: Complete VOR den TypeHandle-Lookups)
+        CompleteDependency();
+        m_TypeHandle.Update(this);
+
+        bool anyPedestrian = false;
+        for (int i = 0; i < subLaneInfos.Length; i++)
+        {
+            if (subLaneInfos[i].m_PedestrianLaneCount > 0)
+            {
+                anyPedestrian = true;
+                break;
+            }
+        }
+        NativeHashMap<Entity, NodeUtils.LaneConnection> laneConnectionMap = default;
+        try
+        {
+            if (anyPedestrian
+                && m_TypeHandle.m_SubLane.TryGetBuffer(m_SelectedEntity, out DynamicBuffer<SubLane> nodeSubLanes)
+                && m_TypeHandle.m_ConnectedEdge.TryGetBuffer(m_SelectedEntity, out DynamicBuffer<ConnectedEdge> connectedEdges))
+            {
+                laneConnectionMap = NodeUtils.GetLaneConnectionMap(Allocator.Temp, nodeSubLanes, connectedEdges, m_TypeHandle.m_SubLane, m_TypeHandle.m_Lane, m_TypeHandle.m_PedestrianLane);
+            }
+            for (int i = 0; i < subLaneInfos.Length; i++)
+            {
+                NodeUtils.SubLaneInfo subLaneInfo = subLaneInfos[i];
+                if (CustomPhaseUtils.TryGet(subLaneMaskBuffer, subLaneInfo.m_SubLane, subLaneInfo.m_Position, out SubLaneGroupMask _) >= 0)
+                {
+                    continue; // Bestandsschutz: diese Lane hat schon eine eigene Konfiguration
+                }
+                bool hasCar = subLaneInfo.m_CarLaneLeftCount + subLaneInfo.m_CarLaneStraightCount + subLaneInfo.m_CarLaneRightCount + subLaneInfo.m_CarLaneUTurnCount > 0;
+                bool hasTrack = subLaneInfo.m_TrackLaneLeftCount + subLaneInfo.m_TrackLaneStraightCount + subLaneInfo.m_TrackLaneRightCount > 0;
+                bool hasPedestrian = subLaneInfo.m_PedestrianLaneCount > 0;
+                bool stopLine = false;
+                if (hasPedestrian)
+                {
+                    // Eine Crosswalk steht in der SubLaneInfoList BEIDER Edges, die sie beruehrt; ProcessLanes nimmt die Maske der
+                    // Source-Edge (Fallback Dest-Edge). Nur die zustaendige Edge seedet — sonst bekaeme sie die Maske der falschen.
+                    if (laneConnectionMap.IsCreated)
+                    {
+                        NodeUtils.LaneConnection laneConnection = NodeUtils.GetLaneConnectionFromNodeSubLane(subLaneInfo.m_SubLane, laneConnectionMap, true);
+                        Entity owner = laneConnection.m_SourceEdge == Entity.Null ? laneConnection.m_DestEdge : laneConnection.m_SourceEdge;
+                        hasPedestrian = owner == edgeMask.m_Edge;
+                    }
+                    else
+                    {
+                        hasPedestrian = false;
+                    }
+                    if (hasPedestrian)
+                    {
+                        stopLine = NodeUtils.IsCrossingStopLine(subLaneInfo.m_SubLane, edgeMask.m_Edge, m_TypeHandle.m_Lane, m_TypeHandle.m_LaneOverlap, m_TypeHandle.m_SubLane);
+                    }
+                }
+                if (!hasCar && !hasTrack && !hasPedestrian)
+                {
+                    continue; // kein Maskenziel (z.B. nur Fahrrad-Zaehler) — kein Eintrag, wie bisher
+                }
+                bool publicOnly = hasCar && m_TypeHandle.m_CarLane.TryGetComponent(subLaneInfo.m_SubLane, out CarLane carLane) && (carLane.m_Flags & CarLaneFlags.PublicOnly) != 0;
+                subLaneMaskBuffer.Add(CustomPhaseUtils.SeedSubLaneMask(subLaneInfo.m_SubLane, subLaneInfo.m_Position, in edgeMask, hasCar, publicOnly, hasTrack, hasPedestrian, stopLine));
+            }
+        }
+        finally
+        {
+            if (laneConnectionMap.IsCreated)
+            {
+                laneConnectionMap.Dispose();
+            }
+        }
     }
 
     protected string CallUpdateSubLaneGroupMask(string input)
@@ -1815,15 +1974,18 @@ public partial class UISystem : UISystemBase
             }
             else if (input.key == "TargetDurationMultiplier")
             {
-                newValue.m_TargetDurationMultiplier = (float)input.value;
+                // V447.0 (Audit K20): Formel-Quelle CustomPhaseData.SanitizePhaseFactor — NaN/Inf/negativ wird
+                // abgelehnt (der bisherige Wert bleibt); vorher lief der JSON-Wert ungeprueft durch
+                // (V445.6-Klasse Ped-Multiplier). Gleiche Quelle wie CustomPhaseData.Deserialize.
+                newValue.m_TargetDurationMultiplier = CustomPhaseData.SanitizePhaseFactor((float)input.value, newValue.m_TargetDurationMultiplier);
             }
             else if (input.key == "LaneOccupiedMultiplier")
             {
-                newValue.m_LaneOccupiedMultiplier = (float)input.value;
+                newValue.m_LaneOccupiedMultiplier = CustomPhaseData.SanitizePhaseFactor((float)input.value, newValue.m_LaneOccupiedMultiplier); // V447.0
             }
             else if (input.key == "IntervalExponent")
             {
-                newValue.m_IntervalExponent = (float)input.value;
+                newValue.m_IntervalExponent = CustomPhaseData.SanitizePhaseFactor((float)input.value, newValue.m_IntervalExponent); // V447.0
             }
             // V422.08: Priority-Flags sind mutually exclusive UND genau eins muss immer aktiv sein
             // Klick auf anderes Flag = Wechsel. Klick auf aktives Flag = keine Änderung (kein Deselect).
@@ -1878,7 +2040,8 @@ public partial class UISystem : UISystemBase
             // learned targets from the old set must not resume — N-4 korrektheitstragend).
             else if (input.key == "ExcludeFromDynPhase")
             {
-                bool wasLocked = (newValue.m_Options & CustomPhaseData.Options.ExcludeFromDynPhase) != 0;
+                // V446.0 (Audit K2): "bool wasLocked = ..." entfernt — write-only Local seit V443.15 (kein Leser;
+                // der Compiler schweigt bei nicht-konstanten Zuweisungen, s. CLAUDE.md zu CS0414).
                 newValue.m_Options ^= CustomPhaseData.Options.ExcludeFromDynPhase;
                 bool isNowLocked = (newValue.m_Options & CustomPhaseData.Options.ExcludeFromDynPhase) != 0;
 
@@ -1889,11 +2052,10 @@ public partial class UISystem : UISystemBase
                     {
                         // LOCKING at active mode: restore user values from snapshot immediately
                         // so the sliders show the user's originals, not the 8/90/1.0 band.
-                        newValue.m_MinimumDuration = newValue.m_SavedMinimumDuration;
-                        newValue.m_MaximumDuration = newValue.m_SavedMaximumDuration;
-                        newValue.m_TargetDurationMultiplier = newValue.m_SavedTargetDurationMultiplier;
-                        newValue.m_TargetDuration = newValue.m_MinimumDuration; // neutral baseline
-                        newValue.m_Options &= ~CustomPhaseData.Options.HasDynPhaseSnapshot;
+                        // V446.0 (Audit K1): Formel-Quelle CustomStateMachine.DynPhaseRestorePhaseUserValues
+                        // (Saved* zurueck, Target = Min = neutral baseline, Snapshot-Bit weg) — vorher ein
+                        // dritter handgeschriebener Spiegel dieser fuenf Zuweisungen.
+                        TrafficLightSystems.Simulation.CustomStateMachine.DynPhaseRestorePhaseUserValues(ref newValue);
                         newValue.m_LastCalcDelta = 0f;
                     }
                     else if (!isNowLocked)
@@ -1906,21 +2068,19 @@ public partial class UISystem : UISystemBase
                         // and the Dirty-Guard-Takeover heals the rest on the next sim tick.
                         if ((newValue.m_Options & CustomPhaseData.Options.HasDynPhaseSnapshot) == 0)
                         {
-                            newValue.m_SavedMinimumDuration = newValue.m_MinimumDuration;
-                            newValue.m_SavedMaximumDuration = newValue.m_MaximumDuration;
-                            newValue.m_SavedTargetDurationMultiplier = newValue.m_TargetDurationMultiplier;
-                            newValue.m_Options |= CustomPhaseData.Options.HasDynPhaseSnapshot;
-                            newValue.m_MinimumDuration = 8;   // DYNPHASE_AUTO_MIN
-                            newValue.m_MaximumDuration = 90;  // DYNPHASE_MAX
-                            newValue.m_TargetDurationMultiplier = 1f;
-                            newValue.m_TargetDuration = 20f;  // DYNPHASE_AUTO_TARGET
+                            // V446.0 (Audit K1): Formel-Quelle CustomStateMachine.DynPhaseTakeoverPhase (Snapshot,
+                            // Automatik-Band 8/90/1.0, Target 20 s, Diagnose-Nullung) — vorher standen 8/90/1f/20f
+                            // hier HART kodiert neben Kommentaren "DYNPHASE_AUTO_MIN" usw., ohne Bindung an die
+                            // Konstanten in CustomStateMachine.
+                            TrafficLightSystems.Simulation.CustomStateMachine.DynPhaseTakeoverPhase(ref newValue);
                         }
-                        // else: Snapshot already present (downgrade roundtrip) — just clear the
-                        // Lock bit (below via XOR), Saved* already hold the user originals.
-                        newValue.m_LastCalcDelta = 0f;
-                        newValue.m_LastFlowRate = 0f;
-                        newValue.m_LastAvgDemand = 0f;
-                        newValue.m_LastQueueShare = 0f;
+                        else
+                        {
+                            // Snapshot already present (downgrade roundtrip) — just clear the Lock bit
+                            // (above via XOR), Saved* already hold the user originals; only the round
+                            // diagnostics are reset (V446.0: same list as the takeover, one formula source).
+                            TrafficLightSystems.Simulation.CustomStateMachine.DynPhaseClearRoundDiagnostics(ref newValue);
+                        }
                     }
                 }
                 prioOptionChanged = true; // reuse the notify path → NotifyPhaseAssignmentChanged
@@ -2053,6 +2213,11 @@ public partial class UISystem : UISystemBase
     {
         public CustomPhaseData PhaseData;
         public int OriginalPhaseIndex;  // Der Index der Phase beim Kopieren
+        // V459.2.7 (LSD-10): Kreuzung, aus der kopiert wurde — nur beim Paste auf DIESELBE Kreuzung ist die Edge-/SubLane-Entity eine
+        // gueltige Identitaet (die Zwischenablage wird bei Load/Cleanup geleert, UISystem.cs: m_PhaseClipboard.Clear(), die Entities
+        // bleiben also innerhalb einer Sitzung stabil). Auf einer anderen Kreuzung teilen sich Nachbarn dieselbe Verbindungs-Edge —
+        // dort waere "gleiche Entity" der GEGENUEBERLIEGENDE Arm, nicht der entsprechende.
+        public Entity SourceNode;
         public List<CopiedEdgeMask> EdgeMasks = new List<CopiedEdgeMask>();
         public List<CopiedSubLaneMask> SubLaneMasks = new List<CopiedSubLaneMask>();
     }
@@ -2101,7 +2266,7 @@ public partial class UISystem : UISystemBase
         {
             if (index < 0 || index >= phaseBuffer.Length) continue;
             
-            var copied = new CopiedPhaseData { PhaseData = phaseBuffer[index], OriginalPhaseIndex = index };
+            var copied = new CopiedPhaseData { PhaseData = phaseBuffer[index], OriginalPhaseIndex = index, SourceNode = m_SelectedEntity };
 
             // V442.90: the clipboard always carries the USER's values, never the
             // automation state — a phase copied under active self-adjustment holds
@@ -2130,21 +2295,32 @@ public partial class UISystem : UISystemBase
             copied.PhaseData.m_Options &= ~CustomPhaseData.Options.ExcludeFromDynPhase;
 
             // Copy edge masks for this phase (bit index = phase index)
+            // V459.2.4: GEPARKTE Eintraege (ValidateBuffer-Waisen: Entity = Null + Flag Parked) gehoeren zu keiner Edge/Lane der Kreuzung
+            // und werden weder kopiert noch beim Paste als Ziel benutzt (MapPasteTargets ueberspringt sie) — sie wuerden sonst die
+            // Reihenfolge-Zuordnung verschieben. Ohne geparkte Eintraege bit-identisch zum bisherigen Verhalten.
             if (edgeGroupMasks.IsCreated)
             {
                 for (int i = 0; i < edgeGroupMasks.Length; i++)
                 {
                     var mask = edgeGroupMasks[i];
+                    if (CustomPhaseUtils.IsParked(in mask))
+                    {
+                        continue;
+                    }
                     copied.EdgeMasks.Add(new CopiedEdgeMask { Edge = mask.m_Edge, Mask = mask });
                 }
             }
-            
+
             // Copy sublane masks for this phase
             if (subLaneGroupMasks.IsCreated)
             {
                 for (int i = 0; i < subLaneGroupMasks.Length; i++)
                 {
                     var mask = subLaneGroupMasks[i];
+                    if (CustomPhaseUtils.IsParked(in mask))
+                    {
+                        continue;
+                    }
                     copied.SubLaneMasks.Add(new CopiedSubLaneMask { SubLane = mask.m_SubLane, Mask = mask });
                 }
             }
@@ -2196,12 +2372,33 @@ public partial class UISystem : UISystemBase
             phaseBuffer.Add(copied.PhaseData);
             
             // Kopiere Edge Masks
-            int edgeCount = System.Math.Min(copied.EdgeMasks.Count, targetEdgeMasks.Length);
-            for (int edgeIdx = 0; edgeIdx < edgeCount; edgeIdx++)
+            // V459.2.4/.7 (LSD-10): Ziel-Zuordnung per MapPasteTargets — auf der GLEICHEN Kreuzung zaehlt die Edge-Identitaet, sonst die
+            // Reihenfolge der AKTIVEN Eintraege (geparkte werden uebersprungen); bei fremder Kreuzung ohne geparkte Eintraege ist
+            // das exakt das bisherige Index-Verhalten (Quelle j -> Ziel j, min(Quelle, Ziel) Paare).
+            bool sameNode = copied.SourceNode == m_SelectedEntity;
+            Entity[] edgeSourceKeys = new Entity[copied.EdgeMasks.Count];
+            for (int s = 0; s < edgeSourceKeys.Length; s++)
             {
+                edgeSourceKeys[s] = sameNode ? copied.EdgeMasks[s].Edge : Entity.Null;
+            }
+            Entity[] edgeTargetKeys = new Entity[targetEdgeMasks.Length];
+            bool[] edgeTargetParked = new bool[targetEdgeMasks.Length];
+            for (int t = 0; t < edgeTargetKeys.Length; t++)
+            {
+                edgeTargetKeys[t] = targetEdgeMasks[t].m_Edge;
+                edgeTargetParked[t] = CustomPhaseUtils.IsParked(targetEdgeMasks[t]);
+            }
+            int[] edgeTargetMap = MapPasteTargets(edgeSourceKeys, edgeTargetKeys, edgeTargetParked);
+            for (int edgeIdx = 0; edgeIdx < copied.EdgeMasks.Count; edgeIdx++)
+            {
+                int targetEdgeIdx = edgeTargetMap[edgeIdx];
+                if (targetEdgeIdx < 0)
+                {
+                    continue; // kein Ziel mehr frei
+                }
                 var sourceMask = copied.EdgeMasks[edgeIdx].Mask;
-                var targetMask = targetEdgeMasks[edgeIdx];
-                
+                var targetMask = targetEdgeMasks[targetEdgeIdx];
+
                 ushort srcBit = (ushort)(1 << originalPhaseIndex);
                 ushort dstBit = (ushort)(1 << newPhaseIndex);
                 
@@ -2226,17 +2423,37 @@ public partial class UISystem : UISystemBase
                 // Pedestrian signals (Signal structs direkt)
                 CopySignalBit(ref targetMask.m_PedestrianStopLine, sourceMask.m_PedestrianStopLine, srcBit, dstBit);
                 CopySignalBit(ref targetMask.m_PedestrianNonStopLine, sourceMask.m_PedestrianNonStopLine, srcBit, dstBit);
-                
-                targetEdgeMasks[edgeIdx] = targetMask;
+
+                // V457.0.2: Bicycle signal (V126) — war beim Paste nicht kopiert
+                CopySignalBit(ref targetMask.m_Bicycle, sourceMask.m_Bicycle, srcBit, dstBit);
+
+                targetEdgeMasks[targetEdgeIdx] = targetMask;
             }
-            
-            // Kopiere SubLane Masks
-            int subLaneCount = System.Math.Min(copied.SubLaneMasks.Count, targetSubLaneMasks.Length);
-            for (int subLaneIdx = 0; subLaneIdx < subLaneCount; subLaneIdx++)
+
+            // Kopiere SubLane Masks (V459.2.4/.7: gleiche Zuordnung wie bei den Edge-Masken — Identitaet auf derselben Kreuzung, sonst Aktiv-Reihenfolge)
+            Entity[] subLaneSourceKeys = new Entity[copied.SubLaneMasks.Count];
+            for (int s = 0; s < subLaneSourceKeys.Length; s++)
             {
+                subLaneSourceKeys[s] = sameNode ? copied.SubLaneMasks[s].SubLane : Entity.Null;
+            }
+            Entity[] subLaneTargetKeys = new Entity[targetSubLaneMasks.Length];
+            bool[] subLaneTargetParked = new bool[targetSubLaneMasks.Length];
+            for (int t = 0; t < subLaneTargetKeys.Length; t++)
+            {
+                subLaneTargetKeys[t] = targetSubLaneMasks[t].m_SubLane;
+                subLaneTargetParked[t] = CustomPhaseUtils.IsParked(targetSubLaneMasks[t]);
+            }
+            int[] subLaneTargetMap = MapPasteTargets(subLaneSourceKeys, subLaneTargetKeys, subLaneTargetParked);
+            for (int subLaneIdx = 0; subLaneIdx < copied.SubLaneMasks.Count; subLaneIdx++)
+            {
+                int targetSubLaneIdx = subLaneTargetMap[subLaneIdx];
+                if (targetSubLaneIdx < 0)
+                {
+                    continue; // kein Ziel mehr frei
+                }
                 var sourceMask = copied.SubLaneMasks[subLaneIdx].Mask;
-                var targetMask = targetSubLaneMasks[subLaneIdx];
-                
+                var targetMask = targetSubLaneMasks[targetSubLaneIdx];
+
                 ushort srcBit = (ushort)(1 << originalPhaseIndex);
                 ushort dstBit = (ushort)(1 << newPhaseIndex);
                 
@@ -2254,11 +2471,11 @@ public partial class UISystem : UISystemBase
                 
                 // Pedestrian (Signal struct direkt)
                 CopySignalBit(ref targetMask.m_Pedestrian, sourceMask.m_Pedestrian, srcBit, dstBit);
-                
-                targetSubLaneMasks[subLaneIdx] = targetMask;
+
+                targetSubLaneMasks[targetSubLaneIdx] = targetMask;
             }
         }
-        
+
         m_MainPanelBinding.Update();
         UpdateEdgeInfo(m_SelectedEntity);
         UpdateEntity(addUpdated: true);
@@ -2271,6 +2488,58 @@ public partial class UISystem : UISystemBase
         return JsonConvert.SerializeObject(new { success = true, count = phasesToPaste });
     }
     
+    /// <summary>
+    /// V459.2.7 (LSD-10): Ziel-Zuordnung fuer das Paste (Edge- und SubLane-Masken). Quell-Eintraege mit einer Entity (sourceKeys[s] ungleich
+    /// Null — der Aufrufer setzt sie nur beim Paste auf DIESELBE Kreuzung) bekommen das AKTIVE, noch unbelegte Ziel mit gleicher Entity;
+    /// alle uebrigen Quell-Eintraege werden der Reihe nach auf die naechsten noch unbelegten AKTIVEN Ziele verteilt. Ohne Identitaets-
+    /// Treffer und ohne geparkte Ziele ist das exakt das bisherige Verhalten (Quelle j -> Ziel j, hoechstens min(Quelle, Ziel) Paare).
+    /// Vorher mappte das Paste NUR per Buffer-Index: CopiedEdgeMask.Edge / CopiedSubLaneMask.SubLane wurden gespeichert und nie gelesen,
+    /// jede Aenderung der Eintragsreihenfolge zwischen Copy und Paste schob die Zuweisung auf falsche Edges (additiv: die Phase gab einer
+    /// fremden Edge Gruen). Ergebnis je Quell-Eintrag: Ziel-Index oder -1 (kein Ziel mehr frei).
+    /// </summary>
+    private static int[] MapPasteTargets(Entity[] sourceKeys, Entity[] targetKeys, bool[] targetParked)
+    {
+        int[] map = new int[sourceKeys.Length];
+        bool[] used = new bool[targetKeys.Length];
+        for (int s = 0; s < map.Length; s++)
+        {
+            map[s] = -1;
+            if (sourceKeys[s] == Entity.Null)
+            {
+                continue;
+            }
+            for (int t = 0; t < targetKeys.Length; t++)
+            {
+                if (!targetParked[t] && !used[t] && targetKeys[t] == sourceKeys[s])
+                {
+                    map[s] = t;
+                    used[t] = true;
+                    break;
+                }
+            }
+        }
+        int next = 0;
+        for (int s = 0; s < map.Length; s++)
+        {
+            if (map[s] >= 0)
+            {
+                continue;
+            }
+            while (next < targetKeys.Length && (targetParked[next] || used[next]))
+            {
+                next++;
+            }
+            if (next >= targetKeys.Length)
+            {
+                break;
+            }
+            map[s] = next;
+            used[next] = true;
+            next++;
+        }
+        return map;
+    }
+
     // Helper: Kopiert ein Signal-Bit von Source zu Target
     private void CopySignalBit(ref GroupMask.Signal target, GroupMask.Signal source, ushort srcBit, ushort dstBit)
     {
@@ -2471,11 +2740,12 @@ public partial class UISystem : UISystemBase
             }
             else
             {
-                // Clear group data when removing from group
-                ctl.SetSyncGroupName("");
-                ctl.SetSyncGroupBaseCycle(60);
-                ctl.SetSyncGroupAlwaysActive(true);
-                ctl.SetSyncGroupTimeWindows(255, 255, 255, 255, 255, 255);
+                // Clear group data when removing from group.
+                // V451.1 (Polish B-10): Formel-Quelle CustomTrafficLights.ClearSyncGroupDefinition statt des VIERTEN
+                // handgepflegten Spiegels der neun Gruppen-Defaults (V445.7 konsolidierte drei Kopien, dieser blieb
+                // stehen und waere bei einer Default-Aenderung still auseinandergelaufen). Semantisch identisch:
+                // Name leer (default == SetSyncGroupName(""), s. CTL-Doku), BaseCycle 60, AlwaysActive, Zeitfenster 255.
+                ctl.ClearSyncGroupDefinition();
             }
 
             EntityManager.SetComponentData(m_SelectedEntity, ctl);
@@ -2549,7 +2819,7 @@ public partial class UISystem : UISystemBase
             }
 
             // Don't allow change if Green Wave is active (it forces sequential)
-            if (ctl.m_UseSyncedCycle && ctl.m_SyncGroupId > 0)
+            if (ctl.IsGreenWaveMember()) // V446.0: Formel-Quelle (CTL)
             {
                 return JsonConvert.SerializeObject(new { success = false, error = "Green Wave forces sequential mode" });
             }
@@ -2607,7 +2877,7 @@ public partial class UISystem : UISystemBase
             }
 
             // V442.69: Mutual exclusion — cannot enable dynamic phases while Green Wave is active
-            if (input.mode > 0 && ctl.m_UseSyncedCycle && ctl.m_SyncGroupId > 0)
+            if (input.mode > 0 && ctl.IsGreenWaveMember()) // V446.0: Formel-Quelle (CTL)
             {
                 return JsonConvert.SerializeObject(new { success = false, error = "Cannot use dynamic phases with Green Wave" });
             }
@@ -2864,7 +3134,8 @@ public partial class UISystem : UISystemBase
         }
     }
 
-    // V422.28: CallMoveIntersectionUp/Down entfernt (kein Frontend-Caller, MoveUp/Down in SyncGroupSystem bleiben als 3.1.0-Infrastruktur)
+    // V422.28: CallMoveIntersectionUp/Down entfernt (kein Frontend-Caller). V445.4: Auch MoveIntersectionUp/Down in
+    // SyncGroupSystem (damals "als 3.1.0-Infrastruktur belassen") sind jetzt entfernt — nie reaktiviert, 0 Aufrufer.
 
     /// <summary>
     /// Removes an intersection from its sync group.
@@ -2878,10 +3149,9 @@ public partial class UISystem : UISystemBase
                 entityIndex = 0 
             });
 
-            // Create entity from index
-            var entity = new Entity { Index = input.entityIndex, Version = 1 };
-            
-            // Try to find the actual entity
+            // Try to find the actual entity by index. V451.1 (Polish): die write-only Hilfs-Entity
+            // "new Entity { Index, Version = 1 }" davor ist entfernt — nie gelesen (der Compiler schweigt bei
+            // nicht-konstanten Zuweisungen, V446.0-K2-Klasse); die echte Entity kommt aus der Query unten.
             // V231: Use cached query to prevent memory leak!
             var query = GetOrCreateTrafficLightsQuery();
             Unity.Collections.NativeArray<Entity> entities = default;
@@ -2944,7 +3214,9 @@ public partial class UISystem : UISystemBase
         }
     }
 
-    // V422.28: CallSetIntersectionOffset entfernt (kein Frontend-Caller, SetIntersectionOffsetRealSeconds in SyncGroupSystem bleibt als 3.1.0-Infrastruktur)
+    // V422.28: CallSetIntersectionOffset entfernt (kein Frontend-Caller). V445.4: Auch SetIntersectionOffsetRealSeconds
+    // in SyncGroupSystem (damals "als 3.1.0-Infrastruktur belassen") ist jetzt entfernt — Offsets laufen ueber
+    // CallUpdateSyncSettings.
 
     // V422.17: Zählt Lanes/Crosswalks die keiner Phase zugewiesen sind
     private int CountUnassignedLanes(Entity entity)

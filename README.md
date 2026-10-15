@@ -6,26 +6,60 @@ Customize traffic light phases, synchronize green waves, control service vehicle
 
 **Compatibility:** Version 1.6.*
 
-## Latest Update: 3.3.0 "Vervain"
+## Latest Update: 3.4.0 "Ivy"
 
-### New Features
-
-- **Traffic Rules (Beta):** Control when service vehicles are dispatched. Four service types with Off, Adaptive and Manual modes. Vehicles are recalled during blocked hours. Per-savegame settings. Emergency services are never affected
-- **Fleet Recommendation:** Demand bar showing how many vehicles the city needs compared to your fleet. Color coded, click tiles to open the corresponding build menu
-- **Universal Mod Menu:** Option to move the mod button into the Universal Mod Menu
-- **Redesigned Top Buttons compatibility:** Toolbar button inherits vanilla styling, so visual mods apply automatically
-- **Hover tooltips:** Info banner and hover descriptions across all Traffic Operations Center tabs and the Traffic Rules panel
-- **Mod conflict detection:** Detects mods with a shared codebase (TLE and its forks) and shows a warning
-
-### Improvements
-
-- Self-Adjusting Phase Durations graduated from Beta
+A reliability release built on repeated audits of the backend: more than 420 individual changes, a rebuilt lane signal assignment, a depot zone overhaul and cleaner savegame handling. Savegames from 3.3.0 and older load fine.
 
 ### Bug Fixes
 
-- **Green Wave:** Empty custom phase list caused signals to loop between off and reset. Saves heal automatically
-- **Service vehicles:** Helicopter units no longer inflate ground vehicle counters
-- **Depot Zones:** Dispatch timing edge case and zone cache reset after loading fixed
+- **Custom Phase:** Intersections without phases (for example just added to a Green Wave) no longer lose their lights or stay red. Saves heal on load
+- **Custom Phase:** Deleting the running phase no longer leaves the intersection signal-free or snaps it to red. It clears through yellow and restarts at phase 1
+- **Custom Phase:** Editing a running phase no longer flips lanes from green straight to red. Leaving lanes pass yellow first, so cars close to the stop line no longer run a sudden red light
+- Sequential and locked Dynamic Phase phases ran a few seconds longer than their configured minimum time. They now keep it
+- Priority options of one phase no longer leak into the other phases of the same lane
+- A corrupted pedestrian time multiplier could hold a phase on green forever. Now sanitized on load
+- Road condition and traffic flow now work in cities without cars, trucks or taxis
+- **Flow Rivers:** Seams on RoadBuilder roads use the real lane widths on both sides
+
+### Green Wave
+
+- Switching an intersection away from Custom Phase now removes it from its Green Wave group. Old leftover members heal on load
+- Intersections with fewer than 2 phases can no longer become the group reference and block the whole wave
+- Bulldozed intersections no longer leave phantom members
+
+### Traffic Rules
+
+- Maintenance vehicles no longer stay stuck on the road after a recall. The other services were not affected
+
+### Depot Zones
+
+- **Blocking now really spawns vehicles.** Before, the redirect never dispatched a vehicle
+- **"Open for unassigned lines"** now works as described
+- **Re-tasking guard:** vehicles in service can no longer bypass depot zones through vanilla re-assignment
+- The zone vehicle card shows where vehicles are: on zone lines, returning, other
+- Taxi depots no longer run into endless request create/delete loops
+
+### Lane Signal Matching
+
+- Phase assignments no longer disappear when roads are built nearby. A new optimal matcher (Hungarian algorithm) reassigns them within a 15 m rescue radius and keeps unmatched ones instead of deleting them
+- No fixed size limits: large RoadBuilder intersections (8+ arms, 12+ lanes per road) are fully supported
+- Unlink keeps the lane behavior, paste maps by edge identity, stale phase bits no longer reactivate
+
+### Performance
+
+- Faster priority and queue analysis, road condition via Burst job, depot zone dispatch no longer runs twice per frame, Green Wave data is written only when it changes
+
+### Savegames and Data Safety
+
+- Compatible with TTE 3.3.0 and older. **3.4.0 saves do NOT load in 3.3.x**, so make a backup before rolling back
+- Switching between savegames no longer carries over Green Wave groups, service time windows, transit history or vehicle statistics from the previous save
+- Corrupt values (NaN/Inf) are repaired on load, save components are length-prefixed for safer future updates
+
+### Localization
+
+- 152 text fixes in 15 languages: Russian options are Cyrillic again, 107 lost accents restored, Traffic Rules texts rewritten
+
+The full technical changelog is in the [GitHub release notes](https://github.com/ZessonsDE/TrafficToolEssentials/releases).
 
 ## Features
 

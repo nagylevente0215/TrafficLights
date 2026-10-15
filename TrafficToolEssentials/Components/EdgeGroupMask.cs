@@ -10,7 +10,16 @@ public struct EdgeGroupMask : IBufferElementData, ISerializable, IJsonWritable
 {
     public enum Options : uint
     {
-        PerLaneSignal = 1 << 0
+        PerLaneSignal = 1 << 0,
+
+        // V459.2.4 (LSD-1/4): GEPARKT. Eine Maske, die ValidateBuffer keiner Edge zuordnen kann (Waise), wird nicht mehr
+        // geloescht, sondern behaelt ihre Bits: m_Edge = Entity.Null + dieses Flag. TryGet/ProcessLanes/Copy/Paste ignorieren
+        // geparkte Eintraege; ValidateBuffer vergibt sie bei der naechsten passenden Geometrie wieder (enge Box).
+        // SYSTEM-FLAG des Backends (Bit-Bereich 8..15): wird NIE vom Frontend gesetzt oder uebernommen (der Konstruktor
+        // EdgeGroupMask(old, new) maskiert es aus newValue) — Feature-Bits (PerLaneSignal ...) bleiben unten, damit ein
+        // kuenftiges Feature-Bit nicht versehentlich mit dem Flag kollidiert. KEIN Schema-Bump: m_Options wird seit
+        // Schema 1 als uint serialisiert; ein aelterer Build ignoriert das unbekannte Bit (er prueft nur PerLaneSignal).
+        Parked = 1 << 8
     }
 
     private ushort m_SchemaVersion;
@@ -34,6 +43,14 @@ public struct EdgeGroupMask : IBufferElementData, ISerializable, IJsonWritable
     // V126: Bicycle support - single signal per approach (cyclists can go any direction when green)
     public GroupMask.Signal m_Bicycle;
 
+    // V448.0: Schema 3 payload (nach dem Laengen-Praefix), Feldlayout identisch zu Schema 2:
+    // 4 (m_Edge — BinaryWriter.Write(Entity) schreibt NUR entity.Index als int, nie die Version; Decomp-Beleg)
+    // + 12 (Position float3) + 4 (Options uint)
+    // + 3 x 26 (Car/PublicCar/Track = GroupMask.Turn: 2 Schema + 4 x Signal[2 Schema + 2 Go + 2 Yield = 6 B])
+    // + 3 x 6 (PedestrianStopLine/PedestrianNonStopLine/Bicycle = GroupMask.Signal)
+    // = 20 + 78 + 18 = 116 bytes. Der Praefix deckt die verschachtelten GroupMask-Bloecke mit ab.
+    private const ushort SCHEMA3_PAYLOAD_LENGTH = 116;
+
     public void Serialize<TWriter>(TWriter writer) where TWriter : IWriter
     {
         // V442.95: Version HART setzen statt das Feld zu vertrauen (Muster CTL/CPD/SyncGroup).
@@ -42,8 +59,9 @@ public struct EdgeGroupMask : IBufferElementData, ISerializable, IJsonWritable
         // (Gate >= 2) => Byte-Versatz => ComponentSerializerException = Load-Total-Fail.
         // Heute existiert kein zero-init-Pfad (alle Erzeugungen via Ctor, Grep-Beweis), die
         // Härtung eliminiert die Klasse für jeden künftigen Refactor.
-        m_SchemaVersion = 2;
+        m_SchemaVersion = 3; // V448.0: Schema-Bump — Laengen-Praefix (2 = V126 Bicycle)
         writer.Write(m_SchemaVersion);
+        writer.Write(SCHEMA3_PAYLOAD_LENGTH); // V448.0: Laengen-Praefix (PTH-V426.110-Muster), je Buffer-Element
         writer.Write(m_Edge);
         writer.Write((float3)m_Position);
         writer.Write((uint)m_Options);
@@ -59,6 +77,24 @@ public struct EdgeGroupMask : IBufferElementData, ISerializable, IJsonWritable
     public void Deserialize<TReader>(TReader reader) where TReader : IReader
     {
         reader.Read(out m_SchemaVersion);
+        // V448.0: Schema 3+ traegt einen Laengen-Praefix. Unbekanntes kuenftiges Schema: byte-genau drainen und das
+        // Element auf Ctor-Defaults mit NaN-Position setzen — CustomPhaseUtils.ValidateBuffer findet dann weder per
+        // Entity (Null) noch per Position eine Edge: nicht-endliche Positionen sind von der Zuordnung AUSGESCHLOSSEN und das
+        // Element wird verworfen (V459.2.4: MaskAssignment HOW_DISCARD, Zaehler `invalid` im MASK-DIAG — vorher: kein Nearest-
+        // Neighbor-Treffer, RemoveAtSwapBack); eine (0,0,0)-Position koennte dagegen eine Edge am Kartenursprung treffen
+        // (V459.2.4: Rettungs-Radius 15 m statt der frueheren +-1 m XZ — die NaN-Wahl ist damit noch wichtiger).
+        // Schema <= 2 hat KEINEN Praefix und liest unten wie bisher (Bestands-Saves bit-identisch).
+        if (m_SchemaVersion >= 3)
+        {
+            reader.Read(out ushort payloadLength);
+            if (m_SchemaVersion != 3)
+            {
+                for (int i = 0; i < payloadLength; i++) reader.Read(out byte _);
+                this = new EdgeGroupMask();
+                m_Position = new float3(float.NaN);
+                return;
+            }
+        }
         reader.Read(out Entity _);  // V420.90: Entity wegwerfen - wird via Position wiederhergestellt
         m_Edge = Entity.Null;       // V420.90: Entity-Referenzen sind nicht stabil über Reloads
         reader.Read(out float3 edgePosition);
@@ -80,7 +116,7 @@ public struct EdgeGroupMask : IBufferElementData, ISerializable, IJsonWritable
         m_Position = edgePosition;
         m_Options = (Options)options;
         // Update schema version for next save
-        m_SchemaVersion = 2;
+        m_SchemaVersion = 3; // V448.0
     }
 
     public void Write(IJsonWriter writer)
@@ -109,7 +145,7 @@ public struct EdgeGroupMask : IBufferElementData, ISerializable, IJsonWritable
 
     public EdgeGroupMask()
     {
-        m_SchemaVersion = 2;
+        m_SchemaVersion = 3; // V448.0
         m_Edge = Entity.Null;
         m_Position = 0.0f;
         m_Options = 0;
@@ -123,7 +159,7 @@ public struct EdgeGroupMask : IBufferElementData, ISerializable, IJsonWritable
 
     public EdgeGroupMask(Entity edge, float3 position)
     {
-        m_SchemaVersion = 2;
+        m_SchemaVersion = 3; // V448.0
         m_Edge = edge;
         m_Position = position;
         m_Options = 0;
@@ -137,10 +173,10 @@ public struct EdgeGroupMask : IBufferElementData, ISerializable, IJsonWritable
 
     public EdgeGroupMask(Entity edge, float3 position, EdgeGroupMask newValue)
     {
-        m_SchemaVersion = 2;
+        m_SchemaVersion = 3; // V448.0
         m_Edge = edge;
         m_Position = position;
-        m_Options = newValue.m_Options;
+        m_Options = newValue.m_Options & ~Options.Parked; // V459.2.4: System-Flag nie von aussen uebernehmen (s. Options.Parked)
         m_Car = newValue.m_Car;
         m_PublicCar = newValue.m_PublicCar;
         m_Track = newValue.m_Track;
@@ -151,10 +187,13 @@ public struct EdgeGroupMask : IBufferElementData, ISerializable, IJsonWritable
 
     public EdgeGroupMask(EdgeGroupMask oldValue, EdgeGroupMask newValue)
     {
-        m_SchemaVersion = 2;
+        m_SchemaVersion = 3; // V448.0
         m_Edge = oldValue.m_Edge;
         m_Position = oldValue.m_Position;
-        m_Options = newValue.m_Options;
+        // V459.2.4: Parked ist ein Backend-System-Flag — vom Frontend (newValue) nie uebernehmen. Ein aktiver Eintrag
+        // (der einzige, den TryGet an die UI ausliefert) traegt es ohnehin nicht; die Maske schuetzt gegen Inkonsistenzen
+        // (Downgrade-Roundtrip: Flag + gueltige Entity), die der naechste ValidateBuffer-Lauf sonst erst aufraeumt.
+        m_Options = newValue.m_Options & ~Options.Parked;
         m_Car = newValue.m_Car;
         m_PublicCar = newValue.m_PublicCar;
         m_Track = newValue.m_Track;

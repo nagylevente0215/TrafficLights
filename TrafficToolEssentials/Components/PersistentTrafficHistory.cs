@@ -1,4 +1,4 @@
-using Colossal.Serialization.Entities;
+﻿using Colossal.Serialization.Entities;
 using Unity.Entities;
 
 namespace C2VM.TrafficToolEssentials.Components
@@ -79,16 +79,27 @@ namespace C2VM.TrafficToolEssentials.Components
 
         public const int HISTORY_SIZE = 48;
         public const float SAMPLE_INTERVAL = 0.0208333f; // 30 game minutes = 0.5h / 24h
+        // V452.0: DEAD CODE — einziger Konsument war ShouldUpdateLiveVPH (s.u., ebenfalls dead seit V426.65).
+        // Bleibt deklariert (public const, koennte von Fremd-Mods referenziert werden).
         public const float SHORT_SAMPLE_INTERVAL = 0.00694f; // ~10 game minutes = 10/1440 of a day
         
         /// <summary>
         /// V182: Throughput multiplier - converts average vehicles-in-node to VPH.
         /// Based on average intersection crossing time of ~5 seconds.
-        /// If 5 vehicles are in the intersection and each takes 5s, that's 3600 veh/hour.
-        /// Formula: 3600 / avgCrossingTimeSeconds = multiplier
+        /// V452.0: DEAD CODE — seit V425.04 berechnet UpdateFlowHistory einen adaptiven Multiplikator
+        /// (3600 / estimatedCrossingTime aus SpeedEMA + Lane-Laenge) statt dieser Konstante. Null
+        /// Konsumenten (Compiler-Beweis: Umbenennung erzeugt 0 Fehler). Bleibt deklariert: public const,
+        /// koennte von Fremd-Mods referenziert werden.
         /// </summary>
         public const float THROUGHPUT_MULTIPLIER = 720f; // 3600 / 5 seconds
-        
+
+        /// <summary>
+        /// V447.0 (Audit K3): Deckel fuer VPH-Werte — Live (m_CurrentVPH) UND History-Samples. FORMEL-QUELLE fuer
+        /// CustomStateMachine.UpdateFlowHistory (dort standen zwei Literale 99999) und ApplySanityChecks unten.
+        /// V426 hob den Deckel von 10k an (grosse Autobahnkreuze ueberschreiten 10k VPH). Alles darueber ist Korruption.
+        /// </summary>
+        public const float VPH_MAX = 99999f;
+
         /// <summary>Add a new sample to the ring buffer</summary>
         public void AddSample(float vehiclesPerHour, float normalizedTime, uint frame)
         {
@@ -110,7 +121,10 @@ namespace C2VM.TrafficToolEssentials.Components
             return timeDelta >= SAMPLE_INTERVAL;
         }
         
-        /// <summary>V148b: Check if enough time has passed for a short sample (live VPH update)</summary>
+        /// <summary>V148b: Check if enough time has passed for a short sample (live VPH update).
+        /// V452.0: DEAD CODE — null Aufrufer seit V426.65 (Live-VPH laeuft jetzt ueber per-Tick EMA in
+        /// UpdateFlowHistory, nicht mehr ueber zeitbasiertes Sampling). Bleibt deklariert: public Methode,
+        /// koennte von Fremd-Mods aufgerufen werden. Konsumiert SHORT_SAMPLE_INTERVAL (ebenfalls dead).</summary>
         public bool ShouldUpdateLiveVPH(float currentNormalizedTime)
         {
             if (m_ShortSampleTime <= 0) return true; // First sample
@@ -323,6 +337,19 @@ namespace C2VM.TrafficToolEssentials.Components
             // Self-healing fields (reset by next tick/sample) — still worth guarding:
             if (float.IsInfinity(m_AccumulatedCount) || float.IsNaN(m_AccumulatedCount)) m_AccumulatedCount = 0f;
             if (float.IsInfinity(m_CurrentVPH) || float.IsNaN(m_CurrentVPH)) m_CurrentVPH = 0f;
+
+            // V447.0 (Audit K3): die 48 History-Werte selbst hatten KEINEN Guard — ein NaN/Inf aus binaerer
+            // Korruption lief ungeprueft durch GetOrderedHistory ins Panel-JSON (GetMainPanel serialisiert das
+            // float[] per Newtonsoft: NaN wird zum String "NaN", das Frontend rechnet damit weiter — Chart kaputt,
+            // bis der Ring den Wert nach 24 Spielstunden ueberschreibt; nur die Kreuzungsuebersicht guardet ihre
+            // eigene Ausgabe). Die Schreibseite klemmt jedes Sample auf [0, VPH_MAX] (UpdateFlowHistory) —
+            // alles ausserhalb ist Korruption und wird auf den naechstgelegenen gueltigen Wert geheilt.
+            for (int i = 0; i < HISTORY_SIZE; i++)
+            {
+                float v = GetValueAtIndex(i);
+                if (float.IsNaN(v) || float.IsInfinity(v) || v < 0f) SetValueAtIndex(i, 0f);
+                else if (v > VPH_MAX) SetValueAtIndex(i, VPH_MAX);
+            }
         }
         
         /// <summary>Reset all fields to clean initial state</summary>

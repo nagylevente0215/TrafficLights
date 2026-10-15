@@ -53,7 +53,7 @@
   CustomPedestrianDurationMultiplierSuffix: "x",
   AllowTurningOnRed: "Erlaube abbiegen bei Rot",
   AllowTurningOnRedShort: "Rot abbiegen",
-  CanaryBuildWarning: "Bitte beachte, dass du ein Canary-Build verwenden, das mit größerer Wahrscheinlichkeit spiel- oder speicherschädigende Bugs enthält und nur zum Testen gedacht ist. Verwenden Sie diesen Build NICHT für den normalen Spielbetrieb.",
+  CanaryBuildWarning: "Bitte beachte, dass du einen Canary-Build verwendest, der mit größerer Wahrscheinlichkeit spiel- oder speicherschädigende Bugs enthält und nur zum Testen gedacht ist. Verwende diesen Build NICHT für den normalen Spielbetrieb.", // Loca-Audit 2026-10-13: Grammatik (verwendest / einen..der / Anrede du statt Sie)
   LdtMigrationNotice: "Lane Direction Tool has now been retired and succeeded by Traffic mod from krzychu124. Please install the Traffic mod, and it will automatically transfer your current lane settings to it. Click for more details (Open in a web browser).",
   LdtRetirementNotice: "Lane Direction Tool has now been retired and succeeded by Traffic mod from krzychu124. Thank you for using LDT.",
   
@@ -956,6 +956,11 @@
   DEPOT_ZONES_Max: "Max",
   DEPOT_ZONES_MaxShort: "Max",  // Für Subtitle
   DEPOT_ZONES_ChartNow: "jetzt",  // V401.57: Live bar label
+  // V459.1.4 (DZA-4): Zonen-Karte - Depot-Sicht heisst jetzt 'Unterwegs' + Aufschluesselung (auf Zonen-Linien / Rueckkehr / andere)
+  DEPOT_ZONES_VehiclesOut: "Unterwegs",
+  DEPOT_ZONES_OnZoneLines: "auf Zonen-Linien",
+  DEPOT_ZONES_ReturningVehicles: "Rückkehr/Wartung",
+  DEPOT_ZONES_OtherVehicles: "andere",
 
   // V401.72: Dashboard Redesign
   DEPOT_ZONES_SystemStatus: "Systemstatus",
@@ -1098,7 +1103,7 @@
   FR_GreenWaveNoneHint: "Im aktuellen Ausschnitt gibt es keine Grüne-Welle-Korridore. Sie entstehen, sobald Ampeln in TTE zu einer Sync-Gruppe zusammengeschaltet sind.", // V442.34: Erklaerzeile unter der GW-Kachel, wenn im Ausschnitt keine Korridore liegen
   // V442.31: Slider "Anzahl Gebiete" unter der Hotspot-Kachel (Label + Info-Banner-Text)
   FR_HotspotLimit: "Anzahl Gebiete",
-  FR_TT_HotspotLimit: "Legt fest, wie viele der gefragtesten Zielgebiete angezeigt werden. "+" am Zähler heißt: Es gibt noch weitere.",
+  FR_TT_HotspotLimit: "Legt fest, wie viele der gefragtesten Zielgebiete angezeigt werden. \"+\" am Zähler heißt: Es gibt noch weitere.", // Loca-Audit 2026-10-13: innere Anfuehrungszeichen escaped (vorher String-Verkettung, das Plus-Zeichen fehlte im UI)
 
   // V442.55: Simulationseinstellungen Panel
   SIM_MenuButton: "Simulationseinstellungen",

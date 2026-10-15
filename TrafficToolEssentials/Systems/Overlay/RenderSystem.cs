@@ -1,4 +1,4 @@
-// Colossal.Core, Version=0.0.0.0, Culture=neutral, PublicKeyToken=null
+﻿// Colossal.Core, Version=0.0.0.0, Culture=neutral, PublicKeyToken=null
 // Colossal.GizmosSystem
 // Decompiled with ICSharpCode.Decompiler 8.1.1.7464
 // V350: Added AddLine() and AddFilledPolygon() for P+R Zone visualization

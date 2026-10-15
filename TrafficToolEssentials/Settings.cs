@@ -622,7 +622,10 @@ public class TrafficToolEssentialsSettings : ModSetting
             {
                 return;
             }
-            EntityQuery entityQuery = Mod.m_World.EntityManager.CreateEntityQuery(ComponentType.ReadOnly<Game.Net.TrafficLights>());
+            // V445.4 (Audit M-6): EntityManager.CreateEntityQuery ist — anders als SystemBase.GetEntityQuery —
+            // NICHT gecacht und muss disposed werden (Vanilla-Muster: Decomp OutsideConnectionInitializeSystem.cs:275
+            // "entityQuery.Dispose()"); vorher ein Query-Leak pro Klick (der Kompat-Toggle ruft diesen Setter ebenfalls).
+            using EntityQuery entityQuery = Mod.m_World.EntityManager.CreateEntityQuery(ComponentType.ReadOnly<Game.Net.TrafficLights>());
             Mod.m_World.EntityManager.AddComponent<Game.Common.Updated>(entityQuery);
         }
     }

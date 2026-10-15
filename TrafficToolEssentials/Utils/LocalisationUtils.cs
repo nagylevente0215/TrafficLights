@@ -91,9 +91,11 @@ public class LocalisationUtils
         }
     }
 
+    // V453.0 (E-3): TryGetValue statt ContainsKey+Indexer (ein Lookup statt zwei)
     public static string GetAutoLocale(string locale, string culture)
     {
-        if (m_SupportedCultures.ContainsKey(locale) && m_SupportedCultures[locale].Contains(culture)) {
+        if (m_SupportedCultures.TryGetValue(locale, out var cultures) && cultures.Contains(culture))
+        {
             return culture;
         }
         if (m_SupportedLocales.Contains(locale))
@@ -108,20 +110,22 @@ public class LocalisationUtils
         m_ActiveDictionary = m_Dictionary;
     }
 
+    // V453.0 (E-3): TryGetValue statt ContainsKey+Indexer (ein Lookup statt zwei)
     public static string GetActiveString(string key)
     {
-        if (m_ActiveDictionary != null && m_ActiveDictionary.ContainsKey(key))
+        if (m_ActiveDictionary != null && m_ActiveDictionary.TryGetValue(key, out var value))
         {
-            return m_ActiveDictionary[key];
+            return value;
         }
         return key;
     }
 
+    // V453.0 (E-3): TryGetValue statt ContainsKey+Indexer (ein Lookup statt zwei)
     public string GetString(string key)
     {
-        if (m_Dictionary.ContainsKey(key))
+        if (m_Dictionary.TryGetValue(key, out var value))
         {
-            return m_Dictionary[key];
+            return value;
         }
         return key;
     }

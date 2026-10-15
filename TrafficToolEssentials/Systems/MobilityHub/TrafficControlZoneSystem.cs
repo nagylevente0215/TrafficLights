@@ -1,4 +1,4 @@
-#if TCZ_ENABLED
+﻿#if TCZ_ENABLED
 using System.Collections.Generic;
 using C2VM.TrafficToolEssentials.Components;
 using Colossal.Serialization.Entities;

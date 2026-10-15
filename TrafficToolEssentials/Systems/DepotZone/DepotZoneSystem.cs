@@ -1,4 +1,4 @@
-using System.Collections.Generic;
+﻿using System.Collections.Generic;
 using System.Text;
 using C2VM.TrafficToolEssentials.Components;
 using Colossal.Serialization.Entities;
@@ -85,13 +85,19 @@ public partial class DepotZoneSystem : GameSystemBase
     private ComponentLookup<ParkedCar> m_ParkedCarLookup;                    // Geparkte Autos
     private ComponentLookup<ParkedTrain> m_ParkedTrainLookup;                // Geparkte Züge
     private ComponentLookup<Game.Vehicles.PublicTransport> m_PublicTransportLookup;  // V401.52b: DummyTraffic filter
+    // V459.1.4 (DZA-4): Lookups fuer die Aufschluesselung "auf Zonen-Linien / Rueckkehr / andere" (alle RO, in OnCreate registriert
+    // => das CompleteDependency() in GetZoneVehicleStats deckt sie mit ab, DZA-8)
+    private ComponentLookup<Game.Vehicles.CargoTransport> m_CargoTransportLookup;     // Cargo-Flags (Returning/Abandon/Wartung/Dummy)
+    private ComponentLookup<Game.Routes.CurrentRoute> m_CurrentRouteLookup;           // Linie, auf der das Fahrzeug faehrt
+    private ComponentLookup<LineDepotZoneAssignment> m_LineAssignmentLookup;          // Zonen-Zuweisung dieser Linie
 
     // V401.53: Activity history constants moved to DepotZoneData (persisted in component)
 
     // V401.50: Vehicle stats cache to avoid per-frame recalculation
-    // Key: zoneId, Value: (active, max, timestamp)
-    private Dictionary<int, (int active, int max, float timestamp)> m_VehicleStatsCache
-        = new Dictionary<int, (int, int, float)>();
+    // Key: zoneId, Value: (active, max, onLines, returning, other, timestamp)
+    // V459.1.4 (DZA-4): active == onLines + returning + other (per Konstruktion in GetZoneVehicleStats, nie separat gezaehlt)
+    private Dictionary<int, (int active, int max, int onLines, int returning, int other, float timestamp)> m_VehicleStatsCache
+        = new Dictionary<int, (int, int, int, int, int, float)>();
     private const float VEHICLE_STATS_CACHE_TTL = 1.0f;  // 1 second real-time
 
     // =========================================================================
@@ -200,6 +206,9 @@ public partial class DepotZoneSystem : GameSystemBase
         m_ParkedCarLookup = GetComponentLookup<ParkedCar>(true);
         m_ParkedTrainLookup = GetComponentLookup<ParkedTrain>(true);
         m_PublicTransportLookup = GetComponentLookup<Game.Vehicles.PublicTransport>(true);  // V401.52b
+        m_CargoTransportLookup = GetComponentLookup<Game.Vehicles.CargoTransport>(true);    // V459.1.4 (DZA-4)
+        m_CurrentRouteLookup = GetComponentLookup<Game.Routes.CurrentRoute>(true);          // V459.1.4 (DZA-4)
+        m_LineAssignmentLookup = GetComponentLookup<LineDepotZoneAssignment>(true);         // V459.1.4 (DZA-4)
 
         Mod.LogDebug("[DepotZoneSystem] V401.52: System created with zone-depot cache + activity tracking"); // V442.41: DEBUG (Boot-Spur)
     }
@@ -489,6 +498,13 @@ public partial class DepotZoneSystem : GameSystemBase
                 }
             }
 
+            // V449.0 (Audit B-4): Doppelte m_ZoneId (zwei Zone-Entities mit derselben Id) ueberschrieb die
+            // Persistent-Liste der ersten Zone ohne Dispose => Leak je Rebuild (alle ~2 s per Force-Refresh).
+            // Erreichbar: m_NextZoneId wird nicht serialisiert, sondern per RecoverNextZoneId rekonstruiert —
+            // Saves aus Staenden vor dieser Recovery konnten nach Load + neuer Zone Duplikate anlegen. Die
+            // Zuweisung selbst bleibt (zweite Zone gewinnt, wie bisher); nur die alte Liste wird freigegeben.
+            if (m_ZoneIdToDepots.TryGetValue(zoneData.m_ZoneId, out var staleList) && staleList.IsCreated)
+                staleList.Dispose();
             m_ZoneIdToDepots[zoneData.m_ZoneId] = depotList;
         }
 
@@ -552,7 +568,8 @@ public partial class DepotZoneSystem : GameSystemBase
         int zoneId = m_NextZoneId++;
         var zoneData = DepotZoneData.Create(zoneId, color);
         zoneData.m_PointCount = (byte)points.Count;
-        zoneData.m_Centroid = centroid;
+        // V448.0: m_Centroid wird nicht mehr gesetzt (DZD Schema 4: nicht serialisiert, kein Leser — V447.0 O-DZD);
+        // das lokale centroid dient nur noch dem Log unten.
         EntityManager.AddComponentData(zoneEntity, zoneData);
 
         // Add polygon points buffer
@@ -625,6 +642,10 @@ public partial class DepotZoneSystem : GameSystemBase
     /// <summary>
     /// V401.26: Clear all line assignments for a specific zone ID.
     /// Called when a zone is deleted to prevent lines from being stuck.
+    /// V459.1.2 (DZA-2): "Zuweisung loeschen" heisst jetzt die KOMPONENTE ENTFERNEN — die Linie ist danach genauso
+    /// "nicht zugewiesen" wie eine, die nie eine Zuweisung hatte. Frueher blieb die Komponente mit ZoneId 0 stehen und das
+    /// Filter-Praedikat behandelte "Komponente vorhanden" als "zugewiesen" (die Linie war fuer alle Zonen-Depots gesperrt,
+    /// auch fuer offene). Dieselbe Entfernung macht die UI bei zoneId 0 (UISystem.SetLineDepotZone).
     /// </summary>
     private int ClearLineAssignmentsForZone(int zoneId)
     {
@@ -644,9 +665,8 @@ public partial class DepotZoneSystem : GameSystemBase
 
             if (assignment.m_AssignedZoneId == zoneId)
             {
-                // Clear the assignment
-                assignment.ClearAssignment();
-                EntityManager.SetComponentData(lineEntity, assignment);
+                // Clear the assignment (V459.1.2: Komponente entfernen; `entities` ist ein Snapshot, die Iteration bleibt gueltig)
+                EntityManager.RemoveComponent<LineDepotZoneAssignment>(lineEntity);
                 clearedCount++;
 
                 if (Mod.IsDebugLoggingEnabled) Mod.LogDebug($"[DepotZoneSystem] V401.28: Cleared zone assignment for line {lineEntity.Index}"); // V426.115: Level+Konsistenz-Fix (IsDebugLogging/LogInfo -> Mod.IsDebugLoggingEnabled/LogDebug)
@@ -801,10 +821,8 @@ public partial class DepotZoneSystem : GameSystemBase
 
         var zoneData = EntityManager.GetComponentData<DepotZoneData>(zoneEntity);
         // V426.108 (DZD-1): UTF-8 truncation guard (FixedString64Bytes max 61 UTF-8 bytes)
-        string safeName = name?.Trim() ?? "";
-        while (safeName.Length > 0 && System.Text.Encoding.UTF8.GetByteCount(safeName) > 61)
-            safeName = C2VM.TrafficToolEssentials.Utils.StringUtils.TrimLastCodePoint(safeName); // V443.43: Surrogate-safe
-        zoneData.m_ZoneName = new FixedString64Bytes(safeName);
+        // V447.0: Formel-Quelle StringUtils.TruncateToFixedString64 (vorher die V443.43-Schleife inline)
+        zoneData.m_ZoneName = new FixedString64Bytes(C2VM.TrafficToolEssentials.Utils.StringUtils.TruncateToFixedString64(name?.Trim()));
         EntityManager.SetComponentData(zoneEntity, zoneData);
         m_ZoneDataVersion++;  // V401.88: Notify overlay system
         return true;
@@ -882,18 +900,42 @@ public partial class DepotZoneSystem : GameSystemBase
     /// - MAX: From TransportDepotData.m_VehicleCapacity (combined with upgrades)
     /// - ACTIVE: Vehicles WITHOUT ParkedCar/ParkedTrain components (on route)
     /// Results are cached for 1 second to avoid per-frame recalculation.
+    ///
+    /// V459.1.4 (DZA-4): ACTIVE ist die Depot-Sicht (Slots "draussen", wie TransportDepotAISystem.cs:264-347 sie fuehrt) —
+    /// NICHT "Fahrzeuge der Linien dieser Zone": es zaehlt jedes nicht geparkte Eigentums-Fahrzeug der Zonen-Depots, egal auf
+    /// welcher Linie und in welchem Zustand. Damit die Differenz zu den Linien-Fahrzeugen kein Raetsel bleibt, wird ACTIVE
+    /// aufgeschluesselt:
+    /// - onLines:   faehrt auf einer Linie, die dieser Zone aktiv zugewiesen ist,
+    /// - returning: Rueckkehr/Aufgabe der Linie/Wartung (PublicTransport- bzw. CargoTransport-Flags Returning|AbandonRoute|RequiresMaintenance),
+    /// - other:     alles uebrige (Fremdlinie, keine Route, Re-Tasking, Depots anderen Typs im Polygon). V459.4 (DZA-5): Re-Tasking-Fremdlinien
+    ///              entstehen nicht mehr neu (DepotZoneRetaskGuardSystem); bei geschlossenen Zonen ist "other" ein Abbau-Bestand (Alt-Flotte),
+    ///              kein Dauerzustand. V459.4.2: Es gibt keinen aktiven Rueckruf (der Reconcile-Durchlauf des DepotZoneDispatchSystem ist
+    ///              entfernt, Begruendung: Klassenkommentar DepotZoneDispatchSystem.Retask.cs) — der Abbau geschieht allein ueber den
+    ///              normalen Umlauf der Fahrzeuge (sie verlassen ihre Linie z. B. bei Wartung), "other" sinkt also langsam statt sofort. Fahrzeuge einer OFFENEN Zone auf unzugewiesenen Linien sind erlaubt, zaehlen hier aber
+    ///              (noch) als "other" (gemeldet, nicht Teil von DZA-5).
+    /// active == onLines + returning + other gilt PER KONSTRUKTION (active wird nie separat gezaehlt).
     /// </summary>
-    public (int active, int max) GetZoneVehicleStats(int zoneId)
+    public (int active, int max, int onLines, int returning, int other) GetZoneVehicleStats(int zoneId)
     {
         // V401.50: Check cache first (1 second TTL)
         float now = UnityEngine.Time.realtimeSinceStartup;
         if (m_VehicleStatsCache.TryGetValue(zoneId, out var cached) &&
             (now - cached.timestamp) < VEHICLE_STATS_CACHE_TTL)
         {
-            return (cached.active, cached.max);
+            return (cached.active, cached.max, cached.onLines, cached.returning, cached.other);
         }
 
         EnsureZoneDepotCacheValid();
+
+        // V459.1.8 (DZA-8): Job-Fences der von diesem System registrierten Lookup-Typen abschliessen, BEVOR wir main-thread
+        // lesen. DepotZoneSystem.OnUpdate ist leer und das System steht nicht in der Update-Liste (Mod.cs) — es gab nie einen
+        // Fence fuer diese Lookups, obwohl Vanilla-JOBS sie schreiben: Game.Vehicles.ReferencesSystem haelt einen RW-
+        // BufferLookup<OwnedVehicle> in einem Job (ReferencesSystem.cs:265; Buffer-Umbau beim Spawn/Despawn), die Fahrzeug-AI-
+        // Jobs schreiben PublicTransport.m_State. Ein Buffer-Realloc waehrend des Lesens ist im Editor eine Safety-Exception,
+        // im Player ein stilles Race. Dieselbe Klasse und dasselbe Muster wie V443.44 in DepotZoneDispatchSystem.OnUpdate
+        // (CompleteDependency VOR den Lookup-Zugriffen); alle Lookups sind in OnCreate registriert. Kosten: hoechstens einmal
+        // pro Sekunde und Zone (der TTL-Cache oben faengt den Rest ab).
+        CompleteDependency();
 
         // V401.52: Update all required lookups
         m_OwnedVehicleLookup.Update(this);
@@ -903,14 +945,19 @@ public partial class DepotZoneSystem : GameSystemBase
         m_ParkedCarLookup.Update(this);
         m_ParkedTrainLookup.Update(this);
         m_PublicTransportLookup.Update(this);
+        m_CargoTransportLookup.Update(this);   // V459.1.4
+        m_CurrentRouteLookup.Update(this);     // V459.1.4
+        m_LineAssignmentLookup.Update(this);   // V459.1.4
 
-        int totalActive = 0;
         int totalMax = 0;
+        int onLines = 0;
+        int returning = 0;
+        int other = 0;
 
         if (!TryGetCachedDepotsInZone(zoneId, out var depots) || !depots.IsCreated)
         {
-            m_VehicleStatsCache[zoneId] = (0, 0, now);
-            return (0, 0);
+            m_VehicleStatsCache[zoneId] = (0, 0, 0, 0, 0, now);
+            return (0, 0, 0, 0, 0);
         }
 
         foreach (var depot in depots)
@@ -951,28 +998,78 @@ public partial class DepotZoneSystem : GameSystemBase
                 {
                     if (!EntityManager.Exists(owned.m_Vehicle)) continue;
 
-                    // V401.52b: Skip DummyTraffic (test traffic, outside connections)
-                    if (m_PublicTransportLookup.TryGetComponent(owned.m_Vehicle, out var pt) &&
-                        (pt.m_State & Game.Vehicles.PublicTransportFlags.DummyTraffic) != 0)
+                    switch (ClassifyDepotVehicle(owned.m_Vehicle, zoneId))
                     {
-                        continue;
-                    }
-
-                    // V401.52: Vehicle is ACTIVE if it has NEITHER ParkedCar NOR ParkedTrain
-                    bool isParked = m_ParkedCarLookup.HasComponent(owned.m_Vehicle) ||
-                                   m_ParkedTrainLookup.HasComponent(owned.m_Vehicle);
-
-                    if (!isParked)
-                    {
-                        totalActive++;
+                        case VehicleBucket.OnZoneLines: onLines++; break;
+                        case VehicleBucket.Returning:   returning++; break;
+                        case VehicleBucket.Other:       other++; break;
+                        // VehicleBucket.Skip: geparkt oder DummyTraffic => nicht aktiv
                     }
                 }
             }
         }
 
+        // V459.1.4: active wird NICHT separat gezaehlt, sondern aus den drei Eimern summiert (Invariante per Konstruktion)
+        int totalActive = onLines + returning + other;
+
         // V401.50: Cache result
-        m_VehicleStatsCache[zoneId] = (totalActive, totalMax, now);
-        return (totalActive, totalMax);
+        m_VehicleStatsCache[zoneId] = (totalActive, totalMax, onLines, returning, other, now);
+        return (totalActive, totalMax, onLines, returning, other);
+    }
+
+    /// <summary>V459.1.4 (DZA-4): Wohin ein Depot-Fahrzeug in GetZoneVehicleStats zaehlt. Skip = nicht aktiv (geparkt/DummyTraffic).</summary>
+    private enum VehicleBucket { Skip, OnZoneLines, Returning, Other }
+
+    /// <summary>
+    /// V459.1.4 (DZA-4): Ordnet ein Eigentums-Fahrzeug eines Zonen-Depots genau EINEM Eimer zu. Reihenfolge:
+    /// 1. DummyTraffic (Test-/Aussenverbindungs-Verkehr) => Skip. V401.52b kannte nur PublicTransport; TDAI ueberspringt es fuer
+    ///    PublicTransport UND CargoTransport (TransportDepotAISystem.cs:271/279) — jetzt gleich.
+    /// 2. geparkt (ParkedCar/ParkedTrain) => Skip (V401.52: "aktiv" = nicht geparkt).
+    /// 3. Rueckkehr/Linie aufgegeben/Wartung => Returning (Fahrzeug faehrt zum Depot bzw. ist in Wartung, egal welche Linie).
+    /// 4. faehrt auf einer Linie mit aktiver Zuweisung an DIESE Zone => OnZoneLines.
+    /// 5. sonst => Other (Fremdlinie, Re-Tasking, keine Route, fremder Depot-Typ im Polygon; Details zum Abbau s. GetZoneVehicleStats).
+    /// </summary>
+    private VehicleBucket ClassifyDepotVehicle(Entity vehicle, int zoneId)
+    {
+        const Game.Vehicles.PublicTransportFlags ptLeaving =
+            Game.Vehicles.PublicTransportFlags.Returning |
+            Game.Vehicles.PublicTransportFlags.AbandonRoute |
+            Game.Vehicles.PublicTransportFlags.RequiresMaintenance;
+        const Game.Vehicles.CargoTransportFlags cargoLeaving =
+            Game.Vehicles.CargoTransportFlags.Returning |
+            Game.Vehicles.CargoTransportFlags.AbandonRoute |
+            Game.Vehicles.CargoTransportFlags.RequiresMaintenance;
+
+        bool leaving = false;
+        if (m_PublicTransportLookup.TryGetComponent(vehicle, out var publicTransport))
+        {
+            if ((publicTransport.m_State & Game.Vehicles.PublicTransportFlags.DummyTraffic) != 0)
+                return VehicleBucket.Skip;
+            leaving = (publicTransport.m_State & ptLeaving) != 0;
+        }
+        else if (m_CargoTransportLookup.TryGetComponent(vehicle, out var cargoTransport))
+        {
+            if ((cargoTransport.m_State & Game.Vehicles.CargoTransportFlags.DummyTraffic) != 0)
+                return VehicleBucket.Skip;
+            leaving = (cargoTransport.m_State & cargoLeaving) != 0;
+        }
+
+        // V401.52: Vehicle is ACTIVE if it has NEITHER ParkedCar NOR ParkedTrain
+        if (m_ParkedCarLookup.HasComponent(vehicle) || m_ParkedTrainLookup.HasComponent(vehicle))
+            return VehicleBucket.Skip;
+
+        if (leaving)
+            return VehicleBucket.Returning;
+
+        if (m_CurrentRouteLookup.TryGetComponent(vehicle, out var currentRoute) &&
+            m_LineAssignmentLookup.TryGetComponent(currentRoute.m_Route, out var lineAssignment) &&
+            lineAssignment.IsRestrictionActive &&
+            lineAssignment.m_AssignedZoneId == zoneId)
+        {
+            return VehicleBucket.OnZoneLines;
+        }
+
+        return VehicleBucket.Other;
     }
 
     /// <summary>
@@ -1028,7 +1125,8 @@ public partial class DepotZoneSystem : GameSystemBase
             if (zoneData.ShouldCaptureActivity(normalizedTime, out bool isNewDay))
             {
                 // Get current active vehicles (uses cached stats)
-                var (active, _) = GetZoneVehicleStats(zoneData.m_ZoneId);
+                // V459.1.4: Die 48h-Historie speichert weiter die Depot-Sicht "active" (Semantik und Schema unveraendert)
+                var (active, _, _, _, _) = GetZoneVehicleStats(zoneData.m_ZoneId);
 
                 // Update day counter on day wrap
                 if (isNewDay)
@@ -1104,8 +1202,8 @@ public partial class DepotZoneSystem : GameSystemBase
         point.m_Position = newPosition;
         buffer[vertexIndex] = point;
 
-        // Centroid neu berechnen + Cache invalidieren
-        RecalculateCentroid(zoneEntity);
+        // PointCount synchron halten + Cache invalidieren (V448.0: kein Centroid mehr)
+        SyncZonePointCount(zoneEntity);
         m_ZoneDataVersion++;
         InvalidateZoneDepotCache();  // V407: Zone geometry changed
 
@@ -1184,7 +1282,7 @@ public partial class DepotZoneSystem : GameSystemBase
             buffer[i] = p;
         }
 
-        RecalculateCentroid(zoneEntity);
+        SyncZonePointCount(zoneEntity); // V448.0: ex RecalculateCentroid
         m_ZoneDataVersion++;
         InvalidateZoneDepotCache();  // V407: Zone geometry changed
 
@@ -1258,7 +1356,7 @@ public partial class DepotZoneSystem : GameSystemBase
             buffer[i] = p;
         }
 
-        RecalculateCentroid(zoneEntity);
+        SyncZonePointCount(zoneEntity); // V448.0: ex RecalculateCentroid
         m_ZoneDataVersion++;
         InvalidateZoneDepotCache();  // V407: Zone geometry changed
 
@@ -1336,9 +1434,12 @@ public partial class DepotZoneSystem : GameSystemBase
     }
 
     /// <summary>
-    /// V402.7.3: Recalculate zone centroid using shared temp list (zero GC).
+    /// V402.7.3: hiess RecalculateCentroid (shared temp list, zero GC). V448.0: umbenannt — DepotZoneData.m_Centroid
+    /// wird nicht mehr geschrieben (Schema 4: nicht serialisiert, kein Leser, V447.0 O-DZD); uebrig bleibt der
+    /// V426.97-PointCount-Sync, den alle drei Vertex-Pfade (Set/Insert/DeleteZoneVertex) hier zentral durchlaufen.
+    /// Der alte Name haette gelogen (Doktrin: stale Namen sind aktive Fallen).
     /// </summary>
-    public void RecalculateCentroid(Entity zoneEntity)
+    public void SyncZonePointCount(Entity zoneEntity)
     {
         if (!EntityManager.HasComponent<DepotZoneData>(zoneEntity)) return;
         if (!EntityManager.HasBuffer<DepotZonePoint>(zoneEntity)) return;
@@ -1348,11 +1449,10 @@ public partial class DepotZoneSystem : GameSystemBase
         if (points == null || points.Count < 3) return;
 
         var zoneData = EntityManager.GetComponentData<DepotZoneData>(zoneEntity);
-        zoneData.m_Centroid = CalculateCentroid(points);
         // V426.97 (B1/H1-1): m_PointCount mit der echten Buffer-Länge synchron halten. Wird bei
         // CreateZone gesetzt, aber InsertZoneVertex/DeleteZoneVertex aktualisierten es bisher nicht →
         // staler Wert wandert in den Spielstand (serialisiert in DepotZoneData, Z.226). Hier zentral
-        // (beide Vertex-Pfade laufen durch RecalculateCentroid); (byte)points.Count ist IMMER korrekt
+        // (beide Vertex-Pfade laufen durch SyncZonePointCount); (byte)points.Count ist IMMER korrekt
         // (max 20 Punkte → kein Overflow). Kein Schema-Change nötig — nur der Wert wird akkurat.
         zoneData.m_PointCount = (byte)points.Count;
         EntityManager.SetComponentData(zoneEntity, zoneData);
@@ -1667,6 +1767,12 @@ public partial class DepotZoneSystem : GameSystemBase
     }
 
     // V426.108 (STALE-ZONE-1): Remove LineDepotZoneAssignments referencing deleted zones
+    // V459.1.2 (DZA-2): "Zuweisung entfernen" = Komponente entfernen (s. ClearLineAssignmentsForZone). Zusaetzlich MIGRATION:
+    // Bestands-Saves tragen Komponenten mit ZoneId 0 ("keine Zone" per UI / Zonen-Loeschung / -Deaktivierung hinterliess sie bis
+    // V458 als Dauerzustand). Sie tragen keine Information (0 = keine Zuweisung), machten die Linie aber im Filter-Praedikat zu
+    // einer "zugewiesenen" und hielten RequireForUpdate(DepotZoneDispatchSystem) wahr — die Zone blieb "tot" (Depots exklusiv
+    // fuer niemanden), obwohl keine Linie mehr zugewiesen war. Verlustfrei und rueckwaertskompatibel (eine aeltere TTE-Version
+    // behandelt eine fehlende Komponente wie "nicht zugewiesen"); der naechste Save enthaelt die Komponente nicht mehr.
     private void CleanupOrphanedAssignments()
     {
         using var zoneEntities = m_ZoneQuery.ToEntityArray(Allocator.Temp);
@@ -1680,15 +1786,20 @@ public partial class DepotZoneSystem : GameSystemBase
 
         using var lineEntities = m_LineAssignmentQuery.ToEntityArray(Allocator.Temp);
         int cleaned = 0;
+        int migrated = 0;
 
         for (int i = 0; i < lineEntities.Length; i++)
         {
             var assignment = EntityManager.GetComponentData<LineDepotZoneAssignment>(lineEntities[i]);
             if (assignment.m_AssignedZoneId > 0 && !validZoneIds.Contains(assignment.m_AssignedZoneId))
             {
-                assignment.ClearAssignment();
-                EntityManager.SetComponentData(lineEntities[i], assignment);
+                EntityManager.RemoveComponent<LineDepotZoneAssignment>(lineEntities[i]);
                 cleaned++;
+            }
+            else if (assignment.m_AssignedZoneId <= 0)
+            {
+                EntityManager.RemoveComponent<LineDepotZoneAssignment>(lineEntities[i]);
+                migrated++;
             }
         }
 
@@ -1696,6 +1807,8 @@ public partial class DepotZoneSystem : GameSystemBase
 
         if (cleaned > 0)
             Mod.LogInfo($"[DepotZoneSystem] V426.108 STALE-ZONE-1: Cleaned {cleaned} orphaned zone assignments");
+        if (migrated > 0)
+            Mod.LogInfo($"[DepotZoneSystem] V459.1.2 DZA-2: Removed {migrated} zone-less assignment component(s) (ZoneId 0) - lines count as unassigned now");
     }
 
     private void RecoverNextZoneId()

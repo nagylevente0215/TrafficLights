@@ -1,4 +1,4 @@
-using Unity.Entities;
+﻿using Unity.Entities;
 using Unity.Collections;
 using Colossal.Serialization.Entities;
 
@@ -12,7 +12,8 @@ namespace C2VM.TrafficToolEssentials.Components
     public struct TransitHistoryComponent : IComponentData, ISerializable
     {
         // Schema version for save/load migration
-        private const int CURRENT_SCHEMA = 1;
+        // V448.0: Schema 2 — Laengen-Praefix (PTH-V426.110-Muster), Feldlayout identisch zu Schema 1
+        private const int CURRENT_SCHEMA = 2;
 
         // Mini history: 60 minutes at 5-min intervals = 12 values max
         public FixedList64Bytes<int> PassengerMiniHistory;
@@ -35,6 +36,8 @@ namespace C2VM.TrafficToolEssentials.Components
         {
             // Schema version first
             writer.Write(CURRENT_SCHEMA);
+            // V448.0: Laengen-Praefix — die drei Listen sind variabel lang, deshalb dynamisch (Formel-Quelle ComputePayloadLength)
+            writer.Write(ComputePayloadLength());
 
             // Timing + state
             writer.Write(LastMiniCaptureTime);
@@ -61,12 +64,43 @@ namespace C2VM.TrafficToolEssentials.Components
                 writer.Write(PassengerHistory48h[i]);
         }
 
+        /// <summary>
+        /// V448.0: Schema 2 payload (nach dem Laengen-Praefix) = 4 (LastMiniCaptureTime) + 4 (Last48hCaptureTime)
+        /// + 4 (CachedMax48h) + 1 (Initialized) + 3 x [1 Laengen-byte + Length x 4 (int)] = 16 + 4 x Summe der
+        /// Listenlaengen; Maximum 16 + 4 x (15 + 15 + 31) = 260 (Kapazitaeten FixedList64/64/128Bytes von int).
+        /// Muss die Write-Reihenfolge in Serialize bitgenau spiegeln (Serialize kappt die Laengen auf byte — bei
+        /// Kapazitaet &lt;= 31 nie wirksam, deshalb hier ungekappt gleichwertig).
+        /// </summary>
+        private ushort ComputePayloadLength()
+        {
+            int n = 4 + 4 + 4 + 1;
+            n += 1 + 4 * PassengerMiniHistory.Length;
+            n += 1 + 4 * WaitingMiniHistory.Length;
+            n += 1 + 4 * PassengerHistory48h.Length;
+            return (ushort)n;
+        }
+
         public void Deserialize<TReader>(TReader reader) where TReader : IReader
         {
             // Read schema version
             reader.Read(out int schema);
 
-            if (schema == 1)
+            // V448.0: Schema 2+ traegt einen Laengen-Praefix. Unbekanntes kuenftiges Schema: byte-genau drainen und
+            // zuruecksetzen — ersetzt fuer alles >= 2 den Layout-Drain im else-Zweig, der nur layout-GLEICHE fremde
+            // Schemas deckte (V442.95-Praezisierung, dort als Pflicht vor dem naechsten Bump notiert: erledigt).
+            // Schema 1 (Bestands-Saves) liest ohne Praefix wie bisher; Schema 2 hat dasselbe Feldlayout.
+            if (schema >= 2)
+            {
+                reader.Read(out ushort payloadLength);
+                if (schema != CURRENT_SCHEMA)
+                {
+                    for (int i = 0; i < payloadLength; i++) reader.Read(out byte _);
+                    ResetToCleanState();
+                    return;
+                }
+            }
+
+            if (schema == 1 || schema == CURRENT_SCHEMA)
             {
                 // Timing + state
                 reader.Read(out LastMiniCaptureTime);
@@ -130,6 +164,8 @@ namespace C2VM.TrafficToolEssentials.Components
                 // das Schema-1-Layout). Ein künftiges Schema 2 mit anderen Feldern braucht das
                 // Längen-Präfix-Muster von PersistentTrafficHistory (V426.110), sonst wirft der
                 // Downgrade-Load trotzdem. Vor jedem THC-Schema-Bump: Präfix nachrüsten!
+                // V448.0: Praefix nachgeruestet (Schema 2, oben). Dieser Layout-Drain erreicht nur noch
+                // Schema <= 0 (Korruption — kein Build hat je 0 geschrieben) und bleibt als Mauer stehen.
                 reader.Read(out float _);   // LastMiniCaptureTime
                 reader.Read(out float _);   // Last48hCaptureTime
                 reader.Read(out int _);     // CachedMax48h

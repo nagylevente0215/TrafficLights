@@ -18,6 +18,9 @@ public struct CustomPhaseData : IBufferElementData, ISerializable
 
         EndPhasePrematurely = 1 << 4,
 
+        // V445.7-Doku: wirkt nur ueber m_BicycleLaneOccupied (s. Feld-Kommentar — im heutigen Spielstand praktisch 0)
+        // und das DynPhase-Gewicht in AccumulateDynPhaseDemand (multipliziert denselben Zaehler); die Panel-Checkbox ist
+        // damit faktisch wirkungslos. Bit bleibt: serialisiert (Options-uint), Entfernen waere ein Schema-Bruch.
         PrioritiseBicycle = 1 << 5,
 
         // V442.90 AUTOMATIC TAKEOVER (Zessons-Entscheid "entweder Slider ODER
@@ -56,8 +59,24 @@ public struct CustomPhaseData : IBufferElementData, ISerializable
 
     public ushort m_PedestrianLaneOccupied;
 
+    /// <summary>
+    /// V445.7-Doku: Einziger Schreiber ist CustomStateMachine.CalculatePriority fuer Node-Lanes MIT SecondaryLane-
+    /// Komponente. Seit CS2 Fahrrad-Kreuzungslanes als CarLanes (LaneFlags.BicyclesOnly) erzeugt, ist der Wert im
+    /// heutigen Spielstand praktisch 0: LaneSystem entfernt SecondaryLane von Object-Lanen (Decomp LaneSystem.cs:
+    /// 4823-4825 in CreateObjectLane — V445.9-Korrektur, hier stand "von JEDER selbst erzeugten Lane") und leitet aus
+    /// Secondary-Edge-Lanen keine Node-CarLane ab (:2062); nur SecondaryLaneSystem-Lanen tragen sie, und die bekommen
+    /// auch NODE-Owner (dessen Query deckt Nodes ab, SecondaryLaneSystem.cs:1895-1909, isNode :336) — aber NIE ein
+    /// LaneSignal (V445.9 [SICHER]: Vollgrep "LaneSignal" in SecondaryLaneSystem.cs = 0 Treffer), und CalculatePriority
+    /// sieht nur Signal-Lanen => der Schreiber ist unerreichbar, der Zweig bleibt als billige Mauer stehen.
+    /// SERIALISIERT (Schema 2) — Entfernen waere ein Schema-Bump.
+    /// </summary>
     public ushort m_BicycleLaneOccupied;
 
+    /// <summary>
+    /// V445.7-Doku (Opus M-4): NUR im Priority-Modus aktualisiert (CustomStateMachine.GetNextSignalGroup, Legacy-Zweig).
+    /// Im Sequential-Modus (GW-Mitglied, Selbstjustierung, User-Flag) verlaesst die Methode vorher — der Wert friert
+    /// auf dem letzten Priority-Stand ein; die UI-StatBox zeigt ihn dann eingefroren (rein kosmetisch). SERIALISIERT.
+    /// </summary>
     public float m_WeightedWaiting;
 
     public float m_TargetDuration;
@@ -172,10 +191,19 @@ public struct CustomPhaseData : IBufferElementData, ISerializable
 
     public float m_LearnedTargetDuration;
 
+    // V448.0: Schema 5 payload (nach dem Laengen-Praefix), Feldlayout identisch zu Schema 4:
+    // 12 x ushort (TurnsSinceLastRun, LowFlowTimer, LowPriorityTimer, Car-/PublicCar-/Track-/Pedestrian-/
+    // BicycleLaneOccupied, Minimum-/MaximumDuration, SavedMinimum-/SavedMaximumDuration) = 24 B
+    // + 12 x 4 B (CarFlow x/y/z, WeightedWaiting, TargetDuration, Priority, Options, TargetDurationMultiplier,
+    // LaneOccupiedMultiplier, IntervalExponent, SavedTargetDurationMultiplier, LearnedTargetDuration) = 48 B
+    // = 72 bytes. Wer ein Feld anhaengt, zieht diese Konstante UND die Aufzaehlung mit.
+    private const ushort SCHEMA5_PAYLOAD_LENGTH = 72;
+
     public void Serialize<TWriter>(TWriter writer) where TWriter : IWriter
     {
-        m_SchemaVersion = 4; // V442.96: learned target (3 = V442.90 takeover snapshot, 2 = V126 Bicycle Support)
+        m_SchemaVersion = 5; // V448.0: Laengen-Praefix (4 = V442.96 learned target, 3 = V442.90 takeover snapshot, 2 = V126 Bicycle Support)
         writer.Write(m_SchemaVersion);
+        writer.Write(SCHEMA5_PAYLOAD_LENGTH); // V448.0: Laengen-Praefix (PTH-V426.110-Muster), je Buffer-Element
         writer.Write(m_TurnsSinceLastRun);
         writer.Write(m_LowFlowTimer);
         writer.Write(m_LowPriorityTimer);
@@ -209,6 +237,8 @@ public struct CustomPhaseData : IBufferElementData, ISerializable
         writer.Write(m_SavedTargetDurationMultiplier);
         // Schema 4 (V442.96): learned target — appended at the END (same clean
         // forward-migration pattern as schema 3; no downgrade path, as always).
+        // V448.0: "as always" endet hier — ab Schema 5 draint ein Build >= V448.0 jedes kuenftige
+        // Schema per Laengen-Praefix (Phase faellt auf Initialisation()-Defaults statt Load-Fail).
         writer.Write(m_LearnedTargetDuration);
     }
 
@@ -216,6 +246,19 @@ public struct CustomPhaseData : IBufferElementData, ISerializable
     {
         Initialisation();
         reader.Read(out m_SchemaVersion);
+        // V448.0: Schema 5+ traegt einen Laengen-Praefix. Unbekanntes kuenftiges Schema: byte-genau drainen, die Phase
+        // behaelt die Initialisation()-Defaults (Min 2 / Max 300 / Faktoren 1, 1, 2 / PrioritiseTrack) — der Load gelingt
+        // statt mit ComponentSerializerException zu scheitern. Schema <= 4 hat KEINEN Praefix und laeuft unveraendert
+        // durch die gated Reads unten (Bestands-Saves bit-identisch).
+        if (m_SchemaVersion >= 5)
+        {
+            reader.Read(out ushort payloadLength);
+            if (m_SchemaVersion != 5)
+            {
+                for (int i = 0; i < payloadLength; i++) reader.Read(out byte _);
+                return;
+            }
+        }
         reader.Read(out m_TurnsSinceLastRun);
         reader.Read(out m_LowFlowTimer);
         reader.Read(out m_LowPriorityTimer);
@@ -272,20 +315,34 @@ public struct CustomPhaseData : IBufferElementData, ISerializable
         // (NaN-Target => Phase endet stets nach Minimum, User sieht nur "Phase zu kurz").
         if (float.IsNaN(m_TargetDuration) || float.IsInfinity(m_TargetDuration)) m_TargetDuration = 0f;
         if (float.IsNaN(m_WeightedWaiting) || float.IsInfinity(m_WeightedWaiting)) m_WeightedWaiting = 0f;
-        if (float.IsNaN(m_TargetDurationMultiplier) || float.IsInfinity(m_TargetDurationMultiplier)) m_TargetDurationMultiplier = 1f;
-        if (float.IsNaN(m_LaneOccupiedMultiplier) || float.IsInfinity(m_LaneOccupiedMultiplier)) m_LaneOccupiedMultiplier = 1f;
-        if (float.IsNaN(m_IntervalExponent) || float.IsInfinity(m_IntervalExponent)) m_IntervalExponent = 2f;
+        // V447.0 (Audit K3/K20): Formel-Quelle SanitizePhaseFactor — deckt jetzt auch NEGATIVE Werte (vorher nur
+        // NaN/Inf; Begruendung an der Methode). Fallbacks = die Defaults aus Initialisation().
+        m_TargetDurationMultiplier = SanitizePhaseFactor(m_TargetDurationMultiplier, 1f);
+        m_LaneOccupiedMultiplier = SanitizePhaseFactor(m_LaneOccupiedMultiplier, 1f);
+        m_IntervalExponent = SanitizePhaseFactor(m_IntervalExponent, 2f);
         // V442.90: the snapshot multiplier is a persisted user value with no
         // self-healing calculation path — same guard class as the three above.
-        if (float.IsNaN(m_SavedTargetDurationMultiplier) || float.IsInfinity(m_SavedTargetDurationMultiplier)) m_SavedTargetDurationMultiplier = 1f;
+        m_SavedTargetDurationMultiplier = SanitizePhaseFactor(m_SavedTargetDurationMultiplier, 1f);
         // V442.96: a NaN learned target would be restored verbatim on resume and then
         // clamped away — but 0 (= "never learned") is the honest guard value.
         if (float.IsNaN(m_LearnedTargetDuration) || float.IsInfinity(m_LearnedTargetDuration)) m_LearnedTargetDuration = 0f;
+        // V447.0 (Audit K3): m_CarFlow (Flow-Ring x/y/z) hatte keinen Guard — CalculateFlow schiebt jeden Tick
+        // z<-y<-x und nullt x, ein NaN heilt also in drei Ticks; bis dahin ist AverageCarFlow NaN, damit
+        // targetDuration NaN, "m_Timer <= NaN" nie wahr und die Phase laeuft in den LowFlow-Pfad. Drei Ticks
+        // Fehlverhalten fuer null Kosten vermeiden: nicht-endliche Komponenten auf 0 (komponentenweise —
+        // die gesunden Ring-Slots bleiben erhalten).
+        m_CarFlow = math.select(m_CarFlow, float3.zero, !math.isfinite(m_CarFlow));
+        // V447.0 (Audit K5): Setter-Invariante Min <= Max (CallUpdateCustomPhaseData zieht den jeweils anderen Wert
+        // nach) auch beim Lesen herstellen — Min gewinnt (konservativ: lieber eine laengere Phase als ein Max, das
+        // sie sofort abwuergt). Gilt ebenso fuer den Takeover-Snapshot, den DynPhaseRestorePhaseUserValues 1:1
+        // zurueckspielt.
+        if (m_MinimumDuration > m_MaximumDuration) m_MaximumDuration = m_MinimumDuration;
+        if (m_SavedMinimumDuration > m_SavedMaximumDuration) m_SavedMaximumDuration = m_SavedMinimumDuration;
     }
 
     private void Initialisation()
     {
-        m_SchemaVersion = 4; // V442.96
+        m_SchemaVersion = 5; // V448.0
         m_TurnsSinceLastRun = 0;
         m_LowFlowTimer = 0;
         m_LowPriorityTimer = 0;
@@ -326,6 +383,27 @@ public struct CustomPhaseData : IBufferElementData, ISerializable
     public CustomPhaseData()
     {
         Initialisation();
+    }
+
+    /// <summary>
+    /// V447.0 (Audit K3/K20): FORMEL-QUELLE fuer den Wertebereich der drei Phasen-Faktoren (m_TargetDurationMultiplier,
+    /// m_LaneOccupiedMultiplier, m_IntervalExponent) und des Snapshot-Multiplikators — gerufen von Deserialize und vom
+    /// UI-Setter (UISystem.UIBindings CallUpdateCustomPhaseData). NaN / Inf / negativ => fallback. Grund: der Exponent
+    /// steht in math.pow(turns / count, exp) — pow(0, negativ) = +Inf, und 0 * Inf = NaN in m_WeightedWaiting
+    /// (serialisiert; ginge als "NaN"-String ins Panel-JSON); negative Multiplikatoren kehren Zieldauer und Gewichtung
+    /// um. Beide Panels koennen keinen negativen Wert senden (traffic-panel PhaseSlider klemmt die Texteingabe auf
+    /// [0.1, 10]; der Legacy-Editor hat ein Textfeld-Regex ohne Minuszeichen) — negativ ist immer Korruption oder
+    /// Fremdschreiber. BEWUSST KEINE Obergrenze: das Legacy-Textfeld erlaubt bis 9999.99 (legitim gesetzt, darf nicht
+    /// veraendert werden); 0 ist ueber beide Textfelder erreichbar und rechnerisch sicher (pow(x, 0) = 1, Ziel 0 =
+    /// Phase endet am Minimum). Burst-vertraeglich.
+    /// </summary>
+    public static float SanitizePhaseFactor(float value, float fallback)
+    {
+        if (float.IsNaN(value) || float.IsInfinity(value) || value < 0f)
+        {
+            return fallback;
+        }
+        return value;
     }
 
     public readonly float AverageCarFlow()

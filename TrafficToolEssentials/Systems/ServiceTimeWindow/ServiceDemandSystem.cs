@@ -275,17 +275,15 @@ public partial class ServiceDemandSystem : GameSystemBase
 
     // Reset nur VORMERKEN — ein Job des alten Spielstands koennte noch laufen (Container ohne Safety-Handle).
     // m_Need sofort auf -1: das Panel darf nach dem Laden nicht den Bedarf des alten Saves zeigen.
+    // V457.1.3: Reset bei JEDEM Purpose — Cleanup fehlte; Bedarfszahlen aus Save A haetten
+    // kurzzeitig in Save B angezeigt werden koennen (Defense-in-Depth, V457.0-Klasse).
     protected override void OnGamePreload(Colossal.Serialization.Entities.Purpose purpose, Game.GameMode mode)
     {
         base.OnGamePreload(purpose, mode);
-        if (purpose == Colossal.Serialization.Entities.Purpose.LoadGame ||
-            purpose == Colossal.Serialization.Entities.Purpose.NewGame)
-        {
-            m_ResetPending = true;
-            m_LastCycle = uint.MaxValue;
-            for (int i = 0; i < SERVICE_COUNT; i++) m_Need[i] = -1;
-            m_NeedMeasured = 0;
-        }
+        m_ResetPending = true;
+        m_LastCycle = uint.MaxValue;
+        for (int i = 0; i < SERVICE_COUNT; i++) m_Need[i] = -1;
+        m_NeedMeasured = 0;
     }
 
     protected override void OnUpdate()
