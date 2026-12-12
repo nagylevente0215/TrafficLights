@@ -2491,7 +2491,2033 @@ public partial class SyncGroupSystem : GameSystemBase
                 // war gegen die (Min+Max)/2-Ueberschaetzung bei Default-Config noetig (604 Ticks
                 // → 1812 → Deckel bei 300 → 4×164-Gruppen konnten NIE synchronisieren).
                 // Jetzt: 1.5× + Margin. Beispiele: 4×14=56 → 104; 4×168=672 → 1028 (~18 min).
-                uint safetyTimeout = maxCycleDuration + maxCycleDuration / 2 + SAFETY_TIMEOUT_MARGIN_TICKS;
+                uint safetyTimeout = maxCycleDuration + SAFETY_TIMEOUT_MARGIN_TICKS;
+                if (safetyTimeout < SAFETY_TIMEOUT_MIN_TICKS)
+                    safetyTimeout = SAFETY_TIMEOUT_MIN_TICKS;
+
+                if (ctl.m_Timer > safetyTimeout)
+                {
+                    Mod.LogWarn($"[GW-V426.85-SAFETY] Entity[{entity.Index}] FORCE RELEASED — " +
+                        $"{ctl.m_Timer} Ticks auf Phase {currentPhase} blockiert (timeout={safetyTimeout}, " +
+                        $"maxCycle={maxCycleDuration}). State={currentState}, Decision war={decisionReason}.");
+
+                    avoidPhase = 0; // sofort freigeben — Verkehr fließt JETZT
+                    decisionReason = "SAFETY_TIMEOUT_RELEASE";
+
+                    // V442.45: Gruppen-weiter Resync — ALLE Entities der Gruppe auf BARRIER.
+                    // Ohne dies wartet jede andere Entity bis zu ihrem EIGENEN Safety Timeout
+                    // (kaskadierende Einzel-Timeouts). V443.52: Timeout jetzt relativ (1.5x+Margin).
+                    // V442.46: NUR einmal pro Gruppe pro Frame — TriggerGroupResync loescht
+                    // ForceReleaseGraceUntil fuer ALLE Entities. Ohne diesen Guard wuerde die
+                    // zweite getimeouttete Entity den Resync nochmal triggern und dabei die Grace
+                    // der ersten Entity loeschen (Trace: A setzt Grace, B resynced nochmal → A's
+                    // Grace weg → A konvergiert ~1 Zyklus langsamer).
+                    if (!m_GroupsResyncedThisFrame.Contains(group.m_GroupId))
+                    {
+                        TriggerGroupResync(group.m_GroupId);
+                        m_GroupsResyncedThisFrame.Add(group.m_GroupId);
+                    }
+
+                    // Grace = 1 laengster Zyklus: NACH dem (ggf. schon erfolgten) Resync.
+                    // JEDE getimeouttete Entity bekommt ihre eigene Grace, damit sie frei laeuft.
+                    // State ist bereits BARRIER (vom Resync oder vom erneuten Durchlauf).
+                    m_ForceReleaseGraceUntil[entity] = group.m_GroupTimer + maxCycleDuration;
+                    // m_SyncStates[entity] bereits durch TriggerGroupResync auf BARRIER gesetzt
+                }
+            }
+            
+            // === V426.82: DIRECT PHASE COPY (V422.24b) ENTFERNT — Audit-Findings A-1 + A-2 ===
+            //
+            // Die Copy schrieb für Offset-0 Non-REFs in SYNCED jedes UpdateSync (alle 4 Sim-
+            // Frames) REFs m_CurrentSignalGroup/m_NextSignalGroup/m_State/m_Timer hart auf die
+            // Entity und setzte avoidPhase=0. Zwei fatale Folgen:
+            //
+            // A-1 (Gruppen-Deadlock): Der Guard "refTL.m_CurrentSignalGroup <= phaseCount"
+            // prüfte nur, ob REFs Phase in unseren Bereich passt — NICHT Phasenzahl-Gleichheit.
+            // Nach einem Phasen-Edit (REF 4 Phasen, Non-REF 5) passierte 4 <= 5 den Guard:
+            // Die Non-REF wurde permanent auf REFs P4 gepinnt, ihre eigene phaseBeforeSync (P5)
+            // war nie erreichbar → AllNonRefReady nie true → REF wartete ewig in
+            // SYNCED_REF_WAIT → Deadlock der ganzen Gruppe. Der Safety-Timeout feuerte nie,
+            // weil die gepinnte Entity nie an ihrer phaseBeforeSync stand (Z. isActuallyWaiting).
+            //
+            // A-2 (Fahrzeuge stehen bei "Grün"): Auch bei GLEICHER Phasenzahl defekt. Wird REF
+            // an phaseBeforeSync gehalten, ist sein Timer per Definition >= MaxDuration. Die
+            // Copy übertrug diesen Timer + avoid=0. Der eigene Job-Tick der Non-REF sah dann
+            // Ongoing + preferChange + kein avoid → committete ENDING → UpdateLaneSignals
+            // setzte alle Lanes auf Stop/SafeStop. Die Copy resettete vor dem nächsten Job-Tick
+            // zurück auf Ongoing OHNE LaneSignals zu committen (UpdateLaneSignals läuft nur bei
+            // State-Commit im Job) → Ongoing↔Ending-Oszillation, Lanes dauerhaft rot, Panel
+            // zeigt die Phase "grün". Externe TrafficLights-Writes umgehen die Commit-Disziplin
+            // der State Machine zwangsläufig — es gibt keinen sicheren Copy-Pfad vom Main-Thread.
+            //
+            // Offset-0 Non-REFs laufen stattdessen wieder vollständig über den bewährten
+            // avoid-Mechanismus (Verhalten vor V422.24b): P1-Eintritt via goTimestamp bzw.
+            // refCommitted-Fast-Path (der V422.24b-Cache RefAtPhaseBeforeSync bleibt erhalten),
+            // P1-Exit via SYNCED_IN_P1_WAIT_REF_EXIT, sonst V238 avoid=syncPhase. Das
+            // synchronisiert die Grüne-Welle-Phase pro Zyklus exakt; Mid-Cycle-Drift wird wie
+            // designed an jeder phaseBeforeSync neu ausgeglichen (V91 Continuous Coordinated
+            // Sync). Der Mid-Cycle-Lockstep der Copy war ohnehin illusorisch: Nur die
+            // Komponentendaten (Panel-Anzeige) folgten REF, die echten LaneSignals nicht.
+
+            // === APPLY AVOID ===
+            byte previousAvoidGroup = ctl.m_AvoidSignalGroup;
+            bool manualCleared = ctl.m_ManualSignalGroup != 0; // V445.7: Teil der Write-Bedingung unten
+
+            // Ensure manual is always 0 (clear any legacy state)
+            if (manualCleared)
+            {
+                ctl.SetManualSignalGroup(0);
+            }
+
+            // Apply avoid signal group
+            ctl.m_AvoidSignalGroup = avoidPhase;
+
+            // Log significant changes
+            if (shouldLogDetailed)
+            {
+                if (previousAvoidGroup != avoidPhase)
+                {
+                    Mod.LogDebug($"[GW-DEBUG] >>> AVOID CHANGE: Entity[{entity.Index}] Avoid: {previousAvoidGroup} -> {avoidPhase}");
+                }
+            }
+
+            // V445.7 (Audit N-5): nur zurueckschreiben, wenn sich etwas geaendert hat. Vorher kostete JEDER UpdateSync
+            // (alle 4 Sim-Frames) fuer JEDE synchronisierte Kreuzung eine Komponenten-Kopie plus Chunk-Change-Version-Bump
+            // auf CustomTrafficLights — auch im eingeschwungenen Zustand (avoid stabil). Sicher, weil ctl seit dem Lesen
+            // am Schleifenkopf in diesem Durchlauf sonst nicht veraendert wurde (alle frueheren Schreiber stehen vor einem
+            // continue) und kein TTE-System einen Change-Version-Filter auf CTL nutzt (Grep V445.7).
+            if (previousAvoidGroup != avoidPhase || manualCleared)
+            {
+                m_CustomTrafficLightsLookup[entity] = ctl;
+            }
+            syncedCount++;
+            
+            } // end try
+            catch (System.Exception ex)
+            {
+                // V119.5: Log error but continue processing other entities
+                // V445.4 (Audit M-5, gleiche Klasse): volle Exception mit Stacktrace statt nur Message.
+                Mod.LogError($"[GW-ERROR] V119: Exception processing Entity[{entity.Index}]: {ex}");
+                // V426.86 (C-3): Defensiv avoid clearen (fail-open zu normalem, unkoordiniertem
+                // Ampelbetrieb). Sonst konserviert eine WIEDERKEHRENDE Exception den avoid des
+                // vorherigen Ticks → Kreuzung permanent blockiert. Best-effort (eigener try-catch,
+                // falls der Lookup selbst die Ursache ist). ctl ist hier nicht in Scope → frisch lesen.
+                try
+                {
+                    if (m_CustomTrafficLightsLookup.HasComponent(entity))
+                    {
+                        var ctlErr = m_CustomTrafficLightsLookup[entity];
+                        if (ctlErr.m_AvoidSignalGroup != 0 || ctlErr.m_ManualSignalGroup != 0)
+                        {
+                            ctlErr.m_AvoidSignalGroup = 0;
+                            ctlErr.SetManualSignalGroup(0);
+                            m_CustomTrafficLightsLookup[entity] = ctlErr;
+                        }
+                    }
+                }
+                catch { /* best-effort; Lookup evtl. selbst defekt */ }
+                // Don't re-throw - continue with next entity
+            }
+        }
+        
+        // === SUMMARY LOG ===
+        if (shouldLogSummary)
+        {
+            Mod.LogDebug($"[GW-DEBUG] ========== SYNC CYCLE END ========== STATS: synced={syncedCount}, standalone={standaloneCount}, orphaned={skippedNoGroup}, noPhases={skippedNoPhases}, timeWindowSkip={skippedTimeWindow}"); // V442.41: Marker+STATS eine Zeile (s. START)
+            Mod.LogDebug($"[GW-DEBUG] DECISIONS: forced={phasesForced}, held={phasesHeld}, released={phasesReleased}");
+        }
+        
+        } // end try
+        finally
+        {
+            // V216: CRITICAL - IsCreated check prevents crash!
+            if (entities.IsCreated)
+                entities.Dispose();
+        }
+    }
+    
+    /// <summary>
+    /// V420.92: Helper to add warnings for UI display
+    /// </summary>
+    private void AddGroupWarning(uint groupId, string warning)
+    {
+        if (!m_GroupWarnings.ContainsKey(groupId))
+        {
+            m_GroupWarnings[groupId] = new HashSet<string>();
+        }
+        m_GroupWarnings[groupId].Add(warning);
+    }
+
+    /// <summary>
+    /// V426.91 (C-9): Fügt eine LIVE Cycle-Mismatch-Warnung hinzu. Allokiert ein HashSet
+    /// nur beim ALLERERSTEN Mismatch einer Gruppe; danach wird es pro Zyklus geleert &amp;
+    /// wiederverwendet (siehe Clear-Schleife in ApplySyncToIntersections).
+    /// V443.39 (C-1 perf): Struct statt String — keine String-Allokation im Tick-Pfad.
+    /// </summary>
+    private void AddCycleMismatch(uint groupId, CycleMismatchKey key)
+    {
+        if (!m_CycleWarnings.TryGetValue(groupId, out var set))
+        {
+            set = new HashSet<CycleMismatchKey>();
+            m_CycleWarnings[groupId] = set;
+        }
+        set.Add(key);
+    }
+
+    /// <summary>
+    /// V420.92: Get all warnings for a group (for UI display)
+    /// </summary>
+    // V420.95: Return read-only view instead of allocating new list
+    // V426.91 (C-9): Merge BEIDER Kategorien (Phase-Count + Live-Cycle), damit der bisherige
+    // Vertrag erhalten bleibt (vor der Trennung enthielt diese Methode auch Cycle-Warnungen).
+    public IReadOnlyCollection<string> GetGroupWarnings(uint groupId)
+    {
+        bool hasPhase = m_GroupWarnings.TryGetValue(groupId, out var phaseWarnings) && phaseWarnings.Count > 0;
+        bool hasCycle = m_CycleWarnings.TryGetValue(groupId, out var cycleWarnings) && cycleWarnings.Count > 0;
+
+        if (hasPhase && hasCycle)
+        {
+            // Nur in diesem (seltenen) Fall allokieren — beide Kategorien gleichzeitig aktiv.
+            // V443.39 (C-1 perf): Cycle-Warnungen werden HIER lazy formatiert (UI-Abruf, selten).
+            var combined = new List<string>(phaseWarnings.Count + cycleWarnings.Count);
+            combined.AddRange(phaseWarnings);
+            foreach (var mismatch in cycleWarnings)
+                combined.Add(mismatch.ToWarningString());
+            return combined;
+        }
+        if (hasPhase) return phaseWarnings; // No allocation - return existing collection
+        if (hasCycle)
+        {
+            // V443.39 (C-1 perf): Strings NUR hier erzeugen (UI-Request, nicht im Tick-Pfad)
+            var result = new List<string>(cycleWarnings.Count);
+            foreach (var mismatch in cycleWarnings)
+                result.Add(mismatch.ToWarningString());
+            return result;
+        }
+        return System.Array.Empty<string>(); // Cached empty array, no allocation
+    }
+
+    // V445.6 (Qualitaets-Pass, toter Code): HasGroupWarnings (V420.92, Phase-Count ODER Live-Cycle) ENTFERNT —
+    // 0 Aufrufer in Backend und TLEFrontend/src (Skript find_dead_members + Grep "HasGroupWarnings("). Die UI
+    // nutzt HasCycleWarnings (Banner) und GetGroupWarnings (Texte).
+
+    /// <summary>
+    /// V426.91 (C-9): Check ob eine Gruppe AKTUELL eine Cycle-Mismatch-Warnung hat
+    /// (Schwelle >25% seit V443.54, vorher 10% — V445.4: Kommentar nachgezogen, Formel-Quelle ComputeCycleWarnings).
+    /// Genau diese Semantik braucht der Green-Wave-Panel-Banner — nicht die Phase-Count-
+    /// Warnung, die einen anderen Lebenszyklus hat.
+    /// </summary>
+    public bool HasCycleWarnings(uint groupId)
+    {
+        return m_CycleWarnings.TryGetValue(groupId, out var cycleWarnings) && cycleWarnings.Count > 0;
+    }
+
+    // V445.4 (Audit N-3): ClearGroupWarnings (V420.92/V426.91/V443.41) ENTFERNT — kein Aufrufer in Backend
+    // oder Frontend (Vollgrep 2026-10-12, bereits 2026-09-06 so dokumentiert). Warnungen werden ueber
+    // DeleteGroup (Remove) und das Dirty-Gate (ComputeCycleWarnings) gepflegt.
+
+    /// <summary>
+    /// V420.94: Pre-compute group states to avoid O(n²) iterations.
+    /// Called once at the start of ApplySyncToIntersections() - results valid for entire frame.
+    ///
+    /// CRITICAL: Offset clamping must match original AreAllSmallerOffsetsInSyncPhase exactly!
+    /// - V268: Clamp to 80% of REF P1 duration (TL-Ticks since V422.21)
+    /// - NO modulo clamping here - the CALLER applies modulo before calling, both sides then
+    ///   only need V268 clamping for consistent comparison.
+    /// </summary>
+    private void PreComputeGroupStates(NativeArray<Entity> allEntities, DynamicBuffer<SyncGroup> groups, int currentGameHour)
+    {
+        // Clear caches (reuse dictionaries, no new allocations)
+        m_GroupStateCache.Clear();
+        m_GroupDataCache.Clear();
+
+        // === PASS 1: Cache per-group data (refP1Duration, maxCycleDuration, refOffset) ===
+        for (int g = 0; g < groups.Length; g++)
+        {
+            uint groupId = groups[g].m_GroupId;
+
+            // V442.45: Zeitfenster-inaktive Gruppen NICHT cachen. Ihre Entities werden in der
+            // Hauptschleife uebersprungen (Z. 1101-1114 continue), aber ohne diesen Guard
+            // zaehlt PASS 2 sie bei AllNonRefReady mit — eine inaktive Entity in Phase P2
+            // blockiert AllNonRefReady DAUERHAFT fuer alle aktiven Entities der Gruppe.
+            // Indem die Gruppe nicht im Cache steht, ueberspringt PASS 2 ihre Entities
+            // automatisch (m_GroupStateCache.TryGetValue → false → continue).
+            if (!groups[g].IsActiveAtHour(currentGameHour))
+                continue;
+
+            uint refP1Duration = GetReferenceP1Duration(groupId);
+            uint maxCycleDuration = GetMaxCycleDurationInGroup(groupId); // V443.56 (H2)
+            ushort refOffset = GetReferenceOffset(groupId);
+
+            m_GroupDataCache[groupId] = (refP1Duration, maxCycleDuration, refOffset);
+
+            m_GroupStateCache[groupId] = new GroupStateCache
+            {
+                AllNonRefReady = true,        // Assume true, set false if any not ready
+                MinOffsetNotInP1 = ushort.MaxValue, // Assume all in P1
+                MemberCount = 0,
+                RefAtPhaseBeforeSync = false,  // V422.24b
+                AllSameOffsetMinReady = true   // V426.101: Assume true, set false if any same-offset entity not min-ready
+            };
+        }
+
+        // === PASS 2: Single pass over all entities ===
+        for (int i = 0; i < allEntities.Length; i++)
+        {
+            Entity entity = allEntities[i];
+
+            if (!m_CustomTrafficLightsLookup.HasComponent(entity))
+                continue;
+
+            var ctl = m_CustomTrafficLightsLookup[entity];
+
+            if (!ctl.IsGreenWaveMember()) // V447.0 (O-1): Formel-Quelle
+                continue;
+
+            uint groupId = ctl.m_SyncGroupId;
+
+            if (!m_GroupStateCache.TryGetValue(groupId, out var cache))
+                continue;
+
+            cache.MemberCount++;
+
+            bool isReference = m_GroupReferences.ContainsKey(groupId) &&
+                               m_GroupReferences[groupId] == entity;
+
+            if (!m_TrafficLightsLookup.HasComponent(entity) ||
+                !m_CustomPhaseDataLookup.HasBuffer(entity))
+            {
+                m_GroupStateCache[groupId] = cache;
+                continue;
+            }
+
+            if (!m_SyncStates.TryGetValue(entity, out SyncState state))
+            {
+                m_GroupStateCache[groupId] = cache;
+                continue;
+            }
+
+            var phaseBuffer = m_CustomPhaseDataLookup[entity];
+            int phaseCount = phaseBuffer.Length;
+            byte syncPhase = GetEffectiveSyncPhase(ctl, phaseCount); // V426.83: geklemmt (Audit A-3)
+            byte currentPhase = GetSafeCurrentPhase(entity, phaseCount);
+            byte phaseBeforeSync = (byte)(syncPhase == 1 ? phaseCount : syncPhase - 1);
+
+            // V422.24b: Track ob REF an phaseBeforeSync steht
+            if (isReference && currentPhase == phaseBeforeSync)
+            {
+                cache.RefAtPhaseBeforeSync = true;
+                m_GroupStateCache[groupId] = cache;
+            }
+
+            // === AllNonRefReady check (for AreAllOthersReady) ===
+            // V422.24: AUCH UNSYNCED/RUSHING_TO_P1/BARRIER Entities zählen als "nicht bereit"!
+            // Ohne dies ignoriert AllNonRefReady Entities die noch zu phaseBeforeSync rennen,
+            // und REF läuft allein in P1 bevor Non-REF ankommt.
+            if (!isReference)
+            {
+                if (state == SyncState.BARRIER || state == SyncState.UNSYNCED || state == SyncState.RUSHING_TO_P1)
+                {
+                    // Noch unterwegs oder im Alignment → definitiv nicht bereit
+                    cache.AllNonRefReady = false;
+                }
+                else if (state == SyncState.SYNCED || state == SyncState.READY_FOR_SYNC)
+                {
+                    // V443.51 (A2 Stelle 2/5): IsOngoingInPhase statt CSG-only fuer syncPhase-
+                    // Check — eine Entity im Uebergang AUS P1 (CSG noch == syncPhase, State !=
+                    // Ongoing) zaehlt nicht mehr als "in P1 = bereit".
+                    bool isReady = (currentPhase == phaseBeforeSync || IsOngoingInPhase(entity, syncPhase));
+                    if (!isReady)
+                    {
+                        cache.AllNonRefReady = false;
+                    }
+                }
+            }
+
+            // === V426.101: AllSameOffsetMinReady check (Same-Offset Min-Duration-Gate) ===
+            // Erweitert die reine Positions-Prüfung von AllNonRefReady um den Mindestdauer-Check —
+            // aber NUR für relative-Offset-0 Entities (inkl. REF). Eine Offset-0-Kreuzung gilt erst
+            // als "wechselbereit" wenn sie an phaseBeforeSync steht UND ihre Mindestdauer abgelaufen
+            // ist (ctl.m_Timer >= min) ODER bereits in syncPhase ist. So werden schnelle Geschwister
+            // an phaseBeforeSync gehalten bis die langsamste Offset-0-Kreuzung (längste Min) auch
+            // wechselbereit ist → gemeinsamer P1-Eintritt (innerhalb des ~1-Bucket-Bodens).
+            //
+            // WICHTIG (Mixed-Offset): Offset>0 Entities sind hier AUSGESCHLOSSEN. Sie haben Offset-
+            // Puffer und laufen über den offsetReached-Pfad (SYNCED_OTHER_WAIT_OFFSET/-GO in
+            // ApplySyncToIntersections — V445.4: Zeilen-Ref entfernt). Würden wir sie einbeziehen,
+            // wartete der REF auf deren Mindestdauer obwohl sie ohnehin noch 12-16s Offset halten →
+            // unnötig später P1-Eintritt für die ganze Kette.
+            {
+                var groupDataMin = m_GroupDataCache[groupId];
+                bool isSameOffsetAsRef = ctl.m_CycleOffsetSeconds <= groupDataMin.refOffset; // rel. Offset 0
+                if (isSameOffsetAsRef)
+                {
+                    if (state == SyncState.BARRIER || state == SyncState.UNSYNCED || state == SyncState.RUSHING_TO_P1)
+                    {
+                        // Noch im Alignment/Realignment → definitiv nicht wechselbereit (spiegelt AllNonRefReady)
+                        cache.AllSameOffsetMinReady = false;
+                    }
+                    else
+                    {
+                        bool minReady;
+                        // V443.51 (A2 Stelle 3/5): IsOngoingInPhase — Kommentar "Wirklich in P1
+                        // (Ongoing)" war FALSCH (CSG-only, Entity konnte im Uebergang sein).
+                        // Jetzt WAHR: nur Ongoing zaehlt.
+                        if (IsOngoingInPhase(entity, syncPhase))
+                        {
+                            minReady = true;
+                        }
+                        else if (currentPhase == phaseBeforeSync && phaseBeforeSync >= 1 && phaseBeforeSync <= phaseCount)
+                        {
+                            // m_Timer = Zeit in aktueller Phase (State Machine inkrementiert in Ongoing,
+                            // nullt bei Phasenwechsel — derselbe Wert wie Safety-Timeout & Dashboard).
+                            // m_MinimumDuration == 0 → m_Timer >= 0 immer true → kein Hold (kein Regress).
+                            ushort minDur = phaseBuffer[phaseBeforeSync - 1].m_MinimumDuration;
+                            minReady = ctl.m_Timer >= minDur;
+                        }
+                        else
+                        {
+                            // Weder an phaseBeforeSync noch in syncPhase → noch unterwegs, nicht bereit
+                            minReady = false;
+                        }
+                        if (!minReady)
+                            cache.AllSameOffsetMinReady = false;
+                    }
+                }
+            }
+
+            // === MinOffsetNotInP1 check (for AreAllSmallerOffsetsInSyncPhase) ===
+            // V420.91: Check SYNCED, READY_FOR_SYNC, and RUSHING_TO_P1
+            if (!isReference &&
+                (state == SyncState.SYNCED || state == SyncState.READY_FOR_SYNC || state == SyncState.RUSHING_TO_P1))
+            {
+                // V443.54 (B-iii): Entity im Uebergang NACH P1 (committed, State!=Ongoing,
+                // Next==syncPhase) zaehlt als "in P1 oder unterwegs" → blockiert NICHT die
+                // naechste Offset-Stufe. Ohne dies wartet die groessere Stufe bis zu
+                // m_GwTransitionTicks (V443.55: 4+ECT) auf die kleinere. Mit Bucket-Sync
+                // (+1 Slot) reduziert sich das auf 4 Frames statt einem vollen Uebergang.
+                if (currentPhase != syncPhase && !IsCommittedToPhase(entity, syncPhase))
+                {
+                    var groupData = m_GroupDataCache[groupId];
+
+                    ushort entityAbsOffset = ctl.m_CycleOffsetSeconds;
+                    ushort entityRelOffset = (entityAbsOffset > groupData.refOffset)
+                        ? (ushort)(entityAbsOffset - groupData.refOffset)
+                        : (ushort)0;
+
+                    // V268: Clamp to 80% of REF P1 duration (TL-Ticks since V422.21)
+                    if (entityRelOffset > 0 && groupData.refP1Duration > 0)
+                    {
+                        // V422.21: Beide Seiten in TL-Ticks
+                        uint safeMaxOffset = groupData.refP1Duration * 80 / 100;
+                        if (safeMaxOffset < 5)
+                            safeMaxOffset = 5;
+
+                        if (entityRelOffset > safeMaxOffset)
+                            entityRelOffset = (ushort)safeMaxOffset;
+                    }
+
+                    if (entityRelOffset < cache.MinOffsetNotInP1)
+                        cache.MinOffsetNotInP1 = entityRelOffset;
+                }
+            }
+
+            m_GroupStateCache[groupId] = cache;
+        }
+    }
+
+    /// <summary>
+    /// Gets the maximum cycle duration among all intersections in a group.
+    /// This is used as the sync period - all intersections sync to this.
+    /// </summary>
+    private uint GetMaxCycleDurationInGroup(uint groupId)
+    {
+        // V443.56 (H2): Gruppen-Index statt allEntities — O(M) statt O(E).
+        uint maxDuration = 0;
+        var members = GetGroupMembers(groupId);
+        for (int i = 0; i < members.Count; i++)
+        {
+            var entity = members[i];
+            if (!m_CustomPhaseDataLookup.HasBuffer(entity))
+                continue;
+
+            var phaseBuffer = m_CustomPhaseDataLookup[entity];
+            uint cycleDuration = 0;
+            for (int p = 0; p < phaseBuffer.Length; p++)
+            {
+                cycleDuration += GwPhaseTicks(phaseBuffer[p]); // V443.52 (C1)
+            }
+            if (cycleDuration > maxDuration)
+                maxDuration = cycleDuration;
+        }
+        return maxDuration;
+    }
+
+    /// <summary>
+    /// V426.91 (C-9, Red-Team-Fix): Berechnet die Cycle-Mismatch-Warnungen (>10%) für ALLE Gruppen,
+    /// UNABHÄNGIG vom Zeitfenster. Der Mismatch ist eine STATISCHE Konfigurations-Eigenschaft (hängt nur
+    /// von den Phasen-Durations der Mitglieder ab, NICHT von der Uhrzeit). Die ursprüngliche Inline-
+    /// Berechnung saß HINTER dem Time-Window-`continue` in ApplySyncToIntersections → bei gerade inaktiver
+    /// Gruppe (!m_AlwaysActive, Uhrzeit außerhalb aller Fenster) wurde sie nie erreicht und der Banner
+    /// fälschlich versteckt. Dieser separate NUR-LESENDE Pass entkoppelt die Warnung von der Sync-
+    /// Ausführung (Green-Wave-Logik unberührt) und füllt m_CycleWarnings frisch pro Sync-Zyklus.
+    /// Semantik identisch zur Inline-Berechnung in ApplySyncToIntersections (V445.4: Kommentar nachgezogen —
+    /// hier stand noch "(min+max)/2-Summe" und ">10%"): gleiche Zyklusformel GwPhaseTicks (V443.52 C1,
+    /// Min+1+Uebergang), gleiches GetMaxCycleDurationInGroup, gleicher >25%-Schwellwert (V443.54), gleicher
+    /// Warntext, gleiche &gt;=2-Phasen-Voraussetzung (V119.1).
+    /// </summary>
+    private void ComputeCycleWarnings(DynamicBuffer<SyncGroup> groups) // V443.56 (H2)
+    {
+        for (int g = 0; g < groups.Length; g++)
+        {
+            uint groupId = groups[g].m_GroupId;
+            uint maxCycleDuration = m_GroupDataCache.TryGetValue(groupId, out var gdR2)
+                ? gdR2.maxCycleDuration
+                : GetMaxCycleDurationInGroup(groupId);
+            if (maxCycleDuration == 0) continue;
+
+            var members = GetGroupMembers(groupId);
+            for (int i = 0; i < members.Count; i++)
+            {
+                var entity = members[i];
+                if (!m_CustomPhaseDataLookup.HasBuffer(entity)) continue;
+
+                var phaseBuffer = m_CustomPhaseDataLookup[entity];
+                if (phaseBuffer.Length < 2) continue;
+
+                uint ownCycleDuration = 0;
+                for (int p = 0; p < phaseBuffer.Length; p++)
+                    ownCycleDuration += GwPhaseTicks(phaseBuffer[p]);
+                if (ownCycleDuration == 0) continue;
+
+                float cycleDiff = (float)System.Math.Abs((int)ownCycleDuration - (int)maxCycleDuration) / maxCycleDuration;
+                if (cycleDiff > 0.25f)
+                    AddCycleMismatch(groupId, new CycleMismatchKey(ownCycleDuration, maxCycleDuration, cycleDiff));
+            }
+        }
+    }
+
+    // ==================== V91 COORDINATED SYNC HELPERS ====================
+    
+    /// <summary>
+    /// Triggers a re-sync for all entities in a group.
+    /// Called when cycle duration changes (self-healing).
+    /// Goes back to BARRIER to ensure proper alignment.
+    /// </summary>
+    private void TriggerGroupResync(uint groupId) // V443.56 (H2): Index statt allEntities
+    {
+        var members = GetGroupMembers(groupId);
+        for (int i = 0; i < members.Count; i++)
+        {
+            var entity = members[i];
+            m_SyncStates[entity] = SyncState.BARRIER;
+            m_ForceReleaseGraceUntil.Remove(entity);
+        }
+
+        // V422.31: GoTimestamp resetten — ohne dies nutzt Non-REF mit Offset den alten
+        // Timestamp und berechnet timeSinceRefP1 als riesigen Wert → sofortiger P1-Eintritt
+        // ohne auf REF zu warten. ForceGroupResync tat dies bereits, TriggerGroupResync fehlte.
+        SetGroupGoTimestamp(groupId, 0);
+
+        m_CycleWarningsDirty = true; // V443.41: Resync-Ursachen (Zyklusaenderung, Safety-Timeout) => Warnungen neu
+
+        if (Mod.IsDebugLoggingEnabled) Mod.LogDebug($"[GW-DEBUG] Group[{groupId}] re-sync triggered - all entities set to BARRIER"); // V426.115: Guards gegen String-Interpolation GC-Druck
+    }
+
+    /// <summary>
+    /// Checks if all entities in a group are OUT of the sync phase (P1).
+    /// Used in BARRIER state to ensure everyone is aligned before starting sync.
+    /// </summary>
+    private bool AreAllOutOfSyncPhase(uint groupId, byte syncPhase) // V443.56 (H2)
+    {
+        var members = GetGroupMembers(groupId);
+        for (int i = 0; i < members.Count; i++)
+        {
+            var entity = members[i];
+            if (m_TrafficLightsLookup.HasComponent(entity))
+            {
+                var trafficLights = m_TrafficLightsLookup[entity];
+                if (trafficLights.m_CurrentSignalGroup == syncPhase)
+                    return false;
+            }
+        }
+        return true;
+    }
+
+    /// <summary>
+    /// V443.53 (Option D): Setzt Non-REF-Entities auf Bucket (REF+1)%16.
+    /// Laeuft auf dem Main-Thread in UpdateSync, VOR dem PTLS-Job-Schedule.
+    /// V445.4 (Audit M-1): Die Moves gehen per EntityCommandBuffer ueber den EndFrameBarrier statt per
+    /// EntityManager.SetSharedComponent. Der direkte Aufruf war ein Structural Change MITTEN in der
+    /// GameSimulation-Phase und erzwang das Complete ALLER in Flight befindlichen Sim-Jobs (Sync-Point) —
+    /// bei jedem Dirty-Trigger (Beitritt/Austritt/Offset/REF-Wechsel/Load) und zusaetzlich alle 150
+    /// UpdateSyncs, sobald ein Mitglied nicht im Zielbucket stand. Der V443.53-Kommentar begruendete die
+    /// Sicherheit nur mit dem PTLS-Job (EndFrameBarrier-Complete), nicht mit den uebrigen Sim-Jobs.
+    /// Vanilla setzt UpdateFrame selbst per ECB (Decomp UpdateGroupSystem.cs:358/446,
+    /// m_CommandBuffer.SetSharedComponent). Playback hier: EndFrameBarrier.OnUpdate am ANFANG des naechsten
+    /// MainLoop (SystemOrder.cs:49 UpdateBefore&lt;EndFrameBarrier&gt;(MainLoop)) nach producerHandle.Complete()
+    /// — dort liegt der Sync-Point ohnehin. Zwischen diesem Aufruf (LateUpdate/Sim-Tick) und dem Playback
+    /// laeuft kein CleanUpSystem (Cleanup-Phase liegt VOR dem LateUpdate: GameManager.Update =&gt; MainLoop,
+    /// UI, Cleanup; GameManager.LateUpdate =&gt; Simulation), eine hier gesehene Entity wird also vorher nicht
+    /// zerstoert; Deleted/Destroyed/Temp sind seit V445.4 (M-2) aus der Query ausgeschlossen. ECB-Erzeugung
+    /// ist in diesem Kontext erlaubt: AllowBarrier&lt;EndFrameBarrier&gt; (MainLoop, nach den Modification-
+    /// Phasen) gibt den SafeCommandBufferSystem frei, gesperrt wird er erst wieder in seinem eigenen OnUpdate.
+    /// 1 Frame Latenz ist fuer den 64-Frame-Takt irrelevant; m_BucketSyncDirty ist nach dem Aufruf false,
+    /// der 150er-Fallback sieht den Move beim naechsten Mal vollzogen (und ein doppelter Set ist idempotent).
+    /// Lookup-Refresh und die Zwei-Phasen-Liste entfallen — kein Structural Change mehr in diesem Frame.
+    /// Der geaenderte Bucket wird im Save persistiert (UpdateFrame : ISerializable).
+    /// Vanilla (UpdateGroupSystem) fasst den Wert danach NIE an (Query nur Created-Chunks).
+    /// </summary>
+    private void EnforceBucketInvariant(DynamicBuffer<SyncGroup> groups, int currentGameHour) // V443.56 (H2); V445.7: Stunde als Parameter
+    {
+        int queuedMoves = 0;
+        bool hasCommandBuffer = false;
+        EntityCommandBuffer commandBuffer = default;
+
+        for (int g = 0; g < groups.Length; g++)
+        {
+            uint groupId = groups[g].m_GroupId;
+            // V445.7: currentGameHour kommt vom Aufrufer (ApplySyncToIntersections hat sie bereits) statt je Gruppe neu
+            // aus dem TimeSystem — dieselbe Stunde fuer alle Gruppen eines Laufs (Muster PreComputeGroupStates).
+            if (!groups[g].IsActiveAtHour(currentGameHour))
+                continue;
+
+            if (!m_GroupReferences.ContainsKey(groupId))
+                continue;
+
+            Entity refEntity = m_GroupReferences[groupId];
+            if (!EntityManager.HasComponent<Game.Simulation.UpdateFrame>(refEntity))
+                continue;
+
+            uint refBucket = EntityManager.GetSharedComponent<Game.Simulation.UpdateFrame>(refEntity).m_Index;
+            uint targetBucket = (refBucket + 1) % 16;
+
+            var members = GetGroupMembers(groupId);
+            for (int i = 0; i < members.Count; i++)
+            {
+                Entity entity = members[i];
+                if (entity == refEntity) continue;
+                if (!EntityManager.HasComponent<Game.Simulation.UpdateFrame>(entity)) continue;
+
+                uint currentBucket = EntityManager.GetSharedComponent<Game.Simulation.UpdateFrame>(entity).m_Index;
+                if (currentBucket != targetBucket)
+                {
+                    if (!hasCommandBuffer)
+                    {
+                        commandBuffer = m_EndFrameBarrier.CreateCommandBuffer();
+                        hasCommandBuffer = true;
+                    }
+                    commandBuffer.SetSharedComponent(entity, new Game.Simulation.UpdateFrame(targetBucket));
+                    queuedMoves++;
+                }
+            }
+        }
+
+        if (queuedMoves > 0 && Mod.IsDebugLoggingEnabled)
+            Mod.LogDebug($"[GW-V443.53] Bucket-Sync: {queuedMoves} entities queued for REF+1 bucket (ECB, playback next frame — V445.4)");
+    }
+
+    /// <summary>
+    /// V119.3b: Safely gets the current phase of an entity with bounds checking.
+    /// Returns 1 if phase is invalid (0 or > phaseCount).
+    /// This prevents issues when phases are deleted while sync is active.
+    /// </summary>
+    private byte GetSafeCurrentPhase(Entity entity, int phaseCount)
+    {
+        if (!m_TrafficLightsLookup.HasComponent(entity))
+            return 1;
+        
+        var trafficLights = m_TrafficLightsLookup[entity];
+        byte phase = trafficLights.m_CurrentSignalGroup;
+        
+        // Validate bounds
+        if (phase == 0 || phase > phaseCount)
+        {
+            return 1; // Reset to P1 if invalid
+        }
+
+        return phase;
+    }
+
+    /// <summary>
+    /// V443.51: "Gruen in Phase p" = CSG == p UND State == Ongoing. CSG bleibt waehrend
+    /// Ending+Changing+Beginning (m_GwTransitionTicks, V443.55: 4+ECT) auf der ALTEN Phase,
+    /// obwohl die Lanes seit dem Ending-Commit rot/gelb sind. CSG-only-Reads hielten
+    /// Offset-0-Non-REFs die gesamte Spanne laenger in P1 (Log 2026-09-08: 3,4/4,3 Ticks
+    /// P1-Exit-Versatz) und zaehlten eine Kreuzung im Uebergang AUS P1 als "bereit fuer P1"
+    /// (n=2-Gegenphase). NUR fuer "in P1"-Reads an den 5 markierten Stellen.
+    /// Zweig-Einstiege (isInSyncPhase/isAtPhaseBeforeSync) und phaseBeforeSync-Reads
+    /// bleiben CSG-basiert: Uebergang AUS Pn = committed nach P1 = GO-Signal.
+    /// </summary>
+    private bool IsOngoingInPhase(Entity e, byte phase)
+    {
+        if (!m_TrafficLightsLookup.HasComponent(e))
+            return false;
+        var tl = m_TrafficLightsLookup[e];
+        return tl.m_CurrentSignalGroup == phase
+            && tl.m_State == Game.Net.TrafficLightState.Ongoing;
+    }
+
+    /// <summary>
+    /// V443.52 (Paket B-i): "Wechsel NACH Phase p ist committed" — State != Ongoing
+    /// und NextSignalGroup == p. Ab Ending ist der Wechsel unumkehrbar (CSM Beginning-
+    /// Zweig fragt GetNextSignalGroup nicht mehr ab). Wird fuer goTimestamp genutzt:
+    /// der Commit-Zeitpunkt ist m_GwTransitionTicks (V443.55: 4+ECT) VOR dem Ongoing-
+    /// Eintritt. Offset-Non-REFs brauchen dieselben Ticks → Differenz = Offset ± 1
+    /// statt Offset + 3.
+    /// </summary>
+    private bool IsCommittedToPhase(Entity e, byte phase)
+    {
+        if (!m_TrafficLightsLookup.HasComponent(e))
+            return false;
+        var tl = m_TrafficLightsLookup[e];
+        return tl.m_State != Game.Net.TrafficLightState.Ongoing
+            && tl.m_NextSignalGroup == phase;
+    }
+
+    /// <summary>
+    /// V426.83 (Audit A-3): Zentrale Ableitung der Sync-Phase (1-basiert).
+    /// V443.13 DESIGN-ENTSCHEIDUNG (vormals Hotfix, jetzt vollstaendige Loesung):
+    /// Sync-Phase ist IMMER Phase 1. m_SyncPhaseIndex hat keinen legitimen Use-Case
+    /// ausser 0: keine UI zum Aendern, Setter SetSyncPhaseIndex wird an allen 5 Stellen
+    /// mit 0 aufgerufen (Grep 2026-09-09), Deserialize heilt non-zero auf 0, die alten
+    /// V426.83-Swap/Delete-Remaps (die den Deadlock erzeugten) sind entfernt.
+    /// Dreifach gesichert: (1) kein Setter erzeugt non-zero, (2) Deserialize heilt,
+    /// (3) dieser Hardcode ignoriert den Wert selbst bei Korruption.
+    /// </summary>
+    private static byte GetEffectiveSyncPhase(in CustomTrafficLights ctl, int phaseCount)
+    {
+        // V443.13: ALWAYS P1 — the sync phase is positional, not content-bound.
+        // phaseCount parameter kept for signature compatibility (callers pass it).
+        return 1;
+    }
+    
+    /// <summary>
+    /// Checks if all non-reference entities in a group are ready for sync.
+    /// "Ready" means they are at phaseBeforeSync (waiting to enter P1).
+    /// NOT just the state - we check ACTUAL PHASE!
+    /// </summary>
+    private bool AreAllOthersReady(uint groupId) // V443.56 (H2): toter Parameter entfernt
+    {
+        // V420.94: Use pre-computed cache instead of iterating all entities
+        if (m_GroupStateCache.TryGetValue(groupId, out var cache))
+        {
+            return cache.AllNonRefReady;
+        }
+
+        // Fallback: Group not in cache (shouldn't happen)
+        return true;
+    }
+    
+    /// <summary>
+    /// Checks if all non-reference entities are currently IN the sync phase (P1).
+    /// Used to verify SYNC COMPLETE - everyone must actually BE in P1!
+    /// </summary>
+    private bool AreAllOthersInSyncPhase(uint groupId, Entity referenceEntity) // V443.56 (H2)
+    {
+        var members = GetGroupMembers(groupId);
+        for (int i = 0; i < members.Count; i++)
+        {
+            var entity = members[i];
+            if (entity == referenceEntity) continue;
+
+            if (!m_TrafficLightsLookup.HasComponent(entity) ||
+                !m_CustomPhaseDataLookup.HasBuffer(entity))
+                return false;
+
+            var ctl = m_CustomTrafficLightsLookup[entity];
+            var phaseBuffer = m_CustomPhaseDataLookup[entity];
+            int phaseCount = phaseBuffer.Length;
+            byte syncPhase = GetEffectiveSyncPhase(ctl, phaseCount);
+            byte currentPhase = GetSafeCurrentPhase(entity, phaseCount);
+
+            if (currentPhase != syncPhase)
+                return false;
+        }
+        return true;
+    }
+    
+    // V422.28: AreAnyOthersWaiting entfernt (unused seit V422.24)
+
+    /// <summary>
+    /// Checks if any OTHER entity (non-reference) is currently at their phaseBeforeSync.
+    /// Used by REF in SYNCED mode to know if it should rush to its own phaseBeforeSync.
+    /// This checks ACTUAL PHASE, not just state - works for SYNCED entities!
+    /// </summary>
+    private bool AreAnyOthersAtPhaseBeforeSync(uint groupId, Entity referenceEntity) // V443.56 (H2)
+    {
+        var members = GetGroupMembers(groupId);
+        for (int i = 0; i < members.Count; i++)
+        {
+            var entity = members[i];
+            if (entity == referenceEntity) continue;
+
+            if (!m_TrafficLightsLookup.HasComponent(entity) ||
+                !m_CustomPhaseDataLookup.HasBuffer(entity))
+                continue;
+
+            var ctl = m_CustomTrafficLightsLookup[entity];
+            var phaseBuffer = m_CustomPhaseDataLookup[entity];
+            int phaseCount = phaseBuffer.Length;
+            byte syncPhase = GetEffectiveSyncPhase(ctl, phaseCount);
+            byte phaseBeforeSync = (byte)(syncPhase == 1 ? phaseCount : syncPhase - 1);
+            byte currentPhase = GetSafeCurrentPhase(entity, phaseCount);
+
+            // V278 FIX: Check BOTH phaseBeforeSync AND syncPhase!
+            // V443.51 (A2 Stelle 4/5): IsOngoingInPhase fuer syncPhase
+            if (currentPhase == phaseBeforeSync || IsOngoingInPhase(entity, syncPhase))
+                return true;
+        }
+        return false;
+    }
+    
+    // V451.1 (Polish): verwaistes zweites <summary> ("Checks if all OTHER non-reference entities ... siblings are ready")
+    // entfernt — es beschrieb den Sibling-Ready-Check, der mit V259 aus dem Sync-Pfad fiel (s. "V259 FIX: REMOVED
+    // allSiblingsReady check" in ApplySyncToIntersections); die Methode dazu gibt es nicht mehr.
+    /// <summary>
+    /// Checks if the reference entity for a group is ready (waiting for others).
+    /// </summary>
+    private bool IsReferenceReady(uint groupId) // V443.56 (H2): toter Parameter entfernt
+    {
+        if (!m_GroupReferences.ContainsKey(groupId))
+            return false;
+        
+        Entity refEntity = m_GroupReferences[groupId];
+        
+        if (!m_SyncStates.ContainsKey(refEntity))
+            return false;
+        
+        SyncState state = m_SyncStates[refEntity];
+        
+        // Reference is ready if it's waiting or at ready state
+        // OR if it's SYNCED and currently at phase before P1 (continuous sync)
+        if (state == SyncState.WAITING_FOR_OTHERS || state == SyncState.READY_FOR_SYNC)
+            return true;
+        
+        if (state == SyncState.SYNCED)
+        {
+            // In SYNCED mode, check if reference is at phase before P1
+            if (m_TrafficLightsLookup.HasComponent(refEntity) &&
+                m_CustomPhaseDataLookup.HasBuffer(refEntity))
+            {
+                var ctl = m_CustomTrafficLightsLookup[refEntity];
+                var phaseBuffer = m_CustomPhaseDataLookup[refEntity];
+                
+                int phaseCount = phaseBuffer.Length;
+                byte syncPhase = GetEffectiveSyncPhase(ctl, phaseCount); // V426.83: geklemmt (Audit A-3)
+                byte phaseBeforeSync = (byte)(syncPhase == 1 ? phaseCount : syncPhase - 1);
+                byte currentPhase = GetSafeCurrentPhase(refEntity, phaseCount); // V119.3b: Safe access
+                
+                // V110: Ready if:
+                // 1. At phaseBeforeSync (waiting)
+                // 2. Truly in syncPhase/P1 (Ongoing, not transitioning out)
+                // 3. Already PAST P1 (P2, P3, etc.) — V274 below
+                // V443.51 (A2 Stelle 5/5): IsOngoingInPhase — Kommentar "Truly ... Ongoing,
+                // not transitioning out" war FALSCH (CSG-only). Jetzt WAHR.
+                if (currentPhase == phaseBeforeSync || IsOngoingInPhase(refEntity, syncPhase))
+                {
+                    return true;
+                }
+                
+                // V274 FIX: Check if past syncPhase - handle wrap-around
+                if (syncPhase < phaseBeforeSync)
+                {
+                    // Normal case
+                    if (currentPhase > syncPhase && currentPhase < phaseBeforeSync)
+                    {
+                        return true;
+                    }
+                }
+                else
+                {
+                    // Wrap-around case
+                    if (currentPhase > syncPhase || currentPhase < phaseBeforeSync)
+                    {
+                        return true;
+                    }
+                }
+            }
+        }
+        
+        return false;
+    }
+    
+    /// <summary>
+    /// Checks if the reference entity is currently AT its phaseBeforeSync (waiting point).
+    /// Used by non-reference entities to know if they should rush to their own waiting point.
+    /// This is specifically checking if REF is WAITING, not just "ready".
+    /// </summary>
+    private bool IsReferenceAtPhaseBeforeSync(uint groupId) // V443.56 (H2): toter Parameter entfernt
+    {
+        if (!m_GroupReferences.ContainsKey(groupId))
+            return false;
+        
+        Entity refEntity = m_GroupReferences[groupId];
+        
+        if (!m_TrafficLightsLookup.HasComponent(refEntity) ||
+            !m_CustomPhaseDataLookup.HasBuffer(refEntity) ||
+            !m_CustomTrafficLightsLookup.HasComponent(refEntity))
+            return false;
+        
+        var ctl = m_CustomTrafficLightsLookup[refEntity];
+        var phaseBuffer = m_CustomPhaseDataLookup[refEntity];
+        
+        int phaseCount = phaseBuffer.Length;
+        byte syncPhase = GetEffectiveSyncPhase(ctl, phaseCount); // V426.83: geklemmt (Audit A-3)
+        byte phaseBeforeSync = (byte)(syncPhase == 1 ? phaseCount : syncPhase - 1);
+        byte currentPhase = GetSafeCurrentPhase(refEntity, phaseCount); // V119.3b: Safe access
+        
+        // REF is at waiting point if at phaseBeforeSync
+        return currentPhase == phaseBeforeSync;
+    }
+    
+    /// <summary>
+    /// V114: Checks if the reference entity is currently IN the sync phase (P1).
+    /// Used to coordinate P1 exit - non-REF entities should not leave P1 before REF does!
+    /// V443.51 (A2 Stelle 1/5): IsOngoingInPhase statt CSG-only — CSG bleibt waehrend des
+    /// gesamten Uebergangs (m_GwTransitionTicks, V443.55: 4+ECT) auf der alten Phase;
+    /// CSG-only hielt Non-REFs die volle Spanne ueber den REF-Exit hinaus in P1.
+    /// </summary>
+    private bool IsReferenceInSyncPhase(uint groupId)
+    {
+        if (!m_GroupReferences.ContainsKey(groupId))
+            return false;
+
+        Entity refEntity = m_GroupReferences[groupId];
+
+        if (!m_CustomTrafficLightsLookup.HasComponent(refEntity) ||
+            !m_CustomPhaseDataLookup.HasBuffer(refEntity))
+            return false;
+
+        var ctl = m_CustomTrafficLightsLookup[refEntity];
+        var phaseBuffer = m_CustomPhaseDataLookup[refEntity];
+
+        int phaseCount = phaseBuffer.Length;
+        byte syncPhase = GetEffectiveSyncPhase(ctl, phaseCount); // V426.83: geklemmt (Audit A-3)
+
+        // V443.51: CSG == syncPhase UND State == Ongoing (nicht im Uebergang)
+        return IsOngoingInPhase(refEntity, syncPhase);
+    }
+    
+    /// <summary>
+    /// V211: Updates group references to always use the entity with the LOWEST OFFSET.
+    /// This replaces the old "first entity encountered" logic which was arbitrary.
+    /// 
+    /// Benefits:
+    /// - Entity with offset=0 automatically becomes reference
+    /// - Changing offset automatically changes who is reference
+    /// - No need for manual up/down arrows to reorder
+    /// - UI and backend now agree on who is reference
+    /// V449.0: Nur Mitglieder mit >= 2 Phasen sind Kandidaten (Spiegel des V119.1-Gates der Hauptschleife;
+    /// Begruendung in der Schleife). Eine phasenlose Referenz blockierte die gesamte Gruppe.
+    /// </summary>
+    private void UpdateGroupReferencesBasedOnOffset(DynamicBuffer<SyncGroup> groups)
+    {
+        // V443.56 (H2): Gruppen-Index statt allEntities — O(G×M) statt O(G×E).
+        for (int g = 0; g < groups.Length; g++)
+        {
+            uint groupId = groups[g].m_GroupId;
+            Entity bestCandidate = Entity.Null;
+            ushort lowestOffset = ushort.MaxValue;
+            int lowestEntityIndex = int.MaxValue; // Tie-breaker for same offset
+
+            var members = GetGroupMembers(groupId);
+            for (int i = 0; i < members.Count; i++)
+            {
+                var entity = members[i];
+
+                // V449.0 (User-Report 2026-10 "Ampeln verschwinden bei GW"; Analyse workspace/2026-10-13/
+                // GW_0Phase_Collision_Analysis.md): Mitglieder mit < 2 Phasen sind KEIN Referenz-Kandidat —
+                // Spiegel des V119.1-Gates der Hauptschleife (ApplySyncToIntersections: Length == 0 / < 2 =>
+                // skippedNoPhases, continue). Vorher gewann eine 0-Phasen-Kreuzung (CustomPhase gesetzt, GW
+                // beigetreten, noch keine Phase angelegt — oder alle Phasen geloescht) mit Default-Offset 0 die
+                // Wahl. Folge [SICHER]: Die Referenz wird in der Hauptschleife uebersprungen und landet nie in
+                // m_SyncStates (IsReferenceReady immer false); ihr phaseBeforeSync ist 0 und damit nie ein
+                // CurrentSignalGroup (IsReferenceAtPhaseBeforeSync immer false); AreAllOutOfSyncPhase und
+                // IsOngoingInPhase lesen TrafficLights.m_CurrentSignalGroup — den Vanilla-Signaltakt, mit dem
+                // eine phasenlose Kreuzung weiterlaeuft. Die Non-REFs haengen je nach Pfad in BARRIER/UNSYNCED
+                // fest oder koppeln sich an diesen Fremd-Takt: keine Synchronisation. Sind ALLE Mitglieder unter
+                // 2 Phasen, bleibt bestCandidate Entity.Null (Guard unten) und die bisherige Referenz stehen —
+                // wie bei einer leeren Gruppe; die Hauptschleife synct dann ohnehin niemanden. Fuer Gruppen, deren
+                // Mitglieder alle >= 2 Phasen haben, bit-identisch. Der Lookup ist hier frisch (Refresh in
+                // UpdateSync vor ApplySyncToIntersections, kein Structural Change dazwischen — dieselbe Lookup
+                // traegt die Hauptschleife direkt danach).
+                if (!m_CustomPhaseDataLookup.HasBuffer(entity) || m_CustomPhaseDataLookup[entity].Length < 2)
+                    continue;
+
+                var ctl = m_CustomTrafficLightsLookup[entity];
+
+                if (ctl.m_CycleOffsetSeconds < lowestOffset ||
+                    (ctl.m_CycleOffsetSeconds == lowestOffset && entity.Index < lowestEntityIndex))
+                {
+                    lowestOffset = ctl.m_CycleOffsetSeconds;
+                    lowestEntityIndex = entity.Index;
+                    bestCandidate = entity;
+                }
+            }
+
+            if (bestCandidate != Entity.Null)
+            {
+                Entity currentRef = m_GroupReferences.ContainsKey(groupId) ? m_GroupReferences[groupId] : Entity.Null;
+
+                if (currentRef != bestCandidate)
+                {
+                    m_GroupReferences[groupId] = bestCandidate;
+
+                    // V211: Reference changed! Reset all entities in this group to BARRIER
+                    for (int i = 0; i < members.Count; i++)
+                    {
+                        var entity = members[i];
+                        if (m_SyncStates.ContainsKey(entity))
+                        {
+                            m_SyncStates[entity] = SyncState.BARRIER;
+                        }
+                        m_ForceReleaseGraceUntil.Remove(entity);
+                    }
+
+                    // Also reset GoTimestamp
+                    SetGroupGoTimestamp(groupId, 0);
+                    m_BucketSyncDirty = true; // V443.53: neuer REF → neue Buckets
+
+                    if (Mod.IsDebugLoggingEnabled) Mod.LogDebug($"[GW-V211] Group[{groupId}] reference changed: Entity[{(currentRef != Entity.Null ? currentRef.Index.ToString() : "none")}] -> Entity[{bestCandidate.Index}] (offset={lowestOffset}s) - TRIGGERING RE-SYNC!"); // V426.115: Guards gegen String-Interpolation GC-Druck
+                }
+            }
+        }
+    }
+
+    /// <summary>
+    /// V211: Gets the offset of the reference entity for a group.
+    /// Used to calculate relative offsets.
+    /// </summary>
+    private ushort GetReferenceOffset(uint groupId)
+    {
+        if (!m_GroupReferences.ContainsKey(groupId))
+            return 0;
+        
+        Entity refEntity = m_GroupReferences[groupId];
+        
+        if (!m_CustomTrafficLightsLookup.HasComponent(refEntity))
+            return 0;
+        
+        var refCtl = m_CustomTrafficLightsLookup[refEntity];
+        return refCtl.m_CycleOffsetSeconds;
+    }
+    
+    /// <summary>
+    /// V268: Gets the duration of the Reference's sync phase (P1).
+    /// Used to clamp offsets that would exceed P1 duration.
+    /// </summary>
+    private uint GetReferenceP1Duration(uint groupId)
+    {
+        if (!m_GroupReferences.ContainsKey(groupId))
+            return 0;
+        
+        Entity refEntity = m_GroupReferences[groupId];
+        
+        if (!m_CustomTrafficLightsLookup.HasComponent(refEntity) ||
+            !m_CustomPhaseDataLookup.HasBuffer(refEntity))
+            return 0;
+        
+        var refCtl = m_CustomTrafficLightsLookup[refEntity];
+        var phaseBuffer = m_CustomPhaseDataLookup[refEntity];
+        
+        // Get the sync phase (P1)
+        // V426.83 (Audit A-3): geklemmt statt return 0 — konsistent mit der Hauptschleife,
+        // die bei ungültigem Index effektiv Phase 1 synct. Vorher lieferte ein staler Index
+        // Duration 0 → der Offset-Clamp fiel fälschlich auf das 5-Tick-Minimum zurück.
+        if (phaseBuffer.Length == 0)
+            return 0;
+        int syncPhaseIndex = GetEffectiveSyncPhase(refCtl, phaseBuffer.Length) - 1; // 0-indexed
+        
+        // V443.52 (C1): Reale P1-Gruen-Dauer = Min+1 (Festzeit A1). Fuer den Offset-Clamp
+        // (80% von P1-Gruen) — die alte (Min+Max)/2 erlaubte bei Default-Max=300 absurde Offsets.
+        var p1Phase = phaseBuffer[syncPhaseIndex];
+        uint p1Duration = (uint)p1Phase.m_MinimumDuration + 1;
+        
+        return p1Duration;
+    }
+    
+    /// <summary>
+    /// V272: Anti-Bunching - Checks if all SYNCED intersections with SMALLER offset are already in P1.
+    /// 
+    /// This prevents "bunching" where all intersections go into P1 simultaneously when their
+    /// offset time is reached, ignoring the staggered timing that offsets are meant to provide.
+    /// 
+    /// KEY IMPROVEMENT over V267/V270:
+    /// - Only checks SYNCED intersections!
+    /// - BARRIER/UNSYNCED/RUSHING intersections are IGNORED
+    /// - This prevents deadlocks where we wait for intersections that can't enter P1 yet
+    /// 
+    /// Example without this fix:
+    /// - REF enters P1 at tick 0
+    /// - At tick 30: K2 (offset 5), K3 (offset 10), K4 (offset 15) ALL have offset reached
+    /// - Without anti-bunching: All go simultaneously!
+    /// - With anti-bunching: K2 goes first, then K3, then K4
+    /// </summary>
+    private bool AreAllSmallerOffsetsInSyncPhase(uint groupId, ushort myRelativeOffset, Entity callingEntity) // V443.56 (H2): toter Parameter entfernt
+    {
+        // V420.94: Use pre-computed cache instead of iterating all entities
+        //
+        // Logic: minOffsetNotInP1 is the smallest offset whose entity is NOT in P1.
+        // If myRelativeOffset >= minOffsetNotInP1, then there exists an entity with
+        // smaller offset that is not in P1 → return false.
+        // If myRelativeOffset < minOffsetNotInP1, all smaller offsets are in P1 → return true.
+        // If minOffsetNotInP1 == ushort.MaxValue, all entities are in P1 → return true.
+
+        if (myRelativeOffset == 0)
+            return true;
+
+        if (m_GroupStateCache.TryGetValue(groupId, out var cache))
+        {
+            // All smaller offsets in P1 if: no entity with smaller offset is outside P1
+            // This is true when: minOffsetNotInP1 >= myRelativeOffset
+            return cache.MinOffsetNotInP1 >= myRelativeOffset;
+        }
+
+        // Fallback: Group not in cache (shouldn't happen)
+        return true;
+    }
+    
+    /// <summary>
+    /// V116: Checks if all entities with offset > 0 have entered P1 in this cycle.
+    /// Used to prevent premature GoTimestamp reset that would strand offset entities.
+    /// </summary>
+    private bool HaveAllOffsetEntitiesEnteredP1OrPastP1(uint groupId) // V443.56 (H2)
+    {
+        var members = GetGroupMembers(groupId);
+        for (int i = 0; i < members.Count; i++)
+        {
+            var entity = members[i];
+
+            if (!m_TrafficLightsLookup.HasComponent(entity) ||
+                !m_CustomPhaseDataLookup.HasBuffer(entity))
+                continue;
+
+            // Skip reference
+            if (m_GroupReferences.ContainsKey(groupId) && m_GroupReferences[groupId] == entity)
+                continue;
+
+            var ctl = m_CustomTrafficLightsLookup[entity];
+
+            // V211: Check if this entity has a RELATIVE offset (not absolute!)
+            // Entities with same offset as reference should go with reference, not wait
+            ushort absoluteOffset = ctl.m_CycleOffsetSeconds;
+            ushort refOffset = GetReferenceOffset(groupId);
+            ushort relativeOffset = (absoluteOffset > refOffset) 
+                ? (ushort)(absoluteOffset - refOffset) 
+                : (ushort)0;
+            
+            if (relativeOffset == 0)
+                continue; // No relative offset - goes with reference, doesn't need tracking
+            
+            // Entity HAS relative offset - check if they've entered P1 or are past P1
+            var phaseBuffer = m_CustomPhaseDataLookup[entity];
+            
+            int phaseCount = phaseBuffer.Length;
+            byte syncPhase = GetEffectiveSyncPhase(ctl, phaseCount); // V426.83: geklemmt (Audit A-3)
+            byte phaseBeforeSync = (byte)(syncPhase == 1 ? phaseCount : syncPhase - 1);
+            byte currentPhase = GetSafeCurrentPhase(entity, phaseCount); // V119.3b: Safe access
+            
+            // Are they still at phaseBeforeSync? (waiting to enter P1)
+            if (currentPhase == phaseBeforeSync)
+            {
+                // This entity with offset hasn't entered P1 yet!
+                return false;
+            }
+            
+            // They're either in P1 or past P1 - that's fine
+        }
+        
+        // All offset entities have entered P1 (or there are none with offset)
+        return true;
+    }
+    
+    /// <summary>
+    /// Sets all entities in a group to SYNCED state.
+    /// Called when all are ready and sync is complete.
+    /// </summary>
+    private void SetGroupSynced(uint groupId) // V443.56 (H2)
+    {
+        ValidateGroupPhaseCountsAndWarn(groupId);
+        var members = GetGroupMembers(groupId);
+        for (int i = 0; i < members.Count; i++)
+        {
+            m_SyncStates[members[i]] = SyncState.SYNCED;
+        }
+    }
+    
+    // ==================== END V91 HELPERS ====================
+    
+    /// <summary>
+    /// Gets the current game hour (0-23) from the TimeSystem.
+    /// </summary>
+    private int GetCurrentGameHour()
+    {
+        if (m_TimeSystem == null)
+            return 12; // Default to noon if time system not available
+        
+        // normalizedTime is 0.0 to 1.0 representing a full day
+        // 0.0 = midnight, 0.5 = noon, 1.0 = midnight
+        float normalizedTime = m_TimeSystem.normalizedTime;
+        int hour = (int)(normalizedTime * 24f) % 24;
+        return hour;
+    }
+    
+    /// <summary>
+    /// Updates the BaseCycleDuration for a group based on its intersections.
+    /// Should be called whenever intersections are added or removed from a group.
+    /// </summary>
+    public void UpdateGroupBaseCycle(uint groupId)
+    {
+        if (m_ManagerEntity == Entity.Null || !EntityManager.Exists(m_ManagerEntity))
+            return;
+        
+        var buffer = m_SyncGroupLookup[m_ManagerEntity];
+        
+        // V229: Use cached query to prevent memory leak!
+        var query = GetOrCreateReadOnlyTrafficLightsQuery();
+        
+        // V218: SAFE try-finally pattern
+        NativeArray<Entity> entities = default;
+        uint maxCycleDuration = 0;
+        int intersectionCount = 0;
+        try
+        {
+        entities = query.ToEntityArray(Allocator.Temp);
+        
+        for (int i = 0; i < entities.Length; i++)
+        {
+            var entity = entities[i];
+            if (!m_CustomTrafficLightsLookup.HasComponent(entity))
+                continue;
+            
+            var ctl = m_CustomTrafficLightsLookup[entity];
+            if (ctl.m_SyncGroupId != groupId || !ctl.m_UseSyncedCycle)
+                continue;
+            
+            intersectionCount++;
+            
+            if (!m_CustomPhaseDataLookup.HasBuffer(entity))
+                continue;
+            
+            var phaseBuffer = m_CustomPhaseDataLookup[entity];
+            
+            uint cycleDuration = 0;
+            for (int p = 0; p < phaseBuffer.Length; p++)
+            {
+                cycleDuration += GwPhaseTicks(phaseBuffer[p]); // V443.52 (C1)
+            }
+            
+            if (cycleDuration > maxCycleDuration)
+                maxCycleDuration = cycleDuration;
+        }
+        
+        }
+        finally
+        {
+            if (entities.IsCreated)
+                entities.Dispose();
+        }
+        
+        // V263: Update the group's BaseCycleDuration
+        // The duration values are already in consistent units (timer-ticks = ~seconds)
+        // Previously divided by 60, causing incorrect values
+        for (int i = 0; i < buffer.Length; i++)
+        {
+            if (buffer[i].m_GroupId == groupId)
+            {
+                var group = buffer[i];
+                ushort baseCycleDuration = (ushort)System.Math.Min(maxCycleDuration, 65535);
+                if (baseCycleDuration < 10) baseCycleDuration = 10; // Minimum 10
+                group.m_BaseCycleDuration = baseCycleDuration;
+                buffer[i] = group;
+                
+                if (Mod.IsDebugLoggingEnabled) Mod.LogDebug($"[SyncGroupSystem] V263: Updated Group[{groupId}] BaseCycle to {baseCycleDuration} (maxCycleDuration={maxCycleDuration}), {intersectionCount} intersections"); // V426.115: Guards gegen String-Interpolation GC-Druck
+                break;
+            }
+        }
+    }
+
+    /// <summary>
+    /// V106: Sets the GoTimestamp for a group (used for offset calculation).
+    /// </summary>
+    private void SetGroupGoTimestamp(uint groupId, uint timestamp)
+    {
+        if (m_ManagerEntity == Entity.Null || !EntityManager.Exists(m_ManagerEntity))
+            return;
+            
+        var buffer = m_SyncGroupLookup[m_ManagerEntity];
+        for (int i = 0; i < buffer.Length; i++)
+        {
+            if (buffer[i].m_GroupId == groupId)
+            {
+                var group = buffer[i];
+                group.m_GoTimestamp = timestamp;
+                buffer[i] = group;
+                break;
+            }
+        }
+    }
+    
+    /// <summary>
+    /// V106: Gets the GoTimestamp for a group.
+    /// </summary>
+    private uint GetGroupGoTimestamp(uint groupId)
+    {
+        if (m_ManagerEntity == Entity.Null || !EntityManager.Exists(m_ManagerEntity))
+            return 0;
+            
+        var buffer = m_SyncGroupLookup[m_ManagerEntity];
+        for (int i = 0; i < buffer.Length; i++)
+        {
+            if (buffer[i].m_GroupId == groupId)
+            {
+                return buffer[i].m_GoTimestamp;
+            }
+        }
+        return 0;
+    }
+
+    /// <summary>
+    /// V112: Validates phase count differences in a group.
+    /// Warns (once per group) if any intersection has more than 2 phases difference from others.
+    /// V119: Also warns about 1-phase intersections and empty groups.
+    /// This doesn't prevent sync but informs users about potential issues.
+    /// </summary>
+    private void ValidateGroupPhaseCountsAndWarn(uint groupId) // V443.56 (H2)
+    {
+        if (m_PhaseWarningsIssued.Contains(groupId))
+            return;
+
+        int minPhases = int.MaxValue;
+        int maxPhases = 0;
+        m_ValidateMembersCache.Clear();
+        m_ValidateSinglePhaseCache.Clear();
+        var validateMembers = m_ValidateMembersCache;
+        var singlePhaseEntities = m_ValidateSinglePhaseCache;
+
+        var groupMembers = GetGroupMembers(groupId);
+        for (int i = 0; i < groupMembers.Count; i++)
+        {
+            var entity = groupMembers[i];
+            if (!m_CustomPhaseDataLookup.HasBuffer(entity))
+                continue;
+
+            var phaseBuffer = m_CustomPhaseDataLookup[entity];
+            int phaseCount = phaseBuffer.Length;
+
+            validateMembers.Add((entity, phaseCount));
+            if (phaseCount < 2)
+                singlePhaseEntities.Add(entity);
+            if (phaseCount < minPhases) minPhases = phaseCount;
+            if (phaseCount > maxPhases) maxPhases = phaseCount;
+        }
+        
+        bool hasWarning = false;
+        
+        // V119.6: Warn about empty groups
+        if (validateMembers.Count == 0)
+        {
+            m_PhaseWarningsIssued.Add(groupId);
+            Mod.LogWarn($"[GW-WARNING] V119: Group[{groupId}] has NO active members! Consider removing the group.");
+            return;
+        }
+        
+        // V119.6: Warn about single-member groups
+        if (validateMembers.Count == 1)
+        {
+            hasWarning = true;
+            Mod.LogWarn($"[GW-WARNING] V119: Group[{groupId}] has only 1 member - sync requires at least 2 intersections.");
+        }
+        
+        // V119.6: Warn about 1-phase intersections (they can't sync properly)
+        if (singlePhaseEntities.Count > 0)
+        {
+            hasWarning = true;
+            Mod.LogWarn($"[GW-WARNING] V119: Group[{groupId}] contains {singlePhaseEntities.Count} intersection(s) with only 1 phase!");
+            Mod.LogWarn($"[GW-WARNING]   1-phase intersections CANNOT be synchronized (minimum 2 phases required).");
+            foreach (var entity in singlePhaseEntities)
+            {
+                Mod.LogWarn($"[GW-WARNING]     Entity[{entity.Index}]: 1 phase (EXCLUDED from sync)");
+            }
+        }
+        
+        // Check if difference is > 2
+        int difference = maxPhases - minPhases;
+        if (difference > 2 && validateMembers.Count >= 2)
+        {
+            hasWarning = true;
+            Mod.LogWarn($"[GW-WARNING] Group[{groupId}] has intersections with very different phase counts!");
+            Mod.LogWarn($"[GW-WARNING]   Min phases: {minPhases}, Max phases: {maxPhases} (difference: {difference})");
+            Mod.LogWarn($"[GW-WARNING]   For best synchronization, intersections should have similar phase counts (within ±2).");
+            Mod.LogWarn($"[GW-WARNING]   The sync will still work, but timing may not be optimal.");
+
+            // V420.92: Track for UI
+            AddGroupWarning(groupId, $"Phase count mismatch: {minPhases} to {maxPhases} phases (diff: {difference})");
+
+            foreach (var (entity, phases) in validateMembers)
+            {
+                Mod.LogWarn($"[GW-WARNING]     Entity[{entity.Index}]: {phases} phases");
+            }
+        }
+        
+        if (hasWarning)
+        {
+            m_PhaseWarningsIssued.Add(groupId);
+        }
+    }
+    
+    /// <summary>
+    /// V112: Resets the warning for a group (call when group composition changes).
+    /// </summary>
+    private void ResetPhaseWarningForGroup(uint groupId)
+    {
+        m_PhaseWarningsIssued.Remove(groupId);
+    }
+
+    /// <summary>
+    /// Creates or finds the singleton manager entity.
+    /// V442.44: Logging auf INFO angehoben — ob die Entity deserialisiert wurde oder neu
+    /// erstellt werden musste, ist diagnostisch entscheidend fuer GW-Persistierung.
+    /// </summary>
+    private void CreateOrFindManagerEntity()
+    {
+        // V229: Use cached query to prevent memory leak!
+        var query = GetOrCreateSyncGroupManagerQuery();
+        if (!query.IsEmpty)
+        {
+            // V218: SAFE try-finally pattern
+            NativeArray<Entity> entities = default;
+            try
+            {
+                entities = query.ToEntityArray(Allocator.Temp);
+                if (entities.Length > 0)
+                {
+                    m_ManagerEntity = entities[0];
+                    // V442.96 (Testrunden-Befund "8 manager entities found"): Alt-Saves aus
+                    // der Zeit VOR dem V422.15-OnGamePreload-Destroy tragen akkumulierte
+                    // Manager-Zombies fuer immer mit — das Preload raeumt nur die EIGENE
+                    // Runtime-Referenz ab, nie deserialisierte Alt-Bestaende. Riskant, weil
+                    // entities[0] Query-Reihenfolge-abhaengig ist: kippt die Reihenfolge,
+                    // wechseln Gruppen-Buffer und NextGroupId still. Self-Healing nach dem
+                    // STALE-ZONE-1-Muster: die Entity mit dem GROESSTEN SyncGroup-Buffer
+                    // ueberlebt (die Kreuzungs-Wahrheit merged MergeGroupsFromIntersections
+                    // gleich danach hinein), NextGroupId = Maximum ueber ALLE Manager
+                    // (verhindert ID-Kollisionen mit Gruppen, die nur der Verlierer kannte),
+                    // die restlichen Zombies werden ZERSTOERT — einmalig, danach ist der
+                    // Save dauerhaft sauber.
+                    if (entities.Length > 1)
+                    {
+                        var zombieBufferLookup = GetBufferLookup<SyncGroup>(true);
+                        int bestLen = -1;
+                        uint maxNextGroupId = 0;
+                        foreach (var candidate in entities)
+                        {
+                            int len = zombieBufferLookup.HasBuffer(candidate) ? zombieBufferLookup[candidate].Length : -1;
+                            if (len > bestLen)
+                            {
+                                bestLen = len;
+                                m_ManagerEntity = candidate;
+                            }
+                            if (EntityManager.HasComponent<SyncGroupManager>(candidate))
+                            {
+                                uint next = EntityManager.GetComponentData<SyncGroupManager>(candidate).m_NextGroupId;
+                                if (next > maxNextGroupId) maxNextGroupId = next;
+                            }
+                        }
+                        int destroyed = 0;
+                        foreach (var candidate in entities)
+                        {
+                            if (candidate != m_ManagerEntity)
+                            {
+                                EntityManager.DestroyEntity(candidate);
+                                destroyed++;
+                            }
+                        }
+                        if (EntityManager.HasComponent<SyncGroupManager>(m_ManagerEntity))
+                        {
+                            var survivorManager = EntityManager.GetComponentData<SyncGroupManager>(m_ManagerEntity);
+                            if (maxNextGroupId > survivorManager.m_NextGroupId)
+                            {
+                                survivorManager.m_NextGroupId = maxNextGroupId;
+                                EntityManager.SetComponentData(m_ManagerEntity, survivorManager);
+                            }
+                        }
+                        Mod.LogWarn($"[SyncGroupSystem] {entities.Length} manager entities found (legacy accumulation) — kept Index={m_ManagerEntity.Index} (largest buffer, {bestLen} group(s)), destroyed {destroyed} zombie(s), NextGroupId>={maxNextGroupId}");
+                    }
+                    // V442.44: INFO — Entity existiert (deserialisiert oder aus vorherigem Runtime).
+                    // Buffer-Laenge sagt, ob die Gruppen mitgekommen sind.
+                    var bufferLookup = GetBufferLookup<SyncGroup>(true);
+                    int bufLen = bufferLookup.HasBuffer(m_ManagerEntity) ? bufferLookup[m_ManagerEntity].Length : -1;
+                    Mod.LogInfo($"[SyncGroupSystem] Found existing manager entity Index={m_ManagerEntity.Index}, buffer={bufLen} group(s)");
+                }
+            }
+            finally
+            {
+                if (entities.IsCreated)
+                    entities.Dispose();
+            }
+            return;
+        }
+
+        // Create new manager entity — kein Save-Daten vorhanden oder Entity nicht serialisiert
+        m_ManagerEntity = EntityManager.CreateEntity();
+        EntityManager.AddComponentData(m_ManagerEntity, new SyncGroupManager());
+        EntityManager.AddBuffer<SyncGroup>(m_ManagerEntity);
+
+        // V442.44: INFO (nicht DEBUG) — das ist ein WARNSIGNAL: wenn dies nach einem Load
+        // erscheint, wurde die Manager-Entity nicht serialisiert und die Gruppen muessen
+        // aus den Kreuzungsdaten rekonstruiert werden (MergeGroupsFromIntersections).
+        Mod.LogInfo("[SyncGroupSystem] Created NEW manager entity (no existing found) — groups will be reconstructed from intersections");
+    }
+
+    /// <summary>
+    /// Creates a new sync group with the given name and cycle duration.
+    /// Returns the new group's ID.
+    /// </summary>
+    public uint CreateGroup(string name, ushort cycleDuration)
+    {
+        if (m_ManagerEntity == Entity.Null || !EntityManager.Exists(m_ManagerEntity))
+        {
+            CreateOrFindManagerEntity();
+        }
+
+        // Get next ID
+        var manager = m_SyncGroupManagerLookup[m_ManagerEntity];
+        uint newId = manager.m_NextGroupId;
+        manager.m_NextGroupId++;
+        m_SyncGroupManagerLookup[m_ManagerEntity] = manager;
+
+        // Add new group to buffer
+        var buffer = m_SyncGroupLookup[m_ManagerEntity];
+        buffer.Add(new SyncGroup(newId, name, cycleDuration));
+
+        m_CycleWarningsDirty = true; // V443.41: Gruppenmenge geaendert (ComputeCycleWarnings iteriert Gruppen)
+
+        Mod.LogInfo($"[SyncGroupSystem] Created group '{name}' with ID {newId}, cycle {cycleDuration}s");
+        
+        return newId;
+    }
+
+    /// <summary>
+    /// Deletes a sync group by ID.
+    /// Also clears any intersection references to this group.
+    /// Returns true if the group was found and deleted.
+    /// </summary>
+    public bool DeleteGroup(uint groupId)
+    {
+        if (m_ManagerEntity == Entity.Null || !EntityManager.Exists(m_ManagerEntity))
+        {
+            return false;
+        }
+
+        var buffer = m_SyncGroupLookup[m_ManagerEntity];
+        for (int i = 0; i < buffer.Length; i++)
+        {
+            if (buffer[i].m_GroupId == groupId)
+            {
+                buffer.RemoveAt(i);
+                Mod.LogInfo($"[SyncGroupSystem] Deleted group {groupId}");
+                
+                // Clear references from any intersections that were in this group
+                ClearIntersectionReferencesToGroup(groupId);
+
+                // V426.87 (D-1): Group-Warnungen miträumen — sonst bleiben Einträge für gelöschte
+                // Group-IDs im Dictionary (Memory + stale UI-Warnung bei Group-ID-Wiederverwendung).
+                m_GroupWarnings.Remove(groupId);
+                m_CycleWarnings.Remove(groupId); // V426.91 (C-9): auch Live-Cycle-Warnungen entfernen
+                // V443.41: Das Remove oben bleibt bewusst AUSSERHALB des Dirty-Gates (geloeschte Gruppe braucht
+                // keinen Recompute). Dirty trotzdem: ClearIntersectionReferencesToGroup hat Mitgliedschaften
+                // geaendert, und der naechste Compute soll fuer die Restgruppen auf frischem Stand laufen.
+                m_CycleWarningsDirty = true;
+
+                return true;
+            }
+        }
+        return false;
+    }
+    
+    /// <summary>
+    /// Clears sync group references from all intersections that reference the given group ID.
+    /// </summary>
+    private void ClearIntersectionReferencesToGroup(uint groupId)
+    {
+        // V218: SAFE try-finally pattern
+        NativeArray<Entity> entities = default;
+        int clearedCount = 0;
+        try
+        {
+        entities = GetOrCreateSyncedIntersectionsQuery().ToEntityArray(Allocator.Temp); // V445.4 (M-2/N-3): gemeinsame Lazy-Init mit Exclude
+        
+        for (int i = 0; i < entities.Length; i++)
+        {
+            var entity = entities[i];
+            if (!m_CustomTrafficLightsLookup.HasComponent(entity))
+                continue;
+            
+            var ctl = m_CustomTrafficLightsLookup[entity];
+            if (ctl.m_SyncGroupId == groupId)
+            {
+                // V449.0: Formel-Quelle CustomTrafficLights.ClearSyncMembership — die acht Zuweisungen (V422.01
+                // Sync-Felder, V445.7 ClearSyncGroupDefinition, V426.84 avoid/manual) standen hier und in
+                // RemoveIntersectionFromGroup inline; die Begruendungen stehen jetzt woertlich an der Quelle.
+                // Bit-identisch (gleiche Reihenfolge, gleiche Werte).
+                ctl.ClearSyncMembership();
+                m_CustomTrafficLightsLookup[entity] = ctl;
+                clearedCount++;
+            }
+        }
+        
+        }
+        finally
+        {
+            if (entities.IsCreated)
+                entities.Dispose();
+        }
+        
+        if (clearedCount > 0)
+        {
+            // V427.5 (F2): Flow-Rivers-Green-Wave-Overlay invalidieren (Node-Schreiber ohne Updated-Tag)
+            World.GetOrCreateSystemManaged<C2VM.TrafficToolEssentials.Systems.FlowRivers.FlowRiversSystem>().Invalidate();
+            if (Mod.IsDebugLoggingEnabled) Mod.LogDebug($"[SyncGroupSystem] Cleared {clearedCount} intersection references to deleted group {groupId}"); // V426.115: Guards gegen String-Interpolation GC-Druck
+        }
+    }
+
+    // V445.6 (Qualitaets-Pass, toter Code): GetGroupTimer (0 Aufrufer) und GetGroup (einziger Aufrufer war
+    // GetGroupTimer) ENTFERNT — als Kette, damit keine neue tote Wurzel entsteht (V445.4-Lehre). Beweis: Skript
+    // find_dead_members + Grep "\bGetGroup(" / "GetGroupTimer(" ueber Backend und TLEFrontend/src = nur Definitionen.
+    // Gruppen-Lookups im Betrieb laufen ueber den SyncGroup-Buffer direkt (GetAllGroups / Buffer-Schleifen).
+
+    // V422.18: Leichtgewichtiger Group-Count ohne NativeArray-Allokation
+    public int GetGroupCount()
+    {
+        if (m_ManagerEntity == Entity.Null || !EntityManager.Exists(m_ManagerEntity))
+            return 0;
+        if (!m_SyncGroupLookup.HasBuffer(m_ManagerEntity))
+            return 0;
+        return m_SyncGroupLookup[m_ManagerEntity].Length;
+    }
+
+    /// <summary>
+    /// Gets all sync groups.
+    /// Caller must dispose the returned array!
+    /// </summary>
+    public NativeArray<SyncGroup> GetAllGroups(Allocator allocator)
+    {
+        if (m_ManagerEntity == Entity.Null || !EntityManager.Exists(m_ManagerEntity))
+        {
+            return new NativeArray<SyncGroup>(0, allocator);
+        }
+
+        if (!m_SyncGroupLookup.HasBuffer(m_ManagerEntity))
+        {
+            return new NativeArray<SyncGroup>(0, allocator);
+        }
+
+        var buffer = m_SyncGroupLookup[m_ManagerEntity];
+        var result = new NativeArray<SyncGroup>(buffer.Length, allocator);
+        for (int i = 0; i < buffer.Length; i++)
+        {
+            result[i] = buffer[i];
+        }
+        return result;
+    }
+
+    /// <summary>
+    /// Renames a sync group.
+    /// Returns true if the group was found and renamed.
+    /// </summary>
+    public bool RenameGroup(uint groupId, string newName)
+    {
+        if (m_ManagerEntity == Entity.Null || !EntityManager.Exists(m_ManagerEntity))
+        {
+            return false;
+        }
+
+        var buffer = m_SyncGroupLookup[m_ManagerEntity];
+        for (int i = 0; i < buffer.Length; i++)
+        {
+            if (buffer[i].m_GroupId == groupId)
+            {
+                var group = buffer[i];
+                group.SetName(newName);
+                buffer[i] = group;
+                Mod.LogInfo($"[SyncGroupSystem] Renamed group {groupId} to '{newName}'");
+                
+                // Propagate to all intersections in this group
+                PropagateGroupSettingsToIntersections(groupId);
+                
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /// <summary>
+    /// Sets time windows for when a sync group should be active.
+    /// Returns true if the group was found and updated.
+    /// </summary>
+    public bool SetGroupTimeWindows(uint groupId, bool alwaysActive,
+        byte tw1Start, byte tw1End,
+        byte tw2Start, byte tw2End,
+        byte tw3Start, byte tw3End)
+    {
+        if (m_ManagerEntity == Entity.Null || !EntityManager.Exists(m_ManagerEntity))
+        {
+            return false;
+        }
+
+        var buffer = m_SyncGroupLookup[m_ManagerEntity];
+        for (int i = 0; i < buffer.Length; i++)
+        {
+            if (buffer[i].m_GroupId == groupId)
+            {
+                var group = buffer[i];
+                group.m_AlwaysActive = alwaysActive;
+                group.m_TimeWindow1Start = tw1Start;
+                group.m_TimeWindow1End = tw1End;
+                group.m_TimeWindow2Start = tw2Start;
+                group.m_TimeWindow2End = tw2End;
+                group.m_TimeWindow3Start = tw3Start;
+                group.m_TimeWindow3End = tw3End;
+                buffer[i] = group;
+                
+                if (Mod.IsDebugLoggingEnabled) // V426.115: Guards gegen String-Interpolation GC-Druck
+                {
+                    if (alwaysActive)
+                    {
+                        Mod.LogDebug($"[SyncGroupSystem] Group {groupId} set to always active");
+                    }
+                    else
+                    {
+                        Mod.LogDebug($"[SyncGroupSystem] Group {groupId} time windows: {tw1Start}-{tw1End}, {tw2Start}-{tw2End}, {tw3Start}-{tw3End}");
+                    }
+                }
+                
+                // Propagate to all intersections in this group
+                PropagateGroupSettingsToIntersections(groupId);
+                
+                return true;
+            }
+        }
+        return false;
+    }
+    
+    /// <summary>
+    /// Propagates group settings (name, time windows, etc.) to all intersections in the group.
+    /// This ensures the embedded group data in each intersection is kept in sync.
+    /// </summary>
+    private void PropagateGroupSettingsToIntersections(uint groupId)
+    {
+        if (groupId == 0) return;
+        
+        // Get the group settings
+        var groupBuffer = m_SyncGroupLookup[m_ManagerEntity];
+        SyncGroup? foundGroup = null;
+        
+        for (int i = 0; i < groupBuffer.Length; i++)
+        {
+            if (groupBuffer[i].m_GroupId == groupId)
+            {
+                foundGroup = groupBuffer[i];
+                break;
+            }
+        }
+        
+        if (!foundGroup.HasValue) return;
+        var group = foundGroup.Value;
+
+        // V229: Use cached query to prevent memory leak! V445.4 (M-2/N-3): gemeinsame Lazy-Init mit Exclude.
+        var query = GetOrCreateSyncedIntersectionsQuery();
+        
+        // V218: SAFE try-finally pattern
+        NativeArray<Entity> entities = default;
+        int updateCount = 0;
+        try
+        {
+        entities = query.ToEntityArray(Unity.Collections.Allocator.Temp);
+        
+        foreach (var entity in entities)
+        {
+            var ctl = m_CustomTrafficLightsLookup[entity];
+            if (ctl.m_SyncGroupId == groupId)
+            {
+                ctl.SetSyncGroupName(group.GetName());
+                ctl.SetSyncGroupBaseCycle(group.m_BaseCycleDuration);
+                ctl.SetSyncGroupAlwaysActive(group.m_AlwaysActive);
+                ctl.SetSyncGroupTimeWindows(
+                    group.m_TimeWindow1Start, group.m_TimeWindow1End,
+                    group.m_TimeWindow2Start, group.m_TimeWindow2End,
+                    group.m_TimeWindow3Start, group.m_TimeWindow3End
+                );
+                m_CustomTrafficLightsLookup[entity] = ctl;
+                updateCount++;
+            }
+        }
+        
+        }
+        finally
+        {
+            if (entities.IsCreated)
+                entities.Dispose();
+        }
+        
+        if (updateCount > 0)
+        {
+            if (Mod.IsDebugLoggingEnabled) Mod.LogDebug($"[SyncGroupSystem] Propagated group {groupId} settings to {updateCount} intersections"); // V426.115: Guards gegen String-Interpolation GC-Druck
+        }
+    }
+
+    // V445.6 (Qualitaets-Pass, toter Code): CountIntersectionsInGroup (Einzelgruppen-Scan ueber alle CTL-Entities)
+    // ENTFERNT — seit V443.40 (CountAllGroupMembers, EIN Scan fuer alle Gruppen) ohne Aufrufer (Skript
+    // find_dead_members + Grep "CountIntersectionsInGroup(" ueber Backend und TLEFrontend/src = nur Definition).
+
+    // V443.40 (N-1 Perf): Alle Gruppen-Mitgliederzahlen in EINEM Scan statt G separaten CountIntersectionsInGroup-
+    // Aufrufen (Methode V445.6 entfernt) (je ToEntityArray + Loop ueber ALLE CTL-Entities). Bei G=10 Gruppen und 200 Entities: 9 redundante
+    // ToEntityArray-Allokationen (~29 KB/s GC) + 1800 redundante Iterationen/s eliminiert. Gecachtes Dictionary
+    // wird wiederverwendet (Clear statt new). Aufrufer: UISystem.UIBindings.GetMainPanel (einziger).
+    // V443.42 (N-6 Audit): Gibt den internen Cache als Referenz zurueck — NUR bis zum naechsten Aufruf gueltig.
+    // Der Aufrufer muss die Werte sofort konsumieren (nicht speichern). Bei Bedarf: IReadOnlyDictionary.
+    private Dictionary<uint, int> m_GroupMemberCountCache = new();
+    public Dictionary<uint, int> CountAllGroupMembers()
+    {
+        m_GroupMemberCountCache.Clear();
+        var query = GetOrCreateReadOnlyTrafficLightsQuery();
+        using var entities = query.ToEntityArray(Allocator.Temp);
+        for (int i = 0; i < entities.Length; i++)
+        {
+            uint gid = m_CustomTrafficLightsLookup[entities[i]].m_SyncGroupId;
+            if (gid > 0)
+            {
+                m_GroupMemberCountCache.TryGetValue(gid, out int c);
+                m_GroupMemberCountCache[gid] = c + 1;
+            }
+        }
+        return m_GroupMemberCountCache;
+    }
+
+    /// <summary>
+    /// Data structure for intersection details in a sync group
+    /// </summary>
+    public struct IntersectionInfo
+    {
+        public Entity Entity;
+        public int Index;              // Display index (1-based)
+        public ushort CycleOffset;     // Offset in TL-Ticks (internal; V445.4: "frames" war stale seit V422.21)
+        // V445.4 (N-3): OffsetRealSeconds ENTFERNT — vom Frontend nie gelesen (Vollgrep TLEFrontend/src: 0 Treffer).
+        public byte SyncPhaseIndex;
+        public bool UseSyncedCycle;
+        public uint TotalCycleDuration;
+        public int PhaseCount;
+        public uint CurrentPhaseProgress; // How far into current cycle (0-100%)
+        public int CurrentPhaseIndex;     // Which phase is currently active (0-based)
+        public bool IsSyncPhaseActive;    // Is the sync phase (green wave phase) currently active?
+        public bool IsWaiting;            // V421.00: Phase minimum reached, waiting for switch
+        public bool IsReference;          // Is this the reference intersection (position 0)?
+        public int Position;              // Position in group for ordering (0 = first/reference)
+        
+        // V443.40 (N-4): Extended stats (V15) ENTFERNT — 6 Felder (EdgeCount/TotalLaneCount/
+        // LeftLaneCount/StraightLaneCount/RightLaneCount/PedestrianLaneCount) wurden seit V15 NIE
+        // befuellt (GetIntersectionsInGroup Z4318 setzt sie nicht) und NIE gelesen (0 Konsumenten
+        // im Vollgrep). Geplantes Feature das nie fertig gebaut wurde (C2VM-Legacy-Vorsatz).
+    }
+    
+    /// <summary>
+    /// Gets detailed information about all intersections in a specific group.
+    /// Returns a list sorted by offset (lowest first = start of green wave).
+    /// </summary>
+    public List<IntersectionInfo> GetIntersectionsInGroup(uint groupId)
+    {
+        var result = new List<IntersectionInfo>();
+        if (groupId == 0) return result;
+        
+        // V229: Use cached query to prevent memory leak!
+        var query = GetOrCreateReadOnlyTrafficLightsQuery();
+        
+        // V218: SAFE try-finally pattern
+        NativeArray<Entity> entities = default;
+        try
+        {
+        entities = query.ToEntityArray(Allocator.Temp);
+        
+        int index = 1;
+        for (int i = 0; i < entities.Length; i++)
+        {
+            var entity = entities[i];
+            var ctl = m_CustomTrafficLightsLookup[entity];
+            
+            if (ctl.m_SyncGroupId == groupId)
+            {
+                // Calculate total cycle duration from phases
+                uint totalCycle = 0;
+                int phaseCount = 0;
+                // V443.56 (N10): phaseMaxDurations ENTFERNT — war Relikt der alten (Min+Max)/2-Formel,
+                // seit V443.52 durch GwPhaseTicks ersetzt. Befuellt, nie gelesen (Vollgrep: 0 Leser).
+                // V445.7 (Audit N-18): phaseMinDurations-Liste ENTFERNT — je Mitglied und Aufruf eine new List<uint>(),
+                // gelesen wurde daraus genau EIN Element (Min-Dauer der aktuellen Phase); jetzt direkt aus dem Phasen-
+                // Buffer unten. Die Aufrufer (GetMainPanel, GW-Overlay-Refresh) rufen diese Methode wiederholt. Der
+                // Buffer-Handle bleibt bis zur Nutzung gueltig (Main-Thread, kein Structural Change in dieser Methode).
+                bool hasPhaseBuffer = m_CustomPhaseDataLookup.HasBuffer(entity);
+                DynamicBuffer<CustomPhaseData> phaseBuffer = default;
+                if (hasPhaseBuffer)
+                {
+                    phaseBuffer = m_CustomPhaseDataLookup[entity];
+                    phaseCount = phaseBuffer.Length;
+                    for (int p = 0; p < phaseBuffer.Length; p++)
+                    {
+                        // V443.52 (C1): GW-Festzeit-Formel
+                        totalCycle += GwPhaseTicks(phaseBuffer[p]);
+                    }
+                }
+                
+                // === READ REAL TRAFFIC LIGHT STATE ===
+                int currentPhaseIndex = 0;
+                uint currentPhaseProgress = 0;
+                bool isSyncPhaseActive = false;
+                bool isWaiting = false;  // V421.00: Phase minimum reached, waiting
+                
+                // Get actual current phase from Game.Net.TrafficLights
+                if (m_TrafficLightsLookup.HasComponent(entity))
+                {
+                    var trafficLights = m_TrafficLightsLookup[entity];
+                    // m_CurrentSignalGroup is 1-indexed, convert to 0-indexed
+                    currentPhaseIndex = trafficLights.m_CurrentSignalGroup > 0 
+                        ? trafficLights.m_CurrentSignalGroup - 1 
+                        : 0;
+                    
+                    // Check if sync phase is currently active
+                    // V426.83 (Audit A-3): geklemmter Index — Anzeige konsistent mit Sync-Logik
+                    isSyncPhaseActive = (currentPhaseIndex == GetEffectiveSyncPhase(ctl, phaseCount) - 1);
+                    
+                    // Calculate progress within current phase using CustomTrafficLights.m_Timer
+                    // Progress: 0-50% = towards minimum, 50+ = past minimum (overflow/ready to switch)
+                    if (hasPhaseBuffer && currentPhaseIndex < phaseCount) // V445.7: direkt aus dem Buffer (s.o.); ohne Buffer ist phaseCount 0 wie vorher
+                    {
+                        uint minDur = phaseBuffer[currentPhaseIndex].m_MinimumDuration;
+                        uint timer = ctl.m_Timer;
+                        
+                        if (timer >= minDur)
+                        {
+                            // V421.00: Past minimum - 100% + waiting flag for pulse animation
+                            currentPhaseProgress = 100;
+                            isWaiting = true;
+                        }
+                        else
+                        {
+                            // V421.00: 0-100% progress toward minimum
+                            currentPhaseProgress = minDur > 0 ? (timer * 100) / minDur : 0;
+                        }
+                    }
+                }
+                
+                result.Add(new IntersectionInfo
+                {
+                    Entity = entity,
+                    Index = index++,
+                    CycleOffset = ctl.m_CycleOffsetSeconds,
+                    SyncPhaseIndex = 0, // V443.13: ALWAYS P1 (display consistent with GetEffectiveSyncPhase)
+                    UseSyncedCycle = ctl.m_UseSyncedCycle,
+                    TotalCycleDuration = totalCycle,
+                    PhaseCount = phaseCount,
+                    CurrentPhaseProgress = currentPhaseProgress,
+                    CurrentPhaseIndex = currentPhaseIndex,
+                    IsSyncPhaseActive = isSyncPhaseActive,
+                    IsWaiting = isWaiting,  // V421.00
+                    IsReference = false, // Will be set after sorting
+                    Position = 0         // Will be set after sorting
+                });
+            }
+        }
+        
+        }
+        finally
+        {
+            if (entities.IsCreated)
+                entities.Dispose();
+        }
+        
+        // V122: Stable sort by offset (ascending), then by Entity.Index for consistency
+        // This ensures the order is deterministic even when multiple intersections have the same offset
+        result.Sort((a, b) => {
+            int offsetCompare = a.CycleOffset.CompareTo(b.CycleOffset);
+            if (offsetCompare != 0) return offsetCompare;
+            // Same offset: sort by Entity.Index for stable, reproducible ordering
+            return a.Entity.Index.CompareTo(b.Entity.Index);
+        });
+        
+        // Re-index after sorting and set Position/IsReference
+        // V426.87 (D-6 Teil-Fix): IsReference = ERSTES Mitglied mit aktiviertem Sync, NICHT bedingungslos
+        // i==0. Die Simulation wählt die REF als niedrigsten Offset MIT m_UseSyncedCycle
+        // (UpdateGroupReferencesBasedOnOffset); da die Liste offset-asc + Entity.Index-sortiert ist (gleicher
+        // Tie-Break), entspricht das erste synchronisierte Element der Sim-REF. Verhindert, dass die UI bei
+        // einem sync-deaktivierten Offset-0-Mitglied eine falsche REF + verzerrte relative Offsets anzeigt.
+        // (Hinweis: KEINE Zeilen werden versteckt — der UX-Teil von D-6 bleibt bewusst unangetastet.)
+        // V449.0: ... UND >= 2 Phasen — Spiegel des Referenz-Guards in UpdateGroupReferencesBasedOnOffset (die Sim
+        // ueberspringt Kandidaten ohne Buffer oder mit < 2 Phasen; PhaseCount ist hier 0 ohne Buffer). Ohne diesen
+        // Spiegel zeigten Panel und Dashboard (relative Offsets, GwDashboardBindings) eine 0-Phasen-Kreuzung als
+        // REF, waehrend die Sim das naechste Mitglied nimmt. Bit-identisch, wenn alle Mitglieder >= 2 Phasen haben.
+        int refIndex = -1;
+        for (int i = 0; i < result.Count; i++)
+        {
+            if (result[i].UseSyncedCycle && result[i].PhaseCount >= 2) { refIndex = i; break; }
+        }
+        for (int i = 0; i < result.Count; i++)
+        {
+            var info = result[i];
+            info.Index = i + 1;
+            info.Position = i;
+            info.IsReference = (i == refIndex); // refIndex == -1 (kein Mitglied synct) → keine REF, wie die Sim
+            result[i] = info;
+        }
+        
+        return result;
+    }
+    
+    // V445.4 (Audit N-3): Tote 3.1.0-Infrastruktur ENTFERNT (Vollgrep Backend + TLEFrontend/src 2026-10-12, je 0
+    // Aufrufer; die Frontend-Bindings CallMoveIntersectionUp/Down + CallSetIntersectionOffset waren schon seit
+    // V422.28 weg): MoveIntersectionUp, MoveIntersectionDown, SetIntersectionOffset (nur von den beiden und von
+    // SetIntersectionOffsetRealSeconds gerufen), RefreshGroupReferenceAfterOffsetChange (nur von
+    // SetIntersectionOffset gerufen) und SetIntersectionOffsetRealSeconds (V443.54 K8 als tot dokumentiert).
+    // Offset-Aenderungen laufen ueber UISystem.UIBindings.CallUpdateSyncSettings; die REF-Neuwahl nach einem
+    // Offset-Wechsel macht UpdateGroupReferencesBasedOnOffset (Pre-Pass in ApplySyncToIntersections) jeden Tick.
+
+    /// <summary>
+    /// Removes an intersection from its sync group and resets it to standalone operation.
+    /// </summary>
+    /// <param name="entity">The intersection entity to remove</param>
+    /// <returns>True if successful</returns>
+    public bool RemoveIntersectionFromGroup(Entity entity)
+    {
+        if (!m_CustomTrafficLightsLookup.HasComponent(entity)) return false;
+        
+        var ctl = m_CustomTrafficLightsLookup[entity];
+        uint oldGroupId = ctl.m_SyncGroupId;
+        
+        // V112: Reset phase warning for this group so it can be re-evaluated
+        ResetPhaseWarningForGroup(oldGroupId);
+        
+        // V449.0: Formel-Quelle CustomTrafficLights.ClearSyncMembership — die acht Zuweisungen (V422.01
+        // Sync-Felder + Sequential, V445.7 ClearSyncGroupDefinition, V426.84 avoid/manual) standen hier und in
+        // ClearIntersectionReferencesToGroup inline; die Begruendungen stehen jetzt woertlich an der Quelle.
+        // Dritter Konsument: der Load-Heal in PatchedTrafficLightInitializationSystem (GW-Mitglied ohne Phasen).
+        // Bit-identisch (gleiche Reihenfolge, gleiche Werte).
+        ctl.ClearSyncMembership();
+
+        m_CustomTrafficLightsLookup[entity] = ctl;
+
+        m_CycleWarningsDirty = true; // V443.41: Mitgliedschaft geaendert (Entity faellt aus der Gruppenrechnung)
+
+        // V427.5 (F2): Flow-Rivers-Green-Wave-Overlay invalidieren (Node-Schreiber ohne Updated-Tag)
+        World.GetOrCreateSystemManaged<C2VM.TrafficToolEssentials.Systems.FlowRivers.FlowRiversSystem>().Invalidate();
+
+        if (Mod.IsDebugLoggingEnabled) Mod.LogDebug($"[SyncGroupSystem] Removed intersection {entity.Index} from group {oldGroupId}"); // V426.115: Guards gegen String-Interpolation GC-Druck
+        return true;
+    }
+}                // V453.0: A blocked signal may legitimately wait for one full reference cycle while
+                // the group aligns. Add a small resync margin, then release it; the former extra
+                // half-cycle kept a held phase (often the last phase before P1) stuck longer than
+                // necessary. maxCycleDuration already includes pedestrian phases and clear time.
+                uint safetyTimeout = maxCycleDuration + SAFETY_TIMEOUT_MARGIN_TICKS;
                 if (safetyTimeout < SAFETY_TIMEOUT_MIN_TICKS)
                     safetyTimeout = SAFETY_TIMEOUT_MIN_TICKS;
 
