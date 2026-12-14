@@ -186,7 +186,7 @@ public class TrafficToolEssentialsSettings : ModSetting
     public ButtonPositionMode m_ButtonPosition { get; private set; } = ButtonPositionMode.Toolbar;
 
     [SettingsUISection(kTabGeneral, kGroupAbout)]
-    public string m_ReleaseChannel => IsNotCanary() ? "Stable" : "Canary";
+    public string m_ReleaseChannel => IsNotCanary() ? "Stable/Custom" : "Canary";
 
     [SettingsUISection(kTabGeneral, kGroupAbout)]
     public string m_TleVersion => Mod.m_InformationalVersion.Substring(0, System.Math.Min(20, Mod.m_InformationalVersion.Length));

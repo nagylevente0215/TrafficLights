@@ -1362,8 +1362,9 @@ namespace C2VM.TrafficToolEssentials.Systems.TrafficLightSystems.Simulation
                 {
                     // V113: Bei Green Wave den TargetDurationMultiplier neutralisieren
                     // User-Einstellung wird ignoriert damit Sync-Timing vorhersagbar bleibt
-                    float effectiveTargetDurationMultiplier = isGreenWaveActive ? 1.0f : phase.m_TargetDurationMultiplier;
-                    targetDuration = 10f * (phase.AverageCarFlow() + (float)(phase.m_TrackLaneOccupied * 0.5)) * effectiveTargetDurationMultiplier;
+                    /*float effectiveTargetDurationMultiplier = isGreenWaveActive ? 1.0f : phase.m_TargetDurationMultiplier;
+                    targetDuration = 10f * (phase.AverageCarFlow() + (float)(phase.m_TrackLaneOccupied * 0.5)) * effectiveTargetDurationMultiplier;*/
+                    targetDuration = phase.m_MinimumDuration;
                     // V443.15 N-10: Write-back for locked phases (user sees live vanilla target)
                     // AND for mode==0 (original behavior). The GW+mode hybrid tick (mode>0
                     // but !isDynPhaseActive because isGreenWaveActive) also writes back for
@@ -1378,10 +1379,13 @@ namespace C2VM.TrafficToolEssentials.Systems.TrafficLightSystems.Simulation
                 }
                 bool preferChange = false;
                 if (customTrafficLights.m_Timer <= phase.m_MinimumDuration)
+                //if (customTrafficLights.m_Timer < phase.m_MinimumDuration)
                 {
                     phase.m_LowFlowTimer = 0;
                     phase.m_LowPriorityTimer = 0;
                 }
+                
+                /*
                 // V443.51 GW-FESTZEIT: Gruene-Welle-Mitglieder enden deterministisch bei Min+1 —
                 // unabhaengig von Prioritaet, Verkehrsfluss (targetDuration) und MaximumDuration.
                 // Vorher (3.2.1-identisch): Prio>0 → Min+4 (3-Tick-LowFlow-Karenz, target bei GW
@@ -1523,7 +1527,8 @@ namespace C2VM.TrafficToolEssentials.Systems.TrafficLightSystems.Simulation
                         preferChange = true;
                     }
                     phase.m_LowPriorityTimer++;
-                }
+                }*/
+
                 else
                 {
                     preferChange = true;
@@ -1539,6 +1544,7 @@ namespace C2VM.TrafficToolEssentials.Systems.TrafficLightSystems.Simulation
                 customPhaseDataBuffer[currentSignalIndex] = phase;
                 byte nextGroup = GetNextSignalGroup(trafficLights.m_CurrentSignalGroup, customPhaseDataBuffer, customTrafficLights, out var linked);
 
+                /*
                 // V442.47: GW-Synchronwechsel — Entity an phaseBeforeSync, gerade fuer P1 freigegeben
                 // (avoidPhase=0): SOFORT wechseln (GO-Tick). Deckt Timer == MinDuration ab, wenn
                 // der V443.51-Festzeit-Zweig (oben) erst bei Timer > Min greift. Bei normalem
@@ -1559,7 +1565,7 @@ namespace C2VM.TrafficToolEssentials.Systems.TrafficLightSystems.Simulation
                     {
                         preferChange = true;
                     }
-                }
+                }*/
 
                 if (preferChange && nextGroup != trafficLights.m_CurrentSignalGroup)
                 {

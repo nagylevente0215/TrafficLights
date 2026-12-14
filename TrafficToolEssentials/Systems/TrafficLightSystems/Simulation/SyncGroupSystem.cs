@@ -2486,12 +2486,12 @@ public partial class SyncGroupSystem : GameSystemBase
             // ctl.m_Timer); V445.4: Feld und alle Remove/Clear-No-ops entfernt (Audit N-3).
             if (avoidPhase != 0)
             {
-                // V443.52 (C2): Relativer Timeout statt absoluter 300er-Deckel. Mit der ehrlichen
-                // Zyklusformel (C1, GwPhaseTicks) ist maxCycleDuration exakt — der alte Deckel
-                // war gegen die (Min+Max)/2-Ueberschaetzung bei Default-Config noetig (604 Ticks
-                // → 1812 → Deckel bei 300 → 4×164-Gruppen konnten NIE synchronisieren).
-                // Jetzt: 1.5× + Margin. Beispiele: 4×14=56 → 104; 4×168=672 → 1028 (~18 min).
-                uint safetyTimeout = maxCycleDuration + maxCycleDuration / 2 + SAFETY_TIMEOUT_MARGIN_TICKS;
+                // V453.0: A blocked signal may legitimately wait for one full reference cycle while
+                // the group aligns. Add a small resync margin, then release it; the former extra
+                // half-cycle kept a held phase (often the last phase before P1) stuck longer than
+                // necessary. maxCycleDuration already includes pedestrian phases and clear time.
+                uint safetyTimeout = maxCycleDuration + SAFETY_TIMEOUT_MARGIN_TICKS;
+
                 if (safetyTimeout < SAFETY_TIMEOUT_MIN_TICKS)
                     safetyTimeout = SAFETY_TIMEOUT_MIN_TICKS;
 
